@@ -238,9 +238,54 @@ the host was a compiled Bun executable.
      ([WR-28](../semantics/languages.md#wr-28)). Codebase scripts, the
      other copies that esbuild builds and a host plugin that esbuild builds
      can import it, so it is built as they are. esbuild bundles its copy as
-     an ES module, with the settings of the codebase entry whose
-     `relative_path` holds it (the deepest, when several do). The other
-     listed modules resolve to their shims.
+     an ES module, with the settings of its codebase entry (the next item).
+     The other listed modules resolve to their shims.
+   - **Its codebase entry** is the deepest entry whose `relative_path`
+     holds the file. When several entries share that `relative_path`, it
+     is the first catch-all among them. When none of them is a catch-all,
+     it is the first of them. A host plugin outside the folder takes its
+     entry by the same rule.
+   - **A catch-all** is a codebase entry with no `includes`, or with an
+     `includes` glob that is exactly `**`, and with no `excludes`. Those
+     fields alone decide it, not the scripts that the folder holds. So an
+     entry with `includes: ["f/**"]` is no catch-all, even in a folder
+     whose scripts are all under `f/`.
+   - **Depth** is the length of the clean path of the entry's directory.
+     Every candidate directory holds the file, so a deeper one has a
+     longer path, and two of one length are one directory. Measured so,
+     the filesystem root, `/`, is shallower than its child, such as
+     `/work`.
+   - **Why a catch-all wins the tie.** A script takes the first entry that
+     selects it ([SY-8](../semantics/openflow.md#sy-8)). So a folder lists
+     its carve-outs, the entries for scripts that need other settings such
+     as extra assets, before its catch-all. The first tied entry would
+     give the module and the plugin a carve-out's settings.
+   - **A host plugin brings its entry's assets** into the bundle. When a
+     catch-all wins the tie, a plugin that reads a file that only a
+     carve-out's `assets` supply finds it only when the bundle also builds
+     a script of that carve-out.
+   - Rejected: the first tied entry, as for scripts. It gives a file
+     outside the folder a carve-out's settings whenever a folder lists its
+     carve-outs before its catch-all, as the first-match rule for scripts
+     requires.
+   - Rejected: depth as the number of the path's segments. The filesystem
+     root's path splits into two empty segments, so it counts `/` as deep
+     as `/work`, and an entry at the root would tie with one at its child.
+   - **Compatibility:** for each file outside the folder, with every other
+     build input the same, this rule and one that takes the first tied
+     entry, counting depth in path segments, pick different entries exactly
+     when one of these holds:
+     - the first entry at the deepest directory is not a catch-all, and a
+       later entry at that directory is one;
+     - the deepest directory is an immediate child of the filesystem root,
+       and the first entry at the root comes before the first entry at that
+       child.
+   - **Directories are compared after cleaning,** so `relative_path` values
+     that are spelled differently but clean to one directory, such as
+     `../lib` and `../lib/core/../`, are entries at one directory. Either
+     condition can change the bundle's bytes. A changed pick can still give
+     the same bytes when the two entries' bundling settings and assets are
+     the same.
    - **Its live-binding check** reads its source with the syntax of the
      loader that esbuild bundles it with, picked as esbuild picks it. That
      is the loader of the longest suffix of the file's name that starts at
