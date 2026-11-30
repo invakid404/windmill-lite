@@ -51,9 +51,9 @@ const pluginRealm = "a plugin is a Bun script, which runs in the harness's own r
 //   - a file outside the folder in a codebases entry's relative_path, named
 //     by its path from the sync root, which esbuild bundles with the
 //     settings of the deepest such entry; of several entries with that
-//     relative_path, the first that selects every script of the folder, or
-//     else the first (outsideModule). So the plugin takes no assets from a
-//     carve-out entry listed before a catch-all.
+//     relative_path, the first catch-all (isCatchAll), or else the first
+//     (outsideModule). So the plugin brings a catch-all's assets into the
+//     bundle, not those of a carve-out entry listed before it.
 //
 // The language comes first. A script of the folder that is not a bun
 // script (a Deno, nativets or //native one) is refused whether or not an

@@ -531,8 +531,8 @@ func shimFile(out, id string) string {
 //
 // The module takes the settings of the deepest entry whose relative_path
 // holds the file. When several entries share that relative_path, it takes
-// those of the first of them that selects every script of the folder
-// (selectsEveryScript), or of the first of them when none does.
+// those of the first catch-all among them (isCatchAll), or of the first of
+// them when none is one.
 func outsideModule(root, key string, codebases []syncfolder.Codebase) (m EsbuildHostModule, ok bool, why string) {
 	rel := path.Clean(key)
 	if rel != key || !strings.HasPrefix(rel, "../") {
@@ -546,9 +546,12 @@ func outsideModule(root, key string, codebases []syncfolder.Codebase) (m Esbuild
 	if !fi.Mode().IsRegular() {
 		return EsbuildHostModule{}, true, "it leaves the folder, and it is not a file"
 	}
-	// Two entries of one depth that both hold the file name one directory:
-	// a tie, which the first entry that selects every script wins.
-	best, depth, everyScript := -1, -1, false
+	// A directory's depth is the length of its clean path (filepath.Join
+	// cleans it): every candidate holds the file, so a deeper one has a
+	// longer path, even the filesystem root's child against the root. Two
+	// of one length are one directory, a tie, which the first catch-all
+	// wins.
+	best, depth, catchAll := -1, -1, false
 	for i, c := range codebases {
 		if c.RelativePath == "" {
 			continue
@@ -558,11 +561,11 @@ func outsideModule(root, key string, codebases []syncfolder.Codebase) (m Esbuild
 		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 			continue
 		}
-		switch d := len(strings.Split(filepath.Clean(dir), string(filepath.Separator))); {
+		switch d := len(dir); {
 		case d > depth:
-			best, depth, everyScript = i, d, selectsEveryScript(c)
-		case d == depth && !everyScript && selectsEveryScript(c):
-			best, everyScript = i, true
+			best, depth, catchAll = i, d, isCatchAll(c)
+		case d == depth && !catchAll && isCatchAll(c):
+			best, catchAll = i, true
 		}
 	}
 	if best < 0 {
@@ -571,18 +574,18 @@ func outsideModule(root, key string, codebases []syncfolder.Codebase) (m Esbuild
 	return EsbuildHostModule{ID: OutsideID(rel), Key: key, Settings: codebases[best].Settings}, true, ""
 }
 
-// selectsEveryScript reports whether the codebases entry c selects every
-// script of the folder: it has no includes, or an includes glob that is
-// exactly `**`, and no excludes.
+// isCatchAll reports whether the codebases entry c is a catch-all: it has
+// no includes, or an includes glob that is exactly `**`, and no excludes.
+// Only those fields decide it, not the scripts that the folder holds.
 //
 // Windmill gives a script the first entry that selects it ([SY-8]). So a
 // folder lists its carve-outs, the entries for scripts that need other
-// settings such as extra assets, before a catch-all entry that selects
-// every script. A file outside the folder that the catch-all's
-// relative_path holds is built with the catch-all's settings, not with a
-// carve-out's: a host plugin would otherwise carry a carve-out's assets.
+// settings such as extra assets, before its catch-all. A file outside the
+// folder that the catch-all's relative_path holds is built with the
+// catch-all's settings, not with a carve-out's, so a host plugin carries
+// the catch-all's assets, not a carve-out's.
 //
 // [SY-8]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/openflow.md#sy-8
-func selectsEveryScript(c syncfolder.Codebase) bool {
+func isCatchAll(c syncfolder.Codebase) bool {
 	return (c.Includes == nil || slices.Contains(c.Includes, "**")) && len(c.Excludes) == 0
 }

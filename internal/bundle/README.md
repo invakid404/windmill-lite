@@ -728,17 +728,20 @@ builds, and a host plugin that esbuild builds, can import these:
 **The entry of a file outside the folder.** `outsideModule` picks it, for
 a listed module and for a host plugin alike:
 
-- the deepest entry whose `relative_path` holds the file;
-- of several entries with that `relative_path`, the first that selects
-  every script of the folder (`selectsEveryScript`: no `includes`, or an
-  `includes` glob that is exactly `**`, and no `excludes`);
-- when none of them does, the first of them.
+- the deepest entry whose `relative_path` holds the file, by the length
+  of its directory's clean path, so the filesystem root is shallower than
+  its child;
+- of several entries with that `relative_path`, the first catch-all
+  (`isCatchAll`: no `includes`, or an `includes` glob that is exactly
+  `**`, and no `excludes`, whatever scripts the folder holds);
+- when none of them is a catch-all, the first of them.
 
 A folder lists its carve-outs, the entries for scripts that need other
-settings, before its catch-all entry, since a script takes the first entry
-that selects it ([SY-8](../../docs/semantics/openflow.md#sy-8)). So the
-file is built with the catch-all's settings, and a host plugin carries
-none of a carve-out's assets
+settings, before its catch-all, since a script takes the first entry that
+selects it ([SY-8](../../docs/semantics/openflow.md#sy-8)). So the file is
+built with the catch-all's settings, and a host plugin brings the
+catch-all's assets into the bundle. A file that only a carve-out supplies
+is there only when the bundle builds a script of that carve-out
 ([packaging](../../docs/design/0010-packaging.md#host-provided-modules)).
 
 **Assets.** The copy takes no `assets` from its entry: a step's working
@@ -802,7 +805,7 @@ resolve their imports to the shims, and a host share each module's instance
 |---|---|---|
 | A Bun script of the folder that no codebases entry selects (`f/app/plugin.ts`) | Its script path (`f/app/plugin`) | `BuildBun`, with the Bun build helper and the script's lock |
 | A codebase script of the folder (`f/app/hooks.ts`) | Its script path (`f/app/hooks`) | esbuild, with the settings of the codebases entry that selects it |
-| A file outside the folder, in a codebase entry's `relative_path`, by its path from the sync root (`../lib/plugin.ts`) | `OutsideID`'s (`outside/1/lib/plugin.ts`) | esbuild, with the settings of the deepest entry whose `relative_path` holds it; of several with that `relative_path`, the first that selects every script, or else the first ([The entry of a file outside the folder](#modules-that-esbuild-builds)) |
+| A file outside the folder, in a codebase entry's `relative_path`, by its path from the sync root (`../lib/plugin.ts`) | `OutsideID`'s (`outside/1/lib/plugin.ts`) | esbuild, with the settings of the deepest entry whose `relative_path` holds it; of several with that `relative_path`, the first catch-all, or else the first ([The entry of a file outside the folder](#modules-that-esbuild-builds)) |
 
 ### The esbuild build of the plugin
 
@@ -1162,7 +1165,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `sharedcode_test.go` | `TestBuiltins` | The build helper's `kept` op: an `import()` of `node:async_hooks` is not kept, and one of a variable or of `node:ws` is. The built-in specifiers hold Node's modules and their subpaths, alone and after `node:`, and Bun's own alone; `node:bun:sqlite` and a `node:` name outside the list are not built in | `WL_BUN` |
 | `outside_test.go` | `TestLoaderFor` | The loader picks: compound suffixes over shorter ones from either map, `default`, a name without a dot, the CLI's `.node` default. The `codebase-outside-compound-*` cases check them against esbuild's builds | |
 | `outside_test.go` | `TestBuildOutsideHostModuleSources` | A file of the folder that only an outside module's copy reads is a source, and a comment in it, which leaves the copy alone, changes the digest | `WL_BUN` |
-| `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's (no `includes` or an `includes` glob `**`, and no `excludes`), else the first entry's. A deeper carve-out wins over a shallower catch-all. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
+| `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's, else the first entry's. A deeper carve-out wins over a shallower catch-all, in either order, also at the filesystem root's child against the root. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |
 | `hostmodules_test.go` | `TestHostModulesKeepLoadEffects` | One folder built without and with host-provided modules, each step run in a process of its own with every copy registered. The steps see the same load effects (`sideEffects: false` packages and directories, outside modules listed or not, a listed module's Bun copy, a Bun script with a lock), but for one difference: a listed module that a step imports without using | `WL_BUN` |
