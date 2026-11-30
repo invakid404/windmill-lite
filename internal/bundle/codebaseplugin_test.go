@@ -19,7 +19,7 @@ import (
 // which no contract lists, and the host plugin plugin.ts; in the folder
 // the codebase step f/app/step, the flows f/app/flow and f/app/idle, and
 // the host plugin f/app/hooks.ts, a codebase script with its metadata
-// file. Both plugins import f/app/names.ts. Each plugin's around
+// and lock files. Both plugins import f/app/names.ts. Each plugin's around
 // wrapper of f/app/flow's step puts a value for the run into scope.ts,
 // built from format.ts, the define and the asset, which it reads from the
 // working directory.
@@ -127,8 +127,9 @@ func TestBuildCodebasePlugin(t *testing.T) {
 			if m.Sources["f/app/names.ts"] == "" {
 				t.Errorf("sources %q lack f/app/names.ts, which the plugin's bundle read", sortedKeys(m.Sources))
 			}
-			if inside := !strings.HasPrefix(pl.key, "../"); inside && (m.Sources[pl.key] == "" || m.Sources["f/app/hooks.script.yaml"] == "") {
-				t.Errorf("sources %q lack the plugin's own source %s or its metadata", sortedKeys(m.Sources), pl.key)
+			if inside := !strings.HasPrefix(pl.key, "../"); inside && (m.Sources[pl.key] == "" || m.Sources["f/app/hooks.script.yaml"] == "" ||
+				m.Sources["f/app/hooks.script.lock"] == "") {
+				t.Errorf("sources %q lack the plugin's own source %s, its metadata or its lock", sortedKeys(m.Sources), pl.key)
 			}
 			for p := range m.Sources {
 				if strings.HasPrefix(p, "../") {
@@ -178,10 +179,62 @@ func TestBuildCodebasePlugin(t *testing.T) {
 	}
 }
 
+// TestBuildCodebasePluginExternalListed builds each plugin of the fixture
+// with an external rule of its entry that catches its import of the listed
+// module ../lib/scope.ts: the alias as written, a wildcard over it, and
+// the module's file by its path. The import still resolves to the
+// module's shim: run with the bundle's copy of the module registered, the
+// plugin's wrapper puts the run's value into the registered instance. A
+// plugin that kept the import external would import the module from its
+// own file and fail, or reach an instance of its own.
+func TestBuildCodebasePluginExternalListed(t *testing.T) {
+	bun := bunPath(t)
+	driver := filepath.Join(t.TempDir(), "driver.ts")
+	if err := os.WriteFile(driver, []byte(pluginDriver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"@lib/scope", "@lib/sc*", "../lib/scope.ts"} {
+		for _, pl := range codebasePlugins {
+			t.Run(rule+"/"+pl.label, func(t *testing.T) {
+				files := codebasePluginFiles(t)
+				wmill := strings.Replace(files["windmill/wmill.yaml"], "    define:\n",
+					"    external:\n      - "+jsonString(rule)+"\n    define:\n", 1)
+				if wmill == files["windmill/wmill.yaml"] {
+					t.Fatal("the fixture's wmill.yaml has no define")
+				}
+				files["windmill/wmill.yaml"] = wmill
+				cfg := Config{
+					Folder: filepath.Join(writeFolder(t, files), "windmill"), EngineVersion: fixtureEngine,
+					Contract: []byte("roots: [{flow: f/app/idle}]\nhost_modules: [../lib/scope.ts]\nplugin: " + pl.key + "\n"),
+					Bun:      bun, Helper: repoPath(t, "harnesses/bun/build/main.ts"), HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
+					Out: filepath.Join(t.TempDir(), "bundle"), Work: t.TempDir(),
+				}
+				build(t, cfg)
+				copyFile := filepath.Join(cfg.Out, "scripts", "bun", "provided", "outside", "1", "lib", "scope.ts.mjs")
+				got := mustRegister(t, runModulesAt(t, bun, filepath.Join(cfg.Out, "assets"), nil, [][2]string{{"../lib/scope.ts", copyFile}},
+					[]call{{Module: driver, Export: "wrap", Args: []any{filepath.Join(cfg.Out, filepath.FromSlash(pl.file)), "run-1", "t1"}}}))
+				var ran struct {
+					Value *string `json:"value"`
+				}
+				if got[0].Error == nil {
+					if err := json.Unmarshal(got[0].Result, &ran); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := pl.label + ":t1:from-define:from-asset"
+				if got[0].Error != nil || ran.Value == nil || *ran.Value != want {
+					t.Errorf("the registered instance holds %v (error %q), want %q", ran.Value, deref(got[0].Error), want)
+				}
+			})
+		}
+	}
+}
+
 // TestBuildCodebasePluginAssetCollision: the plugin's entry and a codebase
 // script's entry that both extract an asset to one path with different
-// content collide, as two codebase scripts' entries do, and an entry that
-// gives the same content at that path shares it.
+// content collide, as two codebase scripts' entries do. With the same
+// content, the bundle holds the one asset, and the files of the folder
+// that both entries read it from are both sources.
 func TestBuildCodebasePluginAssetCollision(t *testing.T) {
 	bun := bunPath(t)
 	files := codebasePluginFiles(t)
@@ -190,6 +243,13 @@ func TestBuildCodebasePluginAssetCollision(t *testing.T) {
 	files["windmill/wmill.yaml"] = strings.Replace(files["windmill/wmill.yaml"], "codebases:\n",
 		"codebases:\n  - relative_path: f/cb\n    includes:\n      - f/cb/**\n    assets:\n      - from: f/cb/mark.txt\n        to: plugin/mark.txt\n", 1)
 	files["windmill/f/cb/read.ts"] = "export async function main() { return 1; }\n"
+	// The plugin's entry reads its asset from a file of the folder.
+	wmill := strings.Replace(files["windmill/wmill.yaml"], "from: ../lib/mark.txt", "from: f/app/mark.txt", 1)
+	if wmill == files["windmill/wmill.yaml"] {
+		t.Fatal("the fixture's wmill.yaml has no asset from ../lib/mark.txt")
+	}
+	files["windmill/wmill.yaml"] = wmill
+	files["windmill/f/app/mark.txt"] = files["lib/mark.txt"]
 	contract := []byte("roots: [{script: f/cb/read}]\nplugin: ../lib/plugin.ts\n")
 	for name, c := range map[string]struct {
 		mark    string
@@ -211,6 +271,9 @@ func TestBuildCodebasePluginAssetCollision(t *testing.T) {
 				}
 				if res.Manifest.Files["assets/plugin/mark.txt"] == "" {
 					t.Errorf("files %q lack the shared asset", sortedKeys(res.Manifest.Files))
+				}
+				if res.Manifest.Sources["f/app/mark.txt"] == "" || res.Manifest.Sources["f/cb/mark.txt"] == "" {
+					t.Errorf("sources %q lack f/app/mark.txt or f/cb/mark.txt, the files of the shared asset", sortedKeys(res.Manifest.Sources))
 				}
 				return
 			}

@@ -79,19 +79,20 @@ func TestBundleDigestCoversPlugin(t *testing.T) {
 	}
 }
 
-// TestBuildPluginProblems: the build refuses, naming it, a plugin that is
-// not the file of a Bun script of the folder: no script at all, a Deno
-// script, a //native script, each with a usable plugin export. It also
-// refuses a plugin that imports a listed codebase script, whose shared copy
-// esbuild builds, since the plugin's bundle would inline a second instance.
-//
-// A plugin may also be a codebase script, or a file of a codebase entry
-// outside the folder, which esbuild builds. The build refuses a file of the
-// folder that is no script; a key outside the folder that does not exist,
-// is a directory, or lies in no codebase entry's relative_path; a //native
-// codebase script, with the reason a //native script gets; a file outside
-// the folder that its name makes a Deno or nativets file, or its //native
-// header a bunnative one; and a codebase plugin of CommonJS source.
+// TestBuildPluginProblems: the build refuses, naming it, a plugin in none
+// of its places (a Bun script of the folder that no codebases entry
+// selects, a codebase script, or a file of a codebase entry outside the
+// folder), or one of another language, each with a usable plugin export.
+// In the folder: no script at all, a file that is no script, a Deno
+// script, a //native script, and a //native codebase script, with the
+// reason a //native script gets. Outside it: a key that does not exist,
+// is a directory, or lies in no codebase entry's relative_path; a file
+// that its name makes a Deno or nativets file; and a file that its
+// //native header makes a bunnative one, with a .ts name or one that gives
+// no language (.mjs). It also refuses a codebase plugin of CommonJS
+// source, and a plugin of the Bun build that imports a listed codebase
+// script, whose shared copy esbuild builds: the Bun build has no shim for
+// it, so the plugin's bundle would inline a second instance.
 func TestBuildPluginProblems(t *testing.T) {
 	bun := bunPath(t)
 	const usable = "export default { onRunEnd: async () => [] };\n"
@@ -150,6 +151,11 @@ func TestBuildPluginProblems(t *testing.T) {
 			contract: plainRoot + "plugin: ../lib/hooks.ts\n",
 			item:     "plugin ../lib/hooks.ts", message: "unsupported: plugin ../lib/hooks.ts: by its //native header it is a bunnative file" + realm,
 		},
+		"native outside mjs file": {
+			files: outside(map[string]string{"lib/hooks.mjs": "//native\n" + usable}), root: "windmill",
+			contract: plainRoot + "plugin: ../lib/hooks.mjs\n",
+			item:     "plugin ../lib/hooks.mjs", message: "unsupported: plugin ../lib/hooks.mjs: by its //native header it is a bunnative file" + realm,
+		},
 		"deno-named outside file": {
 			files: outside(map[string]string{"lib/hooks.deno.ts": usable}), root: "windmill",
 			contract: plainRoot + "plugin: ../lib/hooks.deno.ts\n",
@@ -206,6 +212,24 @@ func TestBuildPluginProblems(t *testing.T) {
 				t.Errorf("problem %+v", p)
 			}
 		})
+	}
+}
+
+// TestBuildOutsidePluginOfAnyName: a file outside the folder whose name
+// gives no language, ../lib/hooks.mjs, builds as the plugin without the
+// //native header (TestBuildPluginProblems refuses it with one).
+func TestBuildOutsidePluginOfAnyName(t *testing.T) {
+	bun := bunPath(t)
+	cfg := pluginConfig(t, bun, map[string]string{
+		"windmill/wmill.yaml":     "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+		"windmill/f/app/plain.ts": "export async function main() { return null; }\n",
+		"lib/hooks.mjs":           "export default { onRunEnd: async () => [] };\n",
+	})
+	cfg.Folder = filepath.Join(cfg.Folder, "windmill")
+	cfg.Contract = []byte("roots: [{script: f/app/plain}]\nplugin: ../lib/hooks.mjs\n")
+	m := build(t, cfg).Manifest
+	if m.Plugin == nil || m.Plugin.File != "plugins/outside/1/lib/hooks.mjs.mjs" || m.Files[m.Plugin.File] == "" {
+		t.Errorf("manifest plugin %+v, want plugins/outside/1/lib/hooks.mjs.mjs with its digest", m.Plugin)
 	}
 }
 

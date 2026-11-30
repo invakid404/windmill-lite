@@ -1,6 +1,6 @@
 summary: a host plugin that is a codebase script
 description: ''
-lock: ''
+lock: '!inline f/app/hooks.script.lock'
 kind: script
 schema:
   $schema: https://json-schema.org/draft/2020-12/schema

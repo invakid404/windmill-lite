@@ -1063,6 +1063,10 @@ answered by a `host_reply`.
      host mode from a private copy. Its `__dirname`, `import.meta` and any
      import that its bundle keeps external resolve from that file, unlike
      a codebase step's, which loads from a copy in the working directory.
+   - **Listed modules.** An import of a listed module resolves to its shim
+     even when the entry's `external` rules would keep it external. So the
+     plugin never imports such a module from its own file, past the host's
+     instance.
    - **The language comes first.** A Deno, `nativets` or `//native` script
      is refused whether or not a codebases entry selects it. So is a file
      outside the folder whose name or `native` header annotation would make

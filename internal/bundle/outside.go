@@ -33,9 +33,9 @@ const ProblemUnknownHostModule = "host_module_unknown"
 //   - a file outside the sync folder, in a codebase entry's relative_path,
 //     which may lie outside the sync root ([WR-49]). The host contract names
 //     it by its path relative to the sync root, such as ../lib/ctx.ts. Only
-//     codebase scripts, and a host plugin that esbuild builds, can import
-//     it, since a Bun script's relative imports stay in the folder
-//     ([WR-28]);
+//     codebase scripts, the copies of the other modules that esbuild
+//     builds, and a host plugin that esbuild builds, can import it, since a
+//     Bun script's relative imports stay in the folder ([WR-28]);
 //   - a codebase script of the folder, which a codebases entry selects. Its
 //     shared copy is built with that entry's settings, as the script's own
 //     bundle is ([WR-47]), so a Bun script cannot import it.

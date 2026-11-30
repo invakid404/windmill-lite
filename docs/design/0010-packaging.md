@@ -233,14 +233,14 @@ the host was a compiled Bun executable.
      That needs a call graph. An `import()` in such a function fails with
      the error above instead.
 
-   - **A module outside the folder** is reached only by codebase scripts
-     and by a host plugin that esbuild builds, since a Bun script's
-     relative imports stay in the folder
-     ([WR-28](../semantics/languages.md#wr-28)). So it is built as they
-     are: esbuild bundles its copy as an ES module, with the settings of
-     the codebase entry whose `relative_path` holds it (the deepest, when
-     several do), and the other listed modules resolved to their shims.
-     Its export names come from that bundle's metafile.
+   - **A module outside the folder** is out of reach of a Bun script,
+     whose relative imports stay in the folder
+     ([WR-28](../semantics/languages.md#wr-28)). Codebase scripts, the
+     other copies that esbuild builds and a host plugin that esbuild builds
+     can import it, so it is built as they are. esbuild bundles its copy as
+     an ES module, with the settings of the codebase entry whose
+     `relative_path` holds it (the deepest, when several do). The other
+     listed modules resolve to their shims.
    - **Its live-binding check** reads its source with the syntax of the
      loader that esbuild bundles it with, picked as esbuild picks it. That
      is the loader of the longest suffix of the file's name that starts at
@@ -250,9 +250,10 @@ the host was a compiled Bun executable.
      code.
    - **Its files** are named by the id `outside/<n>/` and the rest of its
      path, where `n` counts the leading `../`. It is registered after the
-     modules inside the folder, which cannot import it. The files of the
-     folder that its copy reads are sources of the bundle, as a codebase
-     script's are.
+     modules that the Bun build makes, which cannot import it, and after
+     each listed module that its copy imports while it loads. Its export
+     names come from its copy's metafile. The files of the folder that its
+     copy reads are sources of the bundle, as a codebase script's are.
    - **An entry that leaves the root** but names no file of a codebase
      entry's `relative_path` fails the build with `host_module_unknown`,
      naming the entry.
@@ -268,12 +269,14 @@ the host was a compiled Bun executable.
    - The copy takes no `assets` from the entry. On Windmill, an importing
      script's upload carries that script's entry's assets
      ([WR-49](../semantics/languages.md#wr-49)). Here a step finds the
-     assets of the scripts the bundle runs.
+     assets of the scripts that the bundle runs, and those of the entry of
+     a host plugin that esbuild builds.
    - These copies register after the modules that the Bun build makes, so
-     only codebase scripts, and a host plugin that esbuild builds, can
-     import them. A Bun script, a listed module of the Bun build, or a
-     plugin of the Bun build that imports a listed codebase script fails
-     the build with `unsupported_feature`. The Bun build has no shim for
+     only codebase scripts, the other copies that esbuild builds, and a
+     host plugin that esbuild builds, can import them. A Bun script, a
+     listed module of the Bun build, or a plugin of the Bun build that
+     imports a listed codebase script fails the build with
+     `unsupported_feature`. The Bun build has no shim for
      it, so it would inline a second instance.
    - The shared copy of any other listed module inside the folder is the
      Bun build's.

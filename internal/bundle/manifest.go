@@ -30,8 +30,9 @@ type Manifest struct {
 	// Format is FormatVersion.
 	Format int    `json:"format"`
 	Engine Engine `json:"engine"`
-	// Bundlers are the versions of the bundlers that built the scripts:
-	// Bun always, esbuild when the bundle has codebase scripts.
+	// Bundlers are the versions of the bundlers that built the bundle's
+	// modules: Bun always, esbuild when the bundle has codebase scripts or a
+	// host plugin that esbuild built.
 	Bundlers Bundlers `json:"bundlers"`
 	// NonconformantRuntime is set when the Bun that built the bundle is not
 	// the pin (`--bun-mismatch`, ADR 0010).

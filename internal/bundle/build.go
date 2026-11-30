@@ -426,9 +426,10 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		}
 	}
 	// The esbuild-built plugin's: a codebase script's source, metadata and
-	// lock files, what its bundle read from the folder, and its assets'
-	// sources there. A file outside the folder is no source; the module's
-	// digest in files covers it, as for a host-provided module.
+	// lock files, what its bundle read from the folder, and the files of its
+	// entry's assets there, whether the plugin wrote each asset or shares it
+	// with a codebase script. A file outside the folder is no source; the
+	// module's digest in files covers it, as for a host-provided module.
 	if pres != nil {
 		if cplugin.Path != "" {
 			if err := addScriptSources(src, scripts, cplugin.Path); err != nil {
@@ -440,7 +441,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 				return nil, err
 			}
 		}
-		for _, from := range pres.assets {
+		for _, from := range pres.assetFiles {
 			if p := path.Clean(filepath.ToSlash(from)); inside(p) {
 				if err := src.add(p); err != nil {
 					return nil, err
