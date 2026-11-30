@@ -146,6 +146,19 @@ func logicalScriptPath(file string) string {
 	return strings.TrimSuffix(file, scriptExtension(path.Base(file)))
 }
 
+// InferLanguage returns the language that a script source file's name
+// gives it, by the rule that Folder.Script applies ([SY-3]). Of TypeScript
+// names, `fetch.ts` gives nativets, `bun.ts` bun and `deno.ts` deno,
+// without a leading dot, and a plain `.ts` name gives defaultTs; another
+// extension gives its own language, such as python3 for `.py`. A name that
+// no rule matches fails with ErrLanguage. Only the base name of file
+// counts.
+//
+// [SY-3]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/openflow.md#sy-3
+func InferLanguage(file string, defaultTs openflow.Language) (openflow.Language, error) {
+	return inferLanguage(path.Base(file), defaultTs)
+}
+
 // inferLanguage applies SY-3's tests to a source file name.
 func inferLanguage(name string, defaultTs openflow.Language) (openflow.Language, error) {
 	for _, s := range languageSuffixes {

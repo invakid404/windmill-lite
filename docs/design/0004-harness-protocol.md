@@ -1033,11 +1033,50 @@ answered by a `host_reply`.
    steps a latch or a cancellation left running are abandoned at it.
    `run_done` reports `may_have_mutated` and the trace's `deviations`.
 7. **A plugin in the bundle.** The host contract's `plugin` field names a
-   plugin module: the file of a Bun script of the folder, named as a
-   host-provided module of the folder is. The build bundles it into
-   `plugins/<script path>.mjs` with the same Bun build helper and the same
-   shims of host-provided modules as the steps. In each process, the plugin
-   and the steps then share those modules' instances.
+   plugin module, as a host-provided module is named. The build bundles it
+   into `plugins/<id>.mjs` with the same shims of host-provided modules as
+   the steps, so in each process the plugin and the steps share those
+   modules' instances. It may be in one of three places:
+   - **A Bun script of the folder that no codebases entry selects.** The
+     Bun build helper bundles it, with its lock, as it bundles the steps.
+     `<id>` is its script path.
+   - **A codebase script of the folder.** esbuild bundles it with the
+     settings of the codebases entry that selects it, as that entry's
+     scripts are bundled. `<id>` is its script path.
+   - **A file of a codebase entry outside the folder,** named by its path
+     from the sync root (`../lib/plugin.ts`). esbuild bundles it with the
+     settings of the deepest entry whose `relative_path` holds it. `<id>`
+     is `outside/<n>/` and the rest of the path, where `n` counts the
+     leading `../`.
+
+   The last two are the places of a host-provided module that esbuild
+   builds ([packaging](0010-packaging.md#host-provided-modules)), and the
+   plugin is built as such a module's copy is:
+   - **ES module.** Its module is an ES module with the env rewrite,
+     whatever the entry's `format`, and it keeps the entry's exports. A
+     plugin of CommonJS source is refused: its export names are known only
+     when it runs.
+   - **Assets.** Its entry's `assets` join the bundle's, by the rules of
+     the codebase scripts' assets. Every process extracts them into its
+     working directory before it loads its plugin.
+   - **Its own file.** A process loads the plugin from `plugins/`, or in
+     host mode from a private copy. Its `__dirname`, `import.meta` and any
+     import that its bundle keeps external resolve from that file, unlike
+     a codebase step's, which loads from a copy in the working directory.
+   - **Listed modules.** An import of a listed module resolves to its shim
+     even when the entry's `external` rules would keep it external. So the
+     plugin never imports such a module from its own file, past the host's
+     instance. A codebase step's build has no such exception: a step shares
+     the instance through an import that its build resolves to the shim.
+   - **The language comes first.** A Deno, `nativets` or `//native` script
+     is refused whether or not a codebases entry selects it. So is a file
+     outside the folder whose name or `native` header annotation would make
+     it one, since every plugin runs in the harness's own realm.
+   - Rejected: only a Bun script of the folder that no codebases entry
+     selects. A folder whose codebases entry selects every script then has
+     no file to name. A plain script added for the plugin is deployed to
+     Windmill as a script too, and it still cannot import the codebase's
+     shared code through its path alias.
 8. **Loading it.** The manifest records the plugin, so the bundle digest
    covers it, and a `warm` runtime loads it as it loads the module that
    `Options.Plugin` names. A runtime given both refuses to open, and a

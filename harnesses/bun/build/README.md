@@ -631,6 +631,10 @@ build with esbuild; the helper only parses its source ([parse](#parse)).
   default export included. The build reports the listed modules that it
   imports, the packages that its source imports, and the workspace scripts
   that it inlined.
+  - The helper builds only a plugin that is a Bun script of the folder
+    that no codebases entry selects. esbuild builds a plugin that is a
+    codebase script or a file outside the folder, in Go
+    ([internal/bundle](../../../internal/bundle/README.md#the-host-plugin)).
 - **Late shims.** A module's request may name, in `late`, listed modules
   that it imports lazily and registers before. Its copy resolves its imports
   of each to that module's late shim, whose two sources the module's own

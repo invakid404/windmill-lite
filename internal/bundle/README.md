@@ -12,7 +12,12 @@ package import and that has no lock, and the other problems of
 
 This README covers `internal/bundle` and its `testdata/`: `fixture/`, a
 synthetic sync folder with a host contract, and `env/` and `shim/`, the
-golden files of the env rewrite and the shims.
+golden files of the env rewrite and the shims. `codebaseplugin/` holds a
+synthetic sync root, `codebaseplugin/windmill/`, whose codebase entry
+`../lib` is the sibling directory `codebaseplugin/lib/`. A `tsconfig.json`
+in `codebaseplugin/` maps `@lib/*` to it. The two host plugins that esbuild
+builds are `windmill/f/app/hooks.ts` and `lib/plugin.ts`, and the tests of
+`wl` and `cmd/windmill-lite` build them too.
 
 The package turns a [sync folder](../../docs/glossary.md#sync-folder) and a
 [host contract](../../docs/glossary.md#host-contract) into a
@@ -51,6 +56,7 @@ and checks a bundle against a manifest.
 | `loadorder.go` | The registration order of host-provided modules: which listed modules each imports at load time (`loadTimeHostModules`), and the order (`hostModuleOrder`) |
 | `esbuild.go` | `CodebaseSettings` (a `codebases` entry), `CLIOptions` and `CLIBundle` (the pinned CLI's build), `BuildCodebase`, assets |
 | `outside.go` | `BuildEsbuildHostModules`: the host-provided modules that esbuild builds; `OutsideID` |
+| `plugin.go` | Where the host plugin is, and the esbuild build of a plugin that is a codebase script or a file outside the folder |
 | `meta.go` | `ScriptMeta` and the other result types, problems and warnings; `SharedMeta` and the fallback reasons of shared code |
 | `sharedcode.go` | Shared code: the codebase groups, their closures and shared-layout modules, the dependency plugin and inject proxies, the fallbacks, the closure wrapper, `ClosureRegistry` |
 | `proc_unix.go`, `proc_other.go` | The build helper's process group, and killing what is left of it |
@@ -142,7 +148,7 @@ A bundle is a directory, or the same tree as one `.wlb` archive:
 | `scripts/bun/closures/<id>.cjs`, `<id>.mjs` | With shared code, each build group's closure; an ES module for an ES module codebase group |
 | `scripts/bun/<id>.shared.mjs`, `<id>.shared.cjs` | With shared code, each script's shared-layout module, beside its per-script bundle |
 | `scripts/bun/provided/<id>.mjs`, `provided/shims/<id>.mjs` | Each host-provided module's bundled copy and shim, named by its script path, or `outside/<n>/<path>` for a module outside the folder |
-| `plugins/<id>.mjs` | The host plugin that the host contract's `plugin` field names, named by its script path, with every host-provided module resolved to its shim |
+| `plugins/<id>.mjs` | The host plugin that the host contract's `plugin` field names, with every host-provided module resolved to its shim. It is named by its script path, or `outside/<n>/<path>` for a file outside the folder |
 | `data/resources.json`, `data/resource_types.json`, `data/variables.json` | Every resource and resource type that the folder keeps, and every variable but secrets. Each file is an object keyed by path (a resource type by name), with the record of [internal/syncfolder](../syncfolder/README.md) |
 
 - **At most one host plugin.** A bundle holds the host plugin that its
@@ -160,7 +166,7 @@ A bundle is a directory, or the same tree as one `.wlb` archive:
 |---|---|
 | `format` | `FormatVersion`, 1 |
 | `engine` | `version`, the exact engine version that built the bundle, and `expression_stack_bytes`, the expression engine's configured stack limit, 1 MiB, which is observable. The engine scales it to the C stack of a call in its build ([where semantics live](../../docs/design/0003-semantics-placement.md), [JE-48](../../docs/semantics/expressions.md#je-48)) |
-| `bundlers` | The Bun version that built the scripts; esbuild's (`EsbuildVersion`, 0.28.2) when the bundle has codebase scripts |
+| `bundlers` | The Bun version that built the scripts; esbuild's (`EsbuildVersion`, 0.28.2) when the bundle has codebase scripts, or a host plugin that esbuild built |
 | `nonconformant_runtime` | Set when the Bun was not the pinned one (`-bun-mismatch`) |
 | `no_args_file_reader` | Set when no script of the bundle can read `args.json`, the job's arguments ([WR-5](../../docs/semantics/languages.md#wr-5)). Host mode leaves the file out only for such a bundle, when its host opts in ([harness protocol](../../docs/design/0004-harness-protocol.md#host-mode)) |
 | `module_state` | `warm` or `fresh` ([module state](../../docs/design/0006-module-state.md)) |
@@ -272,28 +278,31 @@ These are not inputs:
    - a file outside the folder, in a codebase entry's `relative_path`,
      named by its path from the sync root (`../lib/ctx.ts`), whose id is
      `OutsideID`'s (`outside/1/lib/ctx.ts`).
-4. **Three builds,** in this order, each with the shims that the earlier
+4. **The host plugin.** It finds the contract's `plugin` in one of its
+   three places ([The host plugin](#the-host-plugin)), or refuses it.
+5. **The builds,** in this order, each with the shims that the earlier
    ones wrote:
    1. `BuildBun`, for every script of the inventory that is not a codebase
       script, and for the listed modules that are neither codebase scripts
       nor outside the folder. Every `.ts` script of the folder is
       available to workspace imports.
-      - **The host plugin** (`BunConfig.Plugin`) is built here too. The
-        contract's `plugin` must be the file of a `bun` script of the
-        folder, not a codebase, Deno, `nativets` or `//native` script, and
-        like a Bun step it may not import a listed codebase script
+      - **The host plugin** of the Bun build (`BunConfig.Plugin`), a Bun
+        script of the folder that no codebases entry selects, is built here
+        too. Like a Bun step, it may not import a listed codebase script
         (`unsupported_feature` otherwise). Its source and the scripts that
         its bundle inlined join the sources.
    2. `BuildEsbuildHostModules`, for the other listed modules.
    3. `BuildCodebase`, for the codebase scripts, each with the settings of
       the `codebases` entry that selects it
       ([SY-8](../../docs/semantics/openflow.md#sy-8)).
-5. **Warnings.** It warns `host_module_shared_dependency` for each
+   4. `buildCodebasePlugin`, for a host plugin that is a codebase script
+      or a file outside the folder, with the shims of every listed module.
+6. **Warnings.** It warns `host_module_shared_dependency` for each
    codebase script that imports a package directly that a listed module
    it uses also imports, as `BuildBun` warns for Bun scripts.
-6. **Metadata checks.** It checks each script's metadata (the refusals
+7. **Metadata checks.** It checks each script's metadata (the refusals
    below).
-7. **Writing.** It writes `ir.json` and `data/`, then the manifest, last.
+8. **Writing.** It writes `ir.json` and `data/`, then the manifest, last.
 
 The build refuses these, each a problem of its script or module:
 
@@ -303,9 +312,10 @@ The build refuses these, each a problem of its script or module:
 | `host_module_unknown` | A listed entry that leaves the root but names no file in a codebase entry's `relative_path` |
 | `unsupported_feature` | A host-provided module that is neither a script of the folder nor outside it: a host-provided package would need a lock, and the contract has no field for one. Checked before bundling |
 | `unsupported_feature` | A Bun script, or a module of the Bun build, that imports a listed codebase script: the Bun build has no shim for it, so it would inline a second instance |
+| `unsupported_feature` | A host plugin that is in none of its places or of another language than `bun`, or one that esbuild builds of CommonJS source ([The host plugin](#the-host-plugin)) |
 | `unsupported_feature`, `unsupported: workflow_as_code` | Workflow-as-code, by any detection path ([WA-33](../../docs/semantics/client-api.md#wa-33), [WR-32](../../docs/semantics/languages.md#wr-32)), which the [equivalence contract](../../docs/design/0001-equivalence-contract.md#3-out-of-scope) puts out of scope |
 | `missing_lock` | A script that is not a codebase script, has no lock (nil or blank), and whose build reports a package import (`ScriptMeta.Packages`, the packages that its own source imports; a `nativets` script reports none). A lock is the only thing that the build installs from ([IR and loader](../../docs/design/0002-ir-and-loader.md)). An empty lock with no such imports builds |
-| The bundlers' problems | [BuildBun](#buildbun), [Output and refusals](#output-and-refusals), [Modules that esbuild builds](#modules-that-esbuild-builds) |
+| The bundlers' problems | [BuildBun](#buildbun), [Output and refusals](#output-and-refusals), [Modules that esbuild builds](#modules-that-esbuild-builds), [The host plugin](#the-host-plugin) |
 
 - **A codebase script has no lock:** esbuild inlines its packages from the
   folder's `node_modules`, as the CLI does
@@ -706,7 +716,8 @@ Every bundler resolves imports of one to its
 
 `BuildEsbuildHostModules(ctx, EsbuildHostConfig)` builds the listed modules
 that esbuild bundles, as it bundles the codebase scripts that import them.
-Only codebase scripts can import these:
+Only codebase scripts, the copies of the other modules that esbuild
+builds, and a host plugin that esbuild builds, can import these:
 
 - each file outside the folder, in a codebase entry's `relative_path`;
 - each codebase script of the folder, so that its shared copy has its
@@ -718,9 +729,13 @@ Only codebase scripts can import these:
 directory, one per process, holds the assets of the scripts that the
 bundle runs. On Windmill, the bundle of a script that imports the
 module carries the importing script's entry's assets, not the module's
-entry's ([WR-49](../../docs/semantics/languages.md#wr-49)). So a module that
-reads an asset of its own entry finds it only when that entry's scripts are
-in the bundle, or when the importing script's entry lists the asset too.
+entry's ([WR-49](../../docs/semantics/languages.md#wr-49)).
+
+So a module finds an asset at a path only when the bundle has one there.
+The bundle's assets are one tree, by destination. The entry of any codebase
+script that the bundle builds, or of a host plugin that esbuild builds, can
+supply a path. The module's own entry supplies nothing unless it is one of
+those.
 
 The build has these steps:
 
@@ -756,6 +771,100 @@ The build has these steps:
 The manifest registers these modules after the Bun build's, which cannot
 import them. `Build` adds the files of the folder that the copies read
 (`EsbuildHostResult.Inputs`) to the sources.
+
+## The host plugin
+
+The host contract's `plugin` names the
+[host plugin](../../docs/glossary.md#host-plugin) that the bundle carries,
+as a host-provided module is named. `Build` writes it to
+`plugins/<id>.mjs`, with every import of a listed module resolved to the
+module's shim. So in each process the plugin, the steps whose builds
+resolve their imports to the shims, and a host share each module's instance
+([harness protocol](../../docs/design/0004-harness-protocol.md#host-plugins), item 7).
+
+| The plugin | `<id>` | Built by |
+|---|---|---|
+| A Bun script of the folder that no codebases entry selects (`f/app/plugin.ts`) | Its script path (`f/app/plugin`) | `BuildBun`, with the Bun build helper and the script's lock |
+| A codebase script of the folder (`f/app/hooks.ts`) | Its script path (`f/app/hooks`) | esbuild, with the settings of the codebases entry that selects it |
+| A file outside the folder, in a codebase entry's `relative_path`, by its path from the sync root (`../lib/plugin.ts`) | `OutsideID`'s (`outside/1/lib/plugin.ts`) | esbuild, with the settings of the deepest entry whose `relative_path` holds it |
+
+### The esbuild build of the plugin
+
+`buildCodebasePlugin` builds a plugin that is a codebase script or a file
+outside the folder. It runs after the other builds, once the shim of every
+listed module is written, the Bun build's and esbuild's.
+
+- **Settings.** The plugin's file is the single entry, with its entry's
+  settings as a codebase script gets them (`CLIOptions`): `external`,
+  `inject`, `define`, `loader` and `banner`. esbuild finds the nearest
+  `tsconfig.json` itself, so a path alias resolves as for the codebase's
+  scripts.
+- **Format.** The module is an ES module with the env rewrite, whatever
+  the entry's `format`, as a host-provided module's copy is. It keeps the
+  entry's exports, its default and `plugin` exports included, which the
+  harness loads.
+- **Imports.** Every import of a listed module resolves to its shim, one
+  that the entry's `external` rules catch included. A module of the
+  codebase that is not listed is inlined, as in a codebase step's bundle.
+- **External rules.** esbuild runs a plugin's resolve callbacks before it
+  applies `external`. So `listedPastExternals` asks a resolver with the
+  build's options, but no `external`, where an import that a rule can catch
+  leads. An import that leads to a listed module's file resolves to that
+  file, which loads as the module's shim; any other keeps esbuild's answer.
+- **A step's import.** A codebase step's build has no such resolver: a
+  rule that catches a step's import of a listed module keeps that import
+  external.
+- **Their cost.** The second resolution reads directories without
+  esbuild's cache, so it runs only where a rule can apply. That is an import
+  path that a rule matches as written, or a relative one whose absolute
+  path a path rule matches. When a path rule names a listed file itself, it
+  runs for every import.
+- **Assets.** The entry's `assets` join the codebase scripts' by
+  `entryAssets`'s rules: one content at one path is shared, and different
+  content at one path collides (`asset_collision`). A plugin whose entry
+  also selects a built codebase script adds nothing new.
+- **Sources.** A codebase script's source, metadata and lock files, the
+  files of the folder that the plugin's bundle read (`folderInputs`), and
+  the files in the folder that its entry's `assets` name, by a relative or
+  an absolute path, join the sources.
+  An asset's file is a source even when a codebase script's entry wrote the
+  same content at its path first. A file outside the folder is no source:
+  the module's digest in `files` covers it.
+- **Its own file.** A process loads the plugin from `plugins/`, or in host
+  mode from a private copy, not from the working directory. Its
+  `__dirname`, `import.meta` and the imports that its bundle keeps
+  external resolve from that file, unlike a codebase step's. Its assets
+  are in the working directory.
+- **The manifest** records it in `plugin` as any plugin, and esbuild's
+  version in `bundlers`.
+
+### Refusals of the plugin
+
+Each is a problem of item `plugin <key>` and of kind `unsupported_feature`.
+Its message is `unsupported: plugin <key>: <reason>`, but for the Bun
+build's refusal of an import of a listed codebase script, whose message is
+a Bun step's (`unsupported: it imports the host-provided module …`):
+
+| The plugin | The reason |
+|---|---|
+| In none of its places | `it is not the file of a Bun script of the folder, nor a file of a codebase entry outside it` |
+| A key that leaves the folder: a missing file, a directory, or a file in no codebases entry's `relative_path` | The reason that a host-provided module gets, such as `it leaves the folder, and it is not a file` |
+| A Deno, `nativets` or `//native` script of the folder, whether or not a codebases entry selects it | `it is a <language> script; a plugin is a Bun script, which runs in the harness's own realm` |
+| A file outside the folder whose name gives another language than `bun` (`syncfolder.InferLanguage`: `deno.ts`, `fetch.ts`) | `by its name it is a <language> file`, then the same realm reason |
+| A file outside the folder with the `native` header annotation, whatever its extension | `by its //native header it is a bunnative file`, then the same realm reason |
+| A plugin of the Bun build that imports a listed codebase script | The message that a Bun step gets ([Build](#build)) |
+| A plugin that esbuild builds, of CommonJS source | `it is CommonJS source; …`: its names are known only when it runs, and esbuild's ES module output of it exports only its exports object |
+
+- **The language comes first:** a script of the folder is refused by its
+  language before its codebases entry is looked at.
+- **A plain `.ts` name** outside the folder counts as `bun`, whatever
+  `defaultTs` says. `defaultTs` is the language of the folder's scripts,
+  and that file is a module that the codebase's scripts, Bun scripts,
+  import.
+- **A name that gives no language,** such as `.tsx` or `.mjs`, is not
+  refused for its name, and its header is read as a `.ts` file's is.
+- **esbuild's own problems** are the plugin's too: `bundle_failed`, and
+  several output files (`unsupported_feature`).
 
 ## Registration order of host-provided modules
 
@@ -840,9 +949,10 @@ module of a bundle with the
 2. **Build.** The helper bundles the host-provided copies and every script.
    A copy resolves its imports of a module that it imports lazily and
    registers before to that module's late shim, which the request carries.
-   It bundles the host plugin, when there is one, into `plugins/<id>.mjs`,
-   with every host-provided module resolved to its shim, so the plugin and
-   the steps share each module's instance in a process.
+   It bundles the host plugin of the Bun build, when there is one, into
+   `plugins/<id>.mjs`, with every host-provided module resolved to its
+   shim, so the plugin and the steps share each module's instance in a
+   process.
 3. **Checks and metadata.** `BuildBun` checks each copy's exports against
    its scan (`host_module_exports_differ`), and records the workspace
    scripts that each copy inlined. It writes `scripts/bun/<id>.meta.json`,
@@ -1039,7 +1149,12 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |
 | `hostmodules_test.go` | `TestHostModulesKeepLoadEffects` | One folder built without and with host-provided modules, each step run in a process of its own with every copy registered. The steps see the same load effects (`sideEffects: false` packages and directories, outside modules listed or not, a listed module's Bun copy, a Bun script with a lock), but for one difference: a listed module that a step imports without using | `WL_BUN` |
-| `plugin_test.go` | `TestBundleDigestCoversPlugin`, `TestBuildPluginProblems`, `TestVerifyRefusesPluginReference` | A host contract that names a plugin: the manifest records it, and `files` and `sources` hold its bundle's and its source's digests. Another plugin source changes the bundle digest, and `Verify` refuses a plugin changed after the build. A plugin that is no `bun` script of the folder (no script, a Deno or a `//native` one), or that imports a listed codebase script, is refused, named. `Verify` refuses a plugin entry outside `plugins/`, unlisted, or outside the bundle | `WL_BUN` |
+| `plugin_test.go` | `TestBundleDigestCoversPlugin`, `TestVerifyRefusesPluginReference` | A host contract that names a plugin: the manifest records it, and `files` and `sources` hold its bundle's and its source's digests. Another plugin source changes the bundle digest, and `Verify` refuses a plugin changed after the build. `Verify` refuses a plugin entry outside `plugins/`, unlisted, or outside the bundle | `WL_BUN` |
+| `plugin_test.go` | `TestBuildPluginProblems` | Each refusal of a plugin, named, with its kind and reason. In the folder: no script, a file that is no script, a Deno or a `//native` script, a `//native` codebase script, and a Bun plugin that imports a listed codebase script. Outside it: a missing key, a directory, a file in no entry, a file named `deno.ts` or `fetch.ts`, and a `.ts` or `.mjs` file with a `//native` header. Also a codebase plugin of CommonJS source | `WL_BUN` |
+| `plugin_test.go` | `TestBuildOutsidePluginOfAnyName` | A file outside the folder whose name gives no language, `.mjs`, builds as the plugin without the `//native` header | `WL_BUN` |
+| `codebaseplugin_test.go` | `TestBuildCodebasePlugin` | `testdata/codebaseplugin` built with each plugin that esbuild builds, for a flow with no codebase step. The manifest's `plugin`, `files`, `sources` (a codebase script's lock included) and `bundlers`, the entry's assets and their sources in the folder, and `Verify`. Run with the listed module's copy registered and the assets as its working directory, the plugin's wrapper puts a value made with the alias, the define and the asset into the registered instance. Rebuilt, the same digest; with another plugin source, another | `WL_BUN` |
+| `codebaseplugin_test.go` | `TestBuildCodebasePluginExternalListed` | An `external` rule of the plugin's entry that catches its import of the listed module (the alias, a wildcard, the file's path): the import still resolves to the shim, so the plugin's wrapper fills the registered instance | `WL_BUN` |
+| `codebaseplugin_test.go` | `TestBuildCodebasePluginAssetCollision` | The plugin's asset and a codebase script's asset at one path: different content collides, as the plugin's problem. The same content is shared, and both entries' files are sources | `WL_BUN` |
 | `verify_test.go` | `TestVerify`, `TestVerifyArchiveEntries`, `TestWriteArchive`, `TestExtract`, `TestParseManifest`, `TestTreeDigest`, `TestCanonicalize`, `TestManifestDeviations`, `TestFoldKey` | A changed, extra or missing file; a symbolic link; a forgery whose own manifest matches. Archive entries that repeat or escape; directory entries that collide with a file, lie below one, or that the bundle does not have. Links below a harness runtime's directory, the canonical form, `ModeDeviations` both ways, and the case-folding key against `strings.EqualFold`. An extracted archive verifies with the archive's digest, and a non-empty directory is refused | |
 | `env_test.go`, `shim_test.go` | `TestEnvRewriteGolden`, `TestShimGolden`, `TestLateShimGolden`, `TestShimBehaviour`, `TestEnvRewriteFormats`, `TestShimRefusals` | The define tables, the support module, generated shims and late shims, pinned in `testdata/`; shims run on Bun; the rewrite per format; the shim's refusals | `WL_BUN` for `TestShimBehaviour` |
 | `loadorder_test.go` | `TestLoadTimeHostModules`, `TestHostModuleOrder`, `TestHostModuleOrderWithoutLazyCycles`, `TestLazyImports` | Which imports of listed modules are lazy; the order, with its late imports and cycle errors. 6,000 random lists of up to 8 modules: each without lazy cycles gets the order that counting every import gives. The helper's `lazy` request on `import()` calls in functions, at top level and in class bodies, with literal and folded specifiers | `WL_BUN` for the last |

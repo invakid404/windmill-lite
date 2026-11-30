@@ -82,9 +82,11 @@ type BunConfig struct {
 	Scripts     map[string]string
 	Entries     []BunScript
 	HostModules []HostModule
-	// Plugin, when set, is the host plugin that the host contract names: a
-	// Bun script of the folder, which the build bundles into
-	// plugins/<ID>.mjs with every host-provided module resolved to its shim.
+	// Plugin, when set, is the host plugin that the host contract names
+	// when it is a Bun script of the folder that no codebases entry
+	// selects, which the build bundles into plugins/<ID>.mjs with every
+	// host-provided module resolved to its shim. esbuild builds any other
+	// plugin (Build).
 	Plugin *BunPlugin
 	// Env is the environment of the helper and of the `bun install` runs
 	// it starts (registry configuration, BUN_INSTALL_CACHE_DIR); nil means

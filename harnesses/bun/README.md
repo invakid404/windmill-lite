@@ -635,6 +635,17 @@ the rules of each hook.
   a plugin, even one that fails to load, other bytes from its path are
   refused, and an unchanged file keeps its module: restart the host for a
   release.
+- **A codebase plugin.** The plugin may be a codebase script, or a file of
+  a codebase entry outside the folder, which esbuild bundles with its
+  entry's settings, path alias, `define` and assets included
+  ([internal/bundle](../../internal/bundle/README.md#the-host-plugin)). A
+  spawned harness and `connect` load it as any bundle plugin, after the
+  bundle's assets are in the working directory.
+- **Where a plugin's paths resolve.** A plugin's module is its file in
+  `plugins/`, or in host mode a private copy of it, not a copy in the
+  working directory as a codebase step's is. So its `__dirname`,
+  `import.meta` and any import that its bundle keeps external resolve from
+  that file. Its assets are in the working directory, as a step's are.
 - **When it loads.** A harness loads its plugin after the runtime has
   installed its process-wide hooks and the native realms have taken the
   web APIs, and `connect` loads a bundle's plugin at the same point. A

@@ -162,7 +162,8 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 			// scripts import.
 			if m, isOutside, why := outsideModule(root, key, folder.Config.Codebases); isOutside {
 				if why != "" {
-					problems = append(problems, ItemProblem{"host module " + key, Problem{ProblemUnknownHostModule, why}})
+					problems = append(problems, ItemProblem{"host module " + key, Problem{ProblemUnknownHostModule,
+						"unknown host-provided module " + key + ": " + why}})
 				} else {
 					viaEsbuild = append(viaEsbuild, m)
 				}
@@ -193,29 +194,18 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		}
 		hosts = append(hosts, HostModule{ID: p, Key: key, Path: p, File: s.File, Lock: lockText(s.Lock)})
 	}
-	// The host plugin: a Bun script of the folder, which the helper bundles
-	// with the steps' shims of the host-provided modules (ADR 0004, host
-	// plugins).
+	// The host plugin (ADR 0004, host plugins), in one of three places: a
+	// Bun script of the folder that no codebases entry selects, which the
+	// helper bundles with the steps' shims of the host-provided modules
+	// (plugin), or a codebase script or a file of a codebase entry outside
+	// the folder, which esbuild bundles once every shim is written
+	// (cplugin).
 	var plugin *BunPlugin
+	var cplugin *codebasePlugin
 	if key := prog.Contract.Plugin; key != "" {
-		item := "plugin " + key
-		p, ok := byFile[key]
-		switch {
-		case !ok:
-			problems = append(problems, ItemProblem{item, Problem{ProblemUnsupportedFeature,
-				"unsupported: plugin " + key + ": it is not the file of a Bun script of the folder"}})
-		case scripts[p].Codebase != nil:
-			problems = append(problems, ItemProblem{item, Problem{ProblemUnsupportedFeature,
-				"unsupported: plugin " + key + ": it is a codebase script; a plugin is bundled as a script with a lock is"}})
-		case scripts[p].Language != "bun":
-			// The loader reads every .ts file of the folder: a Deno,
-			// nativets or //native script is one too, and none runs in
-			// the harness's own realm, as a plugin does.
-			problems = append(problems, ItemProblem{item, Problem{ProblemUnsupportedFeature, fmt.Sprintf(
-				"unsupported: plugin %s: it is a %s script; a plugin is a Bun script, which runs in the harness's own realm", key, scripts[p].Language)}})
-		default:
-			s := scripts[p]
-			plugin = &BunPlugin{ID: p, Key: key, Path: p, File: s.File, Lock: lockText(s.Lock)}
+		var p *ItemProblem
+		if plugin, cplugin, p = resolvePlugin(root, key, scripts, byFile, folder.Config.Codebases); p != nil {
+			problems = append(problems, *p)
 		}
 	}
 	files := map[string]string{}
@@ -317,6 +307,19 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		})
 		if err != nil && !errors.As(err, &cbe) {
 			return nil, err
+		}
+	}
+	// The host plugin that esbuild builds, with the shims of every listed
+	// module, the Bun build's and esbuild's, and its entry's assets beside
+	// the codebase scripts'.
+	var pres *codebasePluginResult
+	if cplugin != nil && be == nil && obe == nil {
+		var p *ItemProblem
+		if pres, p, err = buildCodebasePlugin(root, stage, cplugin, chosts, cres.assets); err != nil {
+			return nil, err
+		}
+		if p != nil {
+			problems = append(problems, *p)
 		}
 	}
 	for _, e := range []*BuildError{be, obe, cbe} {
@@ -422,6 +425,30 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 			}
 		}
 	}
+	// The esbuild-built plugin's: a codebase script's source, metadata and
+	// lock files, what its bundle read from the folder, and the files of its
+	// entry's assets there, whether the plugin wrote each asset or shares it
+	// with a codebase script. A file outside the folder is no source; the
+	// module's digest in files covers it, as for a host-provided module.
+	if pres != nil {
+		if cplugin.Path != "" {
+			if err := addScriptSources(src, scripts, cplugin.Path); err != nil {
+				return nil, err
+			}
+		}
+		for _, p := range folderInputs(pres.metafile) {
+			if err := src.add(p); err != nil {
+				return nil, err
+			}
+		}
+		for _, from := range pres.assetFiles {
+			if p, ok := folderPath(root, from); ok {
+				if err := src.add(p); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	sources, err := src.inventory()
 	if err != nil {
 		return nil, err
@@ -470,7 +497,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		Sources:              sources,
 		Files:                bundleFiles,
 	}
-	if len(codebase) > 0 {
+	if len(codebase) > 0 || cplugin != nil {
 		m.Bundlers.Esbuild = EsbuildVersion
 	}
 	if cfg.SharedCode {
@@ -482,6 +509,9 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	if plugin != nil {
 		m.Plugin = &PluginEntry{Key: plugin.Key, File: path.Join("plugins", plugin.ID+".mjs")}
+	}
+	if cplugin != nil {
+		m.Plugin = &PluginEntry{Key: cplugin.Key, File: path.Join("plugins", cplugin.ID+".mjs")}
 	}
 	// The modules esbuild builds after the Bun build's, which never import
 	// them.

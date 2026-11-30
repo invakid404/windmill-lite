@@ -1,0 +1,12 @@
+defaultTs: bun
+includes:
+  - f/**
+codebases:
+  - relative_path: ../lib
+    includes:
+      - "**"
+    define:
+      PLUGIN_MARK: '"from-define"'
+    assets:
+      - from: ../lib/mark.txt
+        to: plugin/mark.txt
