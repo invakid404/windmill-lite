@@ -186,6 +186,7 @@ func TestOutsideEntryTie(t *testing.T) {
 		{"catch-all without includes", carveOut("../lib") + tieEntry("../lib", "catch-all", ""), "catch-all"},
 		{"catch-all with includes **", carveOut("../lib") + tieEntry("../lib", "catch-all", "    includes: [\"f/**\", \"**\"]\n"), "catch-all"},
 		{"catch-all with empty excludes", carveOut("../lib") + tieEntry("../lib", "catch-all", "    excludes: []\n"), "catch-all"},
+		{"catch-all spelled otherwise", carveOut("../lib") + tieEntry("../lib/core/../", "catch-all", ""), "catch-all"},
 		{"first of two catch-alls", carveOut("../lib") + tieEntry("../lib", "catch-all", "") + tieEntry("../lib", "second", ""), "catch-all"},
 		{"catch-all first", tieEntry("../lib", "catch-all", "") + carveOut("../lib"), "catch-all"},
 		{"no catch-all", carveOut("../lib") + tieEntry("../lib", "scripts", "    includes: [\"f/**\"]\n"), "carve-out"},

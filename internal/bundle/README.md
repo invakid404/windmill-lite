@@ -738,10 +738,13 @@ a listed module and for a host plugin alike:
 
 A folder lists its carve-outs, the entries for scripts that need other
 settings, before its catch-all, since a script takes the first entry that
-selects it ([SY-8](../../docs/semantics/openflow.md#sy-8)). So the file is
-built with the catch-all's settings, and a host plugin brings the
-catch-all's assets into the bundle. A file that only a carve-out supplies
-is there only when the bundle builds a script of that carve-out
+selects it ([SY-8](../../docs/semantics/openflow.md#sy-8)).
+
+When a catch-all wins the tie at the deepest directory, the file is built
+with its settings, and a host plugin brings its assets, not a carve-out's.
+A file that only that carve-out supplies is then in the bundle only when
+the bundle builds one of its scripts. A deeper carve-out still wins over a
+catch-all, and brings its assets
 ([packaging](../../docs/design/0010-packaging.md#host-provided-modules)).
 
 **Assets.** The copy takes no `assets` from its entry: a step's working

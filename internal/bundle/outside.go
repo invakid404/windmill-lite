@@ -580,10 +580,11 @@ func outsideModule(root, key string, codebases []syncfolder.Codebase) (m Esbuild
 //
 // Windmill gives a script the first entry that selects it ([SY-8]). So a
 // folder lists its carve-outs, the entries for scripts that need other
-// settings such as extra assets, before its catch-all. A file outside the
-// folder that the catch-all's relative_path holds is built with the
-// catch-all's settings, not with a carve-out's, so a host plugin carries
-// the catch-all's assets, not a carve-out's.
+// settings such as extra assets, before its catch-all. When a catch-all
+// and a carve-out tie at the deepest directory that holds a file outside
+// the folder, the file is built with the catch-all's settings, so a host
+// plugin brings the catch-all's assets, not the carve-out's. A deeper
+// carve-out still wins over a catch-all, and brings its own assets.
 //
 // [SY-8]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/openflow.md#sy-8
 func isCatchAll(c syncfolder.Codebase) bool {

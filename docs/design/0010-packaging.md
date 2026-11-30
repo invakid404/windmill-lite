@@ -271,13 +271,21 @@ the host was a compiled Bun executable.
    - Rejected: depth as the number of the path's segments. The filesystem
      root's path splits into two empty segments, so it counts `/` as deep
      as `/work`, and an entry at the root would tie with one at its child.
-   - **Compared with a build by both rejected rules,** the chosen rule
-     gives the same bundle, byte for byte, for every folder but these, when
-     no deeper entry holds the file:
-     - a carve-out listed before a catch-all of the same `relative_path`:
-       the module and the plugin take the catch-all's settings;
-     - an entry at the filesystem root listed before an entry at its
-       child: they take the child's settings, not the root's.
+   - **Compatibility:** for each file outside the folder, with every other
+     build input the same, this rule and one that takes the first tied
+     entry, counting depth in path segments, pick different entries exactly
+     when one of these holds:
+     - the first entry at the deepest directory is not a catch-all, and a
+       later entry at that directory is one;
+     - the deepest directory is an immediate child of the filesystem root,
+       and the first entry at the root comes before the first entry at that
+       child.
+   - **Directories are compared after cleaning,** so `relative_path` values
+     that are spelled differently but clean to one directory, such as
+     `../lib` and `../lib/core/../`, are entries at one directory. Either
+     condition can change the bundle's bytes. A changed pick can still give
+     the same bytes when the two entries' bundling settings and assets are
+     the same.
    - **Its live-binding check** reads its source with the syntax of the
      loader that esbuild bundles it with, picked as esbuild picks it. That
      is the loader of the longest suffix of the file's name that starts at
