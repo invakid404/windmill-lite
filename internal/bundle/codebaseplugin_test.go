@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,7 +81,9 @@ const pluginDriver = `export async function wrap(module: string, run: string, ta
 // Run with the bundle's copy of the listed module registered, in a working
 // directory that holds the assets, its wrapper puts the run's value, made
 // with the alias, the define and the asset, into the registered instance.
-// Another plugin source gives another bundle digest.
+// The same folder built again gives the same bundle digest; with only the
+// plugin's source changed, the module and the bundle digests change and
+// every other source keeps its digest.
 func TestBuildCodebasePlugin(t *testing.T) {
 	bun := bunPath(t)
 	for _, pl := range codebasePlugins {
@@ -176,13 +177,32 @@ func TestBuildCodebasePlugin(t *testing.T) {
 				t.Errorf("the bundled plugin: %s (error %q), want %s", got[0].Result, deref(got[0].Error), want)
 			}
 
-			// Another plugin source, another bundle digest.
-			other := maps.Clone(files)
-			other[pl.source] = strings.Replace(files[pl.source], `label("`+pl.label+`"`, `label("other"`, 1)
-			if other[pl.source] == files[pl.source] {
+			// Another plugin source, another bundle digest. Both builds read
+			// the one folder, into fresh outputs: the same folder gives the
+			// same digest, and then only the plugin's file changes.
+			again := cfg
+			again.Out, again.Work = filepath.Join(t.TempDir(), "bundle"), t.TempDir()
+			if d := build(t, again).Digest; d != res.Digest {
+				t.Fatalf("the same folder built again gave the bundle digest %s, want %s", d, res.Digest)
+			}
+			changed := strings.Replace(files[pl.source], `label("`+pl.label+`"`, `label("other"`, 1)
+			if changed == files[pl.source] {
 				t.Fatalf("%s has no label(%q", pl.source, pl.label)
 			}
-			res2 := build(t, config(other))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(cfg.Folder), filepath.FromSlash(pl.source)), []byte(changed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			second := cfg
+			second.Out, second.Work = filepath.Join(t.TempDir(), "bundle"), t.TempDir()
+			res2 := build(t, second)
+			for p, d := range m.Sources {
+				if p != pl.key && res2.Manifest.Sources[p] != d {
+					t.Errorf("the second build's source %s changed (%s, was %s); only the plugin's file should", p, res2.Manifest.Sources[p], d)
+				}
+			}
+			if len(res2.Manifest.Sources) != len(m.Sources) {
+				t.Errorf("the second build has the sources %q, the first %q", sortedKeys(res2.Manifest.Sources), sortedKeys(m.Sources))
+			}
 			if res2.Digest == res.Digest || res2.Manifest.Files[pl.file] == m.Files[pl.file] {
 				t.Errorf("a changed plugin kept its digests: module %s, bundle %s", res2.Manifest.Files[pl.file], res2.Digest)
 			}
