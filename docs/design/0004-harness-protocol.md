@@ -1048,6 +1048,9 @@ answered by a `host_reply`.
      settings of the deepest entry whose `relative_path` holds it. `<id>`
      is `outside/<n>/` and the rest of the path, where `n` counts the
      leading `../`.
+     - Of several entries with that `relative_path`, it takes the first
+       that selects every script of the folder, or the first when none
+       does ([packaging](0010-packaging.md#host-provided-modules)).
 
    The last two are the places of a host-provided module that esbuild
    builds ([packaging](0010-packaging.md#host-provided-modules)), and the

@@ -29,8 +29,8 @@ type codebasePlugin struct {
 	// Path is the script's Windmill path; it is empty for a file outside
 	// the folder, which is no script.
 	Path string
-	// Settings is the codebases entry that selects the script, or the
-	// deepest one whose relative_path holds the file, as JSON
+	// Settings is the codebases entry that selects the script, or, for a
+	// file outside the folder, the entry that outsideModule picks, as JSON
 	// (syncfolder.Codebase.Settings).
 	Settings json.RawMessage
 }
@@ -50,7 +50,10 @@ const pluginRealm = "a plugin is a Bun script, which runs in the harness's own r
 //     settings of the codebases entry that selects it;
 //   - a file outside the folder in a codebases entry's relative_path, named
 //     by its path from the sync root, which esbuild bundles with the
-//     settings of the deepest such entry (outsideModule).
+//     settings of the deepest such entry; of several entries with that
+//     relative_path, the first that selects every script of the folder, or
+//     else the first (outsideModule). So the plugin takes no assets from a
+//     carve-out entry listed before a catch-all.
 //
 // The language comes first. A script of the folder that is not a bun
 // script (a Deno, nativets or //native one) is refused whether or not an

@@ -238,9 +238,27 @@ the host was a compiled Bun executable.
      ([WR-28](../semantics/languages.md#wr-28)). Codebase scripts, the
      other copies that esbuild builds and a host plugin that esbuild builds
      can import it, so it is built as they are. esbuild bundles its copy as
-     an ES module, with the settings of the codebase entry whose
-     `relative_path` holds it (the deepest, when several do). The other
-     listed modules resolve to their shims.
+     an ES module, with the settings of its codebase entry (the next item).
+     The other listed modules resolve to their shims.
+   - **Its codebase entry** is the deepest entry whose `relative_path`
+     holds the file. When several entries share that `relative_path`, it
+     is the first of them that selects every script of the folder, a
+     catch-all: one with no `includes`, or an `includes` glob that is
+     exactly `**`, and no `excludes`. When none of them does, it is the
+     first of them. A host plugin outside the folder takes its entry by the
+     same rule.
+   - **Why a catch-all wins the tie.** A script takes the first entry that
+     selects it ([SY-8](../semantics/openflow.md#sy-8)). So a folder lists
+     its carve-outs, the entries for scripts that need other settings such
+     as extra assets, before its catch-all entry. A host plugin built with
+     the first tied entry's settings would then carry a carve-out's assets,
+     which nothing in the plugin uses.
+   - Rejected: the first tied entry, as for scripts. It picks the same
+     entry as the chosen rule when no entries tie, or when the first tied
+     entry selects every script, and the bundle is then the same byte for
+     byte. The two differ only when a carve-out comes before a catch-all:
+     the chosen rule then gives the module and the plugin the catch-all's
+     settings.
    - **Its live-binding check** reads its source with the syntax of the
      loader that esbuild bundles it with, picked as esbuild picks it. That
      is the loader of the longest suffix of the file's name that starts at
