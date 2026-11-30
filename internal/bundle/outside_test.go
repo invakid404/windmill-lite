@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -150,6 +151,104 @@ func TestBuildOutsideHostModuleSources(t *testing.T) {
 	}
 	if first.Digest == second.Digest {
 		t.Fatal("editing a source of the outside module's copy left the digest alone")
+	}
+}
+
+// tieEntry is a codebases entry of wmill.yaml: its relative_path rel, the
+// lines more (includes, excludes, assets), and the define ENTRY, a string
+// that names the entry.
+func tieEntry(rel, name, more string) string {
+	return "  - relative_path: " + rel + "\n" + more + "    define:\n      ENTRY: '\"" + name + "\"'\n"
+}
+
+// carveOut is an entry for the scripts of f/cb/big only, with an asset of
+// its own, which a folder lists before its catch-all entry, since a script
+// takes the first entry that selects it.
+func carveOut(rel string) string {
+	return tieEntry(rel, "carve-out", "    includes: [\"f/cb/big/**\"]\n"+
+		"    assets:\n      - from: ../lib/big.txt\n        to: big/big.txt\n")
+}
+
+// TestOutsideEntryTie builds a host-provided module and a host plugin in
+// lib/core/, outside the folder, for a root that no carve-out selects.
+// Several codebases entries hold them: a carve-out, with a define and an
+// asset of its own, and others. The module's copy and the plugin each
+// return the define that they were built with. When entries tie at the
+// deepest relative_path, that is the first catch-all among them (no
+// includes, or an includes glob `**`, and no excludes), or the first of
+// them when none is one. A deeper entry wins over a shallower catch-all,
+// in either order, a carve-out at the filesystem root's child over a
+// catch-all at the root included. The bundle carries the carve-out's
+// asset only when the plugin took the carve-out's settings.
+func TestOutsideEntryTie(t *testing.T) {
+	bun := bunPath(t)
+	for _, c := range []struct{ name, entries, want string }{
+		{"catch-all without includes", carveOut("../lib") + tieEntry("../lib", "catch-all", ""), "catch-all"},
+		{"catch-all with includes **", carveOut("../lib") + tieEntry("../lib", "catch-all", "    includes: [\"f/**\", \"**\"]\n"), "catch-all"},
+		{"catch-all with empty excludes", carveOut("../lib") + tieEntry("../lib", "catch-all", "    excludes: []\n"), "catch-all"},
+		{"catch-all spelled otherwise", carveOut("../lib") + tieEntry("../lib/core/../", "catch-all", ""), "catch-all"},
+		{"first of two catch-alls", carveOut("../lib") + tieEntry("../lib", "catch-all", "") + tieEntry("../lib", "second", ""), "catch-all"},
+		{"catch-all first", tieEntry("../lib", "catch-all", "") + carveOut("../lib"), "catch-all"},
+		{"no catch-all", carveOut("../lib") + tieEntry("../lib", "scripts", "    includes: [\"f/**\"]\n"), "carve-out"},
+		{"excludes", carveOut("../lib") + tieEntry("../lib", "scripts", "    excludes: [\"f/cb/big/**\"]\n"), "carve-out"},
+		{"empty includes", carveOut("../lib") + tieEntry("../lib", "nothing", "    includes: []\n"), "carve-out"},
+		{"deeper carve-out first", carveOut("../lib/core") + tieEntry("../lib", "catch-all", ""), "carve-out"},
+		{"deeper carve-out last", tieEntry("../lib", "catch-all", "") + carveOut("../lib/core"), "carve-out"},
+		// $FS is the filesystem root and $TOP its child that holds the
+		// folder: the child is the deeper, though its path has as many
+		// separators as the root's.
+		{"carve-out at the root's child first", carveOut("$TOP") + tieEntry("$FS", "catch-all", ""), "carve-out"},
+		{"carve-out at the root's child last", tieEntry("$FS", "catch-all", "") + carveOut("$TOP"), "carve-out"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := writeFolder(t, map[string]string{
+				"lib/core/mark.ts":      "declare const ENTRY: string;\nexport function entry() { return ENTRY; }\n",
+				"lib/core/plugin.ts":    "declare const ENTRY: string;\nexport function entry() { return ENTRY; }\nexport default { onRunEnd: async () => [] };\n",
+				"lib/big.txt":           "an asset of the carve-out's scripts\n",
+				"windmill/f/cb/read.ts": "export async function main() { return null; }\n",
+			})
+			root := filepath.Join(dir, "windmill")
+			fs := filepath.VolumeName(root) + string(filepath.Separator)
+			top := fs + strings.SplitN(strings.TrimPrefix(root, fs), string(filepath.Separator), 2)[0]
+			entries := c.entries
+			for k, d := range map[string]string{"$FS": fs, "$TOP": top} {
+				rel, err := filepath.Rel(root, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries = strings.ReplaceAll(entries, k, filepath.ToSlash(rel))
+			}
+			wmill := "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" + entries
+			if err := os.WriteFile(filepath.Join(root, "wmill.yaml"), []byte(wmill), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg := Config{
+				Folder:         root,
+				Contract:       []byte("roots: [{script: f/cb/read}]\nhost_modules: [../lib/core/mark.ts]\nplugin: ../lib/core/plugin.ts\n"),
+				EngineVersion:  fixtureEngine,
+				Bun:            bun,
+				Helper:         repoPath(t, "harnesses/bun/build/main.ts"),
+				HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
+				Out:            filepath.Join(t.TempDir(), "bundle"),
+				Work:           t.TempDir(),
+			}
+			m := build(t, cfg).Manifest
+			if m.Plugin == nil || m.Plugin.File != "plugins/outside/1/lib/core/plugin.ts.mjs" {
+				t.Fatalf("manifest plugin %+v, want plugins/outside/1/lib/core/plugin.ts.mjs", m.Plugin)
+			}
+			got := runModules(t, bun, nil, nil, []call{
+				{Module: filepath.Join(cfg.Out, "scripts", "bun", "provided", "outside", "1", "lib", "core", "mark.ts.mjs"), Export: "entry"},
+				{Module: filepath.Join(cfg.Out, filepath.FromSlash(m.Plugin.File)), Export: "entry"},
+			})
+			for i, what := range []string{"the module's copy", "the plugin"} {
+				if got[i].Error != nil || !jsonEqual(t, got[i].Result, json.RawMessage(jsonString(c.want))) {
+					t.Errorf("%s was built with the entry %s (error %v), want %s", what, got[i].Result, deref(got[i].Error), c.want)
+				}
+			}
+			if _, ok := m.Files["assets/big/big.txt"]; ok != (c.want == "carve-out") {
+				t.Errorf("the bundle has the carve-out's asset: %v, want %v (files %q)", ok, c.want == "carve-out", sortedKeys(m.Files))
+			}
+		})
 	}
 }
 
