@@ -442,7 +442,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 			}
 		}
 		for _, from := range pres.assetFiles {
-			if p := path.Clean(filepath.ToSlash(from)); inside(p) {
+			if p, ok := folderPath(root, from); ok {
 				if err := src.add(p); err != nil {
 					return nil, err
 				}

@@ -74,33 +74,44 @@ const pluginDriver = `export async function wrap(module: string, run: string, ta
 // which runs no codebase step. esbuild bundles the plugin into plugins/
 // with its codebase entry's settings: the manifest records it with its
 // digest, its sources (what its bundle read from the folder, a codebase
-// script's own source and metadata, and its asset's source in the folder,
-// but no file outside the folder), esbuild's version and its entry's
-// assets, and Verify accepts the bundle. The module is an ES module that
-// keeps its default and plugin exports, and its import.meta.url names the
-// module itself. Run with the bundle's copy of the listed module
-// registered, in a working directory that holds the assets, its wrapper
-// puts the run's value, made with the alias, the define and the asset,
-// into the registered instance. Another plugin source gives another bundle
-// digest.
+// script's own source, metadata and lock, and the file of an asset that
+// the entry names by its absolute path in the folder, but no file outside
+// the folder), esbuild's version and its entry's assets, and Verify
+// accepts the bundle. The module is an ES module that keeps its default
+// and plugin exports, and its import.meta.url names the module itself.
+// Run with the bundle's copy of the listed module registered, in a working
+// directory that holds the assets, its wrapper puts the run's value, made
+// with the alias, the define and the asset, into the registered instance.
+// Another plugin source gives another bundle digest.
 func TestBuildCodebasePlugin(t *testing.T) {
 	bun := bunPath(t)
 	for _, pl := range codebasePlugins {
 		t.Run(pl.label, func(t *testing.T) {
 			contract := "roots: [{flow: f/app/idle}]\nhost_modules: [../lib/scope.ts]\nplugin: " + pl.key + "\n"
 			config := func(files map[string]string) Config {
+				root := filepath.Join(writeFolder(t, files), "windmill")
+				// The second asset names its file by its absolute path, which
+				// only the written folder has.
+				wmill := filepath.Join(root, "wmill.yaml")
+				b, err := os.ReadFile(wmill)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(wmill, []byte(strings.ReplaceAll(string(b), "$ROOT", filepath.ToSlash(root))), 0o644); err != nil {
+					t.Fatal(err)
+				}
 				return Config{
-					Folder: filepath.Join(writeFolder(t, files), "windmill"), Contract: []byte(contract), EngineVersion: fixtureEngine,
+					Folder: root, Contract: []byte(contract), EngineVersion: fixtureEngine,
 					Bun: bun, Helper: repoPath(t, "harnesses/bun/build/main.ts"), HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
 					Out: filepath.Join(t.TempDir(), "bundle"), Work: t.TempDir(),
 				}
 			}
 			files := codebasePluginFiles(t)
-			// A second asset of the entry, from a file of the folder: its
-			// file is a source of the bundle, and the first one's, outside
-			// the folder, is not.
+			// A second asset of the entry, named by the absolute path of a file
+			// of the folder: that file is a source of the bundle, and the
+			// first asset's, outside the folder, is not.
 			wmill := strings.Replace(files["windmill/wmill.yaml"], "        to: plugin/mark.txt\n",
-				"        to: plugin/mark.txt\n      - from: f/app/note.txt\n        to: plugin/note.txt\n", 1)
+				"        to: plugin/mark.txt\n      - from: \"$ROOT/f/app/note.txt\"\n        to: plugin/note.txt\n", 1)
 			if wmill == files["windmill/wmill.yaml"] {
 				t.Fatal("the fixture's wmill.yaml has no asset to plugin/mark.txt")
 			}

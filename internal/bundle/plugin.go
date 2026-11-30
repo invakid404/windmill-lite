@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -122,7 +123,8 @@ type codebasePluginResult struct {
 	// assetFiles are the files that the plugin's entry lists as assets, as
 	// the entry names them (relative to the folder, or absolute), each one
 	// read: those that the plugin wrote, and those whose content a codebase
-	// script's entry had already written at the same path.
+	// script's entry had already written at the same path. Those inside the
+	// folder, however spelled, are sources (folderPath).
 	assetFiles []string
 }
 
@@ -208,6 +210,26 @@ func buildCodebasePlugin(root, out string, p *codebasePlugin, hosts []CodebaseHo
 		res.assetFiles = append(res.assetFiles, a.From)
 	}
 	return res, nil, nil
+}
+
+// folderPath returns file, an asset's source as the entry names it
+// (relative to the folder, or absolute), as a clean slash path relative to
+// the folder root, root, and whether the file lies inside the folder. An
+// absolute path is taken from root as given, and then from both paths
+// with their symbolic links resolved, since the entry may spell the root
+// either way.
+func folderPath(root, file string) (string, bool) {
+	if filepath.IsAbs(file) {
+		rel, err := filepath.Rel(root, file)
+		if err != nil || !inside(filepath.ToSlash(rel)) {
+			if rel, err = filepath.Rel(realPath(root), realPath(file)); err != nil {
+				return "", false
+			}
+		}
+		file = rel
+	}
+	p := path.Clean(filepath.ToSlash(file))
+	return p, inside(p)
 }
 
 // listedPastExternals returns, for the esbuild build of the host plugin

@@ -731,10 +731,11 @@ bundle runs. On Windmill, the bundle of a script that imports the
 module carries the importing script's entry's assets, not the module's
 entry's ([WR-49](../../docs/semantics/languages.md#wr-49)).
 
-So a module that reads an asset of its own entry finds it only when the
-bundle has that entry's assets. It has them when the entry's scripts are in
-the bundle, or when the bundle's host plugin is of that entry. Otherwise the
-importing script's entry must list the asset too.
+So a module finds an asset at a path only when the bundle has one there.
+The bundle's assets are one tree, by destination. The entry of any codebase
+script that the bundle builds, or of a host plugin that esbuild builds, can
+supply a path. The module's own entry supplies nothing unless it is one of
+those.
 
 The build has these steps:
 
@@ -777,8 +778,8 @@ The host contract's `plugin` names the
 [host plugin](../../docs/glossary.md#host-plugin) that the bundle carries,
 as a host-provided module is named. `Build` writes it to
 `plugins/<id>.mjs`, with every import of a listed module resolved to the
-module's shim. So in each process the plugin, the steps and a host share
-each module's instance
+module's shim. So in each process the plugin, the steps whose builds
+resolve their imports to the shims, and a host share each module's instance
 ([harness protocol](../../docs/design/0004-harness-protocol.md#host-plugins), item 7).
 
 | The plugin | `<id>` | Built by |
@@ -810,6 +811,9 @@ listed module is written, the Bun build's and esbuild's.
   build's options, but no `external`, where an import that a rule can catch
   leads. An import that leads to a listed module's file resolves to that
   file, which loads as the module's shim; any other keeps esbuild's answer.
+- **A step's import.** A codebase step's build has no such resolver: a
+  rule that catches a step's import of a listed module keeps that import
+  external.
 - **Their cost.** The second resolution reads directories without
   esbuild's cache, so it runs only where a rule can apply. That is an import
   path that a rule matches as written, or a relative one whose absolute
@@ -821,7 +825,8 @@ listed module is written, the Bun build's and esbuild's.
   also selects a built codebase script adds nothing new.
 - **Sources.** A codebase script's source, metadata and lock files, the
   files of the folder that the plugin's bundle read (`folderInputs`), and
-  the files in the folder that its entry's `assets` name join the sources.
+  the files in the folder that its entry's `assets` name, by a relative or
+  an absolute path, join the sources.
   An asset's file is a source even when a codebase script's entry wrote the
   same content at its path first. A file outside the folder is no source:
   the module's digest in `files` covers it.

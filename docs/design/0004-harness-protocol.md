@@ -1066,7 +1066,8 @@ answered by a `host_reply`.
    - **Listed modules.** An import of a listed module resolves to its shim
      even when the entry's `external` rules would keep it external. So the
      plugin never imports such a module from its own file, past the host's
-     instance.
+     instance. A codebase step's build has no such exception: a step shares
+     the instance through an import that its build resolves to the shim.
    - **The language comes first.** A Deno, `nativets` or `//native` script
      is refused whether or not a codebases entry selects it. So is a file
      outside the folder whose name or `native` header annotation would make
