@@ -1,0 +1,6 @@
+summary: a flow with no codebase step
+value:
+  modules:
+    - id: a
+      value:
+        type: identity

@@ -333,9 +333,10 @@ plugin: f/app/plugin.ts          # a host plugin that the build bundles
   `Selector.Module` is a pointer, and nil means no module field.
 - **A static provider's value** must be JSON text, `null` included.
 - **The host plugin** (`plugin`) is a module path from the sync root, as a
-  host-provided module of the folder is named, and not empty. It may not
-  be a host-provided module too (`invalid_contract`). The compiler only
-  records it; `internal/bundle` builds it.
+  host-provided module is named: a script of the folder (`f/app/hooks.ts`)
+  or a file of a codebase entry outside it (`../lib/plugin.ts`). It is not
+  empty, and it may not be a host-provided module too (`invalid_contract`).
+  The compiler only records it; `internal/bundle` builds it.
 
 The rules of provided sites:
 

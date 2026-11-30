@@ -36,6 +36,12 @@
 //     passed; with {mode: "null"}; and with {mode: "warnings"}. It reports
 //     each run's status, whether its result has an answer, the answer, null
 //     for none, and its warnings.
+//   - host-module: imports WL_SCOPE, the host's own instance of the
+//     host-provided module ../lib/scope.ts, whose byRun map holds a value
+//     for each run, and connects on WL_BUNDLE with it in hostModules and no
+//     plugin option. It runs f/app/flow 16 times at once, with the tags
+//     run-0 to run-15, and reports each run's status and result, and the
+//     value that the host's instance holds for the run.
 //
 // Environment: WL_ENGINE (the engine binary) and the scenario's variables.
 
@@ -182,6 +188,19 @@ switch (env.WL_SCENARIO) {
       await host.run("f/app/data_flow", {}, { data: { mode: "warnings" } }),
     ];
     report = runs.map((r) => ({ status: r.status, has: "answer" in r, answer: r.answer ?? null, warnings: r.warnings }));
+    await host.close();
+    break;
+  }
+  case "host-module": {
+    const scope = (await import(env.WL_SCOPE!)) as { byRun: Map<string, string> };
+    const host = await connect({
+      engine: env.WL_ENGINE!,
+      bundle: env.WL_BUNDLE!,
+      workdir: process.cwd(),
+      hostModules: { "../lib/scope.ts": scope },
+    });
+    const runs = await Promise.all(Array.from({ length: 16 }, (_, i) => host.run("f/app/flow", { tag: `run-${i}` })));
+    report = runs.map((r) => ({ status: r.status, result: r.result, host: scope.byRun.get(r.id) ?? null }));
     await host.close();
     break;
   }

@@ -41,7 +41,7 @@ A bundle is a directory, or the same tree as one `.wlb` file (a tar archive):
 | `scripts/bun/provided/<id>.mjs` | a bundled copy of each host-provided module, used when no host registers its own |
 | `assets/` | codebase assets, extracted into a harness process's working directory at start ([IR, loader and validation](0002-ir-and-loader.md)) |
 | `data/` | resources, resource types and non-secret variables from the folder |
-| `plugins/` | the host plugin that the host contract's `plugin` field names, bundled to `plugins/<script path>.mjs`, which the manifest's `plugin` records ([harness protocol](0004-harness-protocol.md#host-plugins), item 7) |
+| `plugins/` | the host plugin that the host contract's `plugin` field names, bundled to `plugins/<id>.mjs`, which the manifest's `plugin` records. The Bun build helper bundles a Bun script of the folder, and esbuild a codebase script or a file of a codebase entry outside the folder, with the entry's settings ([harness protocol](0004-harness-protocol.md#host-plugins), item 7) |
 
 Secrets are never written into a bundle unless the host passes them
 explicitly. A runtime opens a bundle only if the manifest's engine version is
@@ -233,27 +233,33 @@ the host was a compiled Bun executable.
      That needs a call graph. An `import()` in such a function fails with
      the error above instead.
 
-   A module outside the folder is reached only by codebase scripts, since a
-   Bun script's relative imports stay in the folder
-   ([WR-28](../semantics/languages.md#wr-28)), so it is built as they are:
-   esbuild bundles its copy as an ES module, with the settings of the
-   codebase entry whose `relative_path` holds it (the deepest, when several
-   do) and the other listed modules resolved to their shims, and its export
-   names come from that bundle's metafile. The live-binding check reads its
-   source with the syntax of the loader esbuild bundles it with, picked as
-   esbuild picks it: the longest suffix of the file's name that starts at a
-   dot, over esbuild's own loaders with the entry's `loader` map on top (so
-   `.module.ts` wins over `.ts`). TSX and JSX modules can be listed, and a
-   file whose loader is not a JavaScript one is not read as code. Its files are named by the id
-   `outside/<n>/` and the rest of its path, where `n` counts the leading
-   `../`, and it is registered after the modules inside the folder, which
-   cannot import it; the files of the folder its copy reads are sources of
-   the bundle, as a codebase script's are. An entry that leaves the root but
-   names no file of a codebase entry's `relative_path` fails the build with
-   `host_module_unknown`, naming the entry.
-   Only imports of a listed module resolve to its shim: a listed codebase
-   script that is itself a root is bundled from its own source, with its
-   entry's settings (WR-47), as is the copy of an outside module.
+   - **A module outside the folder** is reached only by codebase scripts
+     and by a host plugin that esbuild builds, since a Bun script's
+     relative imports stay in the folder
+     ([WR-28](../semantics/languages.md#wr-28)). So it is built as they
+     are: esbuild bundles its copy as an ES module, with the settings of
+     the codebase entry whose `relative_path` holds it (the deepest, when
+     several do), and the other listed modules resolved to their shims.
+     Its export names come from that bundle's metafile.
+   - **Its live-binding check** reads its source with the syntax of the
+     loader that esbuild bundles it with, picked as esbuild picks it. That
+     is the loader of the longest suffix of the file's name that starts at
+     a dot, over esbuild's own loaders with the entry's `loader` map on
+     top, so `.module.ts` wins over `.ts`. TSX and JSX modules can be
+     listed, and a file whose loader is not a JavaScript one is not read as
+     code.
+   - **Its files** are named by the id `outside/<n>/` and the rest of its
+     path, where `n` counts the leading `../`. It is registered after the
+     modules inside the folder, which cannot import it. The files of the
+     folder that its copy reads are sources of the bundle, as a codebase
+     script's are.
+   - **An entry that leaves the root** but names no file of a codebase
+     entry's `relative_path` fails the build with `host_module_unknown`,
+     naming the entry.
+   - **Only imports of a listed module** resolve to its shim: a listed
+     codebase script that is itself a root is bundled from its own source,
+     with its entry's settings ([WR-47](../semantics/languages.md#wr-47)),
+     as is the copy of an outside module.
    - esbuild builds the shared copy of a listed codebase script inside the
      folder, as it builds an outside module's copy. It uses the entry's
      settings (`define`, `loader`, `inject`, `banner`) and the folder's
@@ -264,8 +270,9 @@ the host was a compiled Bun executable.
      ([WR-49](../semantics/languages.md#wr-49)). Here a step finds the
      assets of the scripts the bundle runs.
    - These copies register after the modules that the Bun build makes, so
-     only codebase scripts can import them. A Bun script, or a listed
-     module of the Bun build, that imports a listed codebase script fails
+     only codebase scripts, and a host plugin that esbuild builds, can
+     import them. A Bun script, a listed module of the Bun build, or a
+     plugin of the Bun build that imports a listed codebase script fails
      the build with `unsupported_feature`. The Bun build has no shim for
      it, so it would inline a second instance.
    - The shared copy of any other listed module inside the folder is the

@@ -27,10 +27,12 @@ type Contract struct {
 	// the compiler only records them.
 	HostModules []string `json:"host_modules,omitempty"`
 	// Plugin, when set, is the module path of the host plugin (0008) that
-	// the build bundles into the bundle's plugins/ directory, as a module
-	// of the folder is named in HostModules. A warm runtime loads it as it
-	// loads the plugin that wl.Options.Plugin names (0004, host plugins).
-	// The compiler only records it.
+	// the build bundles into the bundle's plugins/ directory, named as a
+	// host-provided module is in HostModules: the file of a Bun script of
+	// the folder, a codebase script included, or a file of a codebase
+	// entry outside the folder, by its path from the sync root. A warm
+	// runtime loads it as it loads the plugin that wl.Options.Plugin names
+	// (0004, host plugins). The compiler only records it.
 	Plugin string `json:"plugin,omitempty"`
 }
 

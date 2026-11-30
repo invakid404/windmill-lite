@@ -84,15 +84,87 @@ func TestBundleDigestCoversPlugin(t *testing.T) {
 // script, a //native script, each with a usable plugin export. It also
 // refuses a plugin that imports a listed codebase script, whose shared copy
 // esbuild builds, since the plugin's bundle would inline a second instance.
+//
+// A plugin may also be a codebase script, or a file of a codebase entry
+// outside the folder, which esbuild builds. The build refuses a file of the
+// folder that is no script; a key outside the folder that does not exist,
+// is a directory, or lies in no codebase entry's relative_path; a //native
+// codebase script, with the reason a //native script gets; a file outside
+// the folder that its name makes a Deno or nativets file, or its //native
+// header a bunnative one; and a codebase plugin of CommonJS source.
 func TestBuildPluginProblems(t *testing.T) {
 	bun := bunPath(t)
 	const usable = "export default { onRunEnd: async () => [] };\n"
+	// A sync root windmill/ whose codebases entry, ../lib, lies outside it,
+	// and that selects f/cb/**.
+	outside := func(extra map[string]string) map[string]string {
+		files := map[string]string{
+			"windmill/wmill.yaml":     "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+			"windmill/f/app/plain.ts": "export async function main() { return null; }\n",
+			"lib/sub/x.ts":            usable,
+			"other/hooks.ts":          usable,
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+	const plainRoot = "roots: [{script: f/app/plain}]\n"
+	const realm = "; a plugin is a Bun script, which runs in the harness's own realm"
 	for name, c := range map[string]struct {
 		files    map[string]string
+		root     string
 		contract string
 		item     string
 		message  string
 	}{
+		"not a script": {
+			files:    withFile(pluginFolder(usable), "f/app/util.mjs", usable),
+			contract: plainRoot + "plugin: f/app/util.mjs\n",
+			item:     "plugin f/app/util.mjs",
+			message:  "unsupported: plugin f/app/util.mjs: it is not the file of a Bun script of the folder, nor a file of a codebase entry outside it",
+		},
+		"outside missing": {
+			files: outside(nil), root: "windmill",
+			contract: plainRoot + "plugin: ../lib/missing.ts\n",
+			item:     "plugin ../lib/missing.ts", message: "unsupported: plugin ../lib/missing.ts: it leaves the folder, and stat ",
+		},
+		"outside directory": {
+			files: outside(nil), root: "windmill",
+			contract: plainRoot + "plugin: ../lib/sub\n",
+			item:     "plugin ../lib/sub", message: "unsupported: plugin ../lib/sub: it leaves the folder, and it is not a file",
+		},
+		"outside no entry": {
+			files: outside(nil), root: "windmill",
+			contract: plainRoot + "plugin: ../other/hooks.ts\n",
+			item:     "plugin ../other/hooks.ts",
+			message:  "unsupported: plugin ../other/hooks.ts: it leaves the folder, and no codebases entry's relative_path holds it",
+		},
+		"native codebase script": {
+			files: outside(map[string]string{"windmill/f/cb/hooks.ts": "//native\n" + usable}), root: "windmill",
+			contract: plainRoot + "plugin: f/cb/hooks.ts\n",
+			item:     "plugin f/cb/hooks.ts", message: "unsupported: plugin f/cb/hooks.ts: it is a bunnative script" + realm,
+		},
+		"native outside file": {
+			files: outside(map[string]string{"lib/hooks.ts": "//native\n" + usable}), root: "windmill",
+			contract: plainRoot + "plugin: ../lib/hooks.ts\n",
+			item:     "plugin ../lib/hooks.ts", message: "unsupported: plugin ../lib/hooks.ts: by its //native header it is a bunnative file" + realm,
+		},
+		"deno-named outside file": {
+			files: outside(map[string]string{"lib/hooks.deno.ts": usable}), root: "windmill",
+			contract: plainRoot + "plugin: ../lib/hooks.deno.ts\n",
+			item:     "plugin ../lib/hooks.deno.ts", message: "unsupported: plugin ../lib/hooks.deno.ts: by its name it is a deno file" + realm,
+		},
+		"fetch-named outside file": {
+			files: outside(map[string]string{"lib/hooks.fetch.ts": usable}), root: "windmill",
+			contract: plainRoot + "plugin: ../lib/hooks.fetch.ts\n",
+			item:     "plugin ../lib/hooks.fetch.ts", message: "unsupported: plugin ../lib/hooks.fetch.ts: by its name it is a nativets file" + realm,
+		},
+		"commonjs codebase script": {
+			files: outside(map[string]string{"windmill/f/cb/hooks.ts": "module.exports = { onRunEnd: async () => [] };\n"}), root: "windmill",
+			contract: plainRoot + "plugin: f/cb/hooks.ts\n",
+			item:     "plugin f/cb/hooks.ts", message: "unsupported: plugin f/cb/hooks.ts: it is CommonJS source",
+		},
 		"no script": {
 			files:    pluginFolder(usable),
 			contract: "roots: [{script: f/app/plain}]\nplugin: f/app/missing.ts\n",
@@ -122,6 +194,9 @@ func TestBuildPluginProblems(t *testing.T) {
 		t.Run(strings.ReplaceAll(name, " ", "_"), func(t *testing.T) {
 			cfg := pluginConfig(t, bun, c.files)
 			cfg.Contract = []byte(c.contract)
+			if c.root != "" {
+				cfg.Folder = filepath.Join(cfg.Folder, c.root)
+			}
 			_, err := Build(context.Background(), cfg)
 			var be *BuildError
 			if !errors.As(err, &be) || len(be.Problems) != 1 {

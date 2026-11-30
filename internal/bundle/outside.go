@@ -33,8 +33,9 @@ const ProblemUnknownHostModule = "host_module_unknown"
 //   - a file outside the sync folder, in a codebase entry's relative_path,
 //     which may lie outside the sync root ([WR-49]). The host contract names
 //     it by its path relative to the sync root, such as ../lib/ctx.ts. Only
-//     codebase scripts can import it, since a Bun script's relative imports
-//     stay in the folder ([WR-28]);
+//     codebase scripts, and a host plugin that esbuild builds, can import
+//     it, since a Bun script's relative imports stay in the folder
+//     ([WR-28]);
 //   - a codebase script of the folder, which a codebases entry selects. Its
 //     shared copy is built with that entry's settings, as the script's own
 //     bundle is ([WR-47]), so a Bun script cannot import it.
@@ -473,12 +474,29 @@ func lazyOfGraphs(ctx context.Context, bc *BunConfig, base *helperRequest, graph
 // binding no input of the bundle spells, and the shims of the other listed
 // modules (some of them late shims, which extra resolves the imports of).
 func (cfg *CodebaseConfig) esbuildCopy(m EsbuildHostModule, s *CodebaseSettings, shims map[string]string, extra *api.Plugin) (*esbuildOutput, *Problem) {
+	out, p := cfg.esbuildRewritten(CodebaseScript{ID: m.ID, Path: m.Key, File: m.Key}, s, shims, extra)
+	if p != nil {
+		return nil, p
+	}
+	if out.commonJS {
+		return nil, &Problem{ProblemHostModuleCommonJS, fmt.Sprintf(
+			"host-provided module %s is CommonJS; a host-provided module must be an ES module", m.Key)}
+	}
+	return out, nil
+}
+
+// esbuildRewritten bundles e with the env rewrite under the first binding
+// that no input of the bundle spells, EnvBinding or EnvBinding with a
+// suffix, and with the shims of the listed modules (and extra, when not
+// nil): the build of a host-provided module's copy, and of a host plugin
+// that esbuild builds.
+func (cfg *CodebaseConfig) esbuildRewritten(e CodebaseScript, s *CodebaseSettings, shims map[string]string, extra *api.Plugin) (*esbuildOutput, *Problem) {
 	for n := 1; n <= 20; n++ {
 		binding := EnvBinding
 		if n > 1 {
 			binding = fmt.Sprintf("%s_%d", EnvBinding, n)
 		}
-		out, inputs, _, _, p := cfg.esbuild(CodebaseScript{ID: m.ID, Path: m.Key, File: m.Key}, s, binding, shims, extra)
+		out, inputs, _, _, p := cfg.esbuild(e, s, binding, shims, extra)
 		if p != nil {
 			return nil, p
 		}
@@ -492,10 +510,6 @@ func (cfg *CodebaseConfig) esbuildCopy(m EsbuildHostModule, s *CodebaseSettings,
 		if spelled {
 			continue
 		}
-		if out.commonJS {
-			return nil, &Problem{ProblemHostModuleCommonJS, fmt.Sprintf(
-				"host-provided module %s is CommonJS; a host-provided module must be an ES module", m.Key)}
-		}
 		return out, nil
 	}
 	return nil, &Problem{ProblemBundleFailed, fmt.Sprintf("every candidate name for %s occurs in the bundle's sources", EnvBinding)}
@@ -507,13 +521,14 @@ func shimFile(out, id string) string {
 	return filepath.Join(out, "scripts", "bun", "provided", "shims", filepath.FromSlash(id)+".mjs")
 }
 
-// outsideModule resolves key, a host contract's host_modules entry, as a
-// module outside the folder root: a clean relative path that leaves the
-// root, of a regular file inside the relative_path directory of one of
-// codebases (relative to the root, as wmill.yaml gives it). It returns the
-// module, or why key is not one; ok is false when key does not leave the
-// root, so it is something else.
-func outsideModule(root, key string, codebases []syncfolder.Codebase) (m EsbuildHostModule, ok bool, problem string) {
+// outsideModule resolves key, a host contract's host_modules entry or its
+// plugin, as a module outside the folder root: a clean relative path that
+// leaves the root, of a regular file inside the relative_path directory of
+// one of codebases (relative to the root, as wmill.yaml gives it). It
+// returns the module, or why key is not one, as a clause such as "it leaves
+// the folder, and it is not a file"; ok is false when key does not leave
+// the root, so it is something else.
+func outsideModule(root, key string, codebases []syncfolder.Codebase) (m EsbuildHostModule, ok bool, why string) {
 	rel := path.Clean(key)
 	if rel != key || !strings.HasPrefix(rel, "../") {
 		return EsbuildHostModule{}, false, ""
@@ -521,10 +536,10 @@ func outsideModule(root, key string, codebases []syncfolder.Codebase) (m Esbuild
 	abs := filepath.Join(root, filepath.FromSlash(rel))
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return EsbuildHostModule{}, true, fmt.Sprintf("unknown host-provided module %s: it leaves the folder, and %v", key, err)
+		return EsbuildHostModule{}, true, fmt.Sprintf("it leaves the folder, and %v", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return EsbuildHostModule{}, true, fmt.Sprintf("unknown host-provided module %s: it leaves the folder, and it is not a file", key)
+		return EsbuildHostModule{}, true, "it leaves the folder, and it is not a file"
 	}
 	// The codebase entry whose relative_path holds the file, the deepest
 	// one when several do.
@@ -543,8 +558,7 @@ func outsideModule(root, key string, codebases []syncfolder.Codebase) (m Esbuild
 		}
 	}
 	if best < 0 {
-		return EsbuildHostModule{}, true, fmt.Sprintf(
-			"unknown host-provided module %s: it leaves the folder, and no codebases entry's relative_path holds it", key)
+		return EsbuildHostModule{}, true, "it leaves the folder, and no codebases entry's relative_path holds it"
 	}
 	return EsbuildHostModule{ID: OutsideID(rel), Key: key, Settings: codebases[best].Settings}, true, ""
 }

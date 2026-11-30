@@ -1,0 +1,234 @@
+package bundle
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// codebasePluginFiles reads the synthetic fixture testdata/codebaseplugin,
+// by its paths: a sync root windmill/ whose one codebases entry, ../lib,
+// selects every script of the folder, with a define and an asset of its
+// own; a tsconfig.json above both whose path alias @lib names lib/; in
+// lib/ the host-provided module scope.ts, the shared module format.ts,
+// which no contract lists, and the host plugin plugin.ts; in the folder
+// the codebase step f/app/step, the flows f/app/flow and f/app/idle, and
+// the host plugin f/app/hooks.ts, a codebase script with its metadata
+// file. Both plugins import f/app/names.ts. Each plugin's around
+// wrapper of f/app/flow's step puts a value for the run into scope.ts,
+// built from format.ts, the define and the asset, which it reads from the
+// working directory.
+func codebasePluginFiles(t testing.TB) map[string]string {
+	t.Helper()
+	root := filepath.Join("testdata", "codebaseplugin")
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(rel)] = string(b)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// codebasePlugins are the fixture's two host plugins that esbuild builds:
+// a codebase script of the folder, and a file of the codebase entry outside
+// it, by their key, the file the manifest gives each, their source in the
+// fixture and the label their wrapper puts in.
+var codebasePlugins = []struct{ key, file, source, label string }{
+	{"f/app/hooks.ts", "plugins/f/app/hooks.mjs", "windmill/f/app/hooks.ts", "inside"},
+	{"../lib/plugin.ts", "plugins/outside/1/lib/plugin.ts.mjs", "lib/plugin.ts", "outside"},
+}
+
+// pluginDriver imports a bundled host plugin and calls its around wrapper
+// for one run, as a harness does, then reads the run's value from the
+// instance of ../lib/scope.ts that the registry holds.
+const pluginDriver = `export async function wrap(module: string, run: string, tag: string) {
+  const ns = await import(module);
+  let next = false;
+  await ns.default.around[0].fn({ run, args: { tag } }, async () => { next = true; });
+  const registered = (globalThis as any)[Symbol.for("windmill-lite.hostModules")].get("../lib/scope.ts");
+  return { exports: Object.keys(ns).sort(), same: ns.default === ns.plugin, url: ns.url ?? null, next, value: registered.byRun.get(run) ?? null };
+}
+`
+
+// TestBuildCodebasePlugin builds the fixture with each of its plugins, a
+// codebase script and a file outside the folder, for the flow f/app/idle,
+// which runs no codebase step. esbuild bundles the plugin into plugins/
+// with its codebase entry's settings: the manifest records it with its
+// digest, its sources (what its bundle read from the folder, a codebase
+// script's own source and metadata, and its asset's source in the folder,
+// but no file outside the folder), esbuild's version and its entry's
+// assets, and Verify accepts the bundle. The module is an ES module that
+// keeps its default and plugin exports, and its import.meta.url names the
+// module itself. Run with the bundle's copy of the listed module
+// registered, in a working directory that holds the assets, its wrapper
+// puts the run's value, made with the alias, the define and the asset,
+// into the registered instance. Another plugin source gives another bundle
+// digest.
+func TestBuildCodebasePlugin(t *testing.T) {
+	bun := bunPath(t)
+	for _, pl := range codebasePlugins {
+		t.Run(pl.label, func(t *testing.T) {
+			contract := "roots: [{flow: f/app/idle}]\nhost_modules: [../lib/scope.ts]\nplugin: " + pl.key + "\n"
+			config := func(files map[string]string) Config {
+				return Config{
+					Folder: filepath.Join(writeFolder(t, files), "windmill"), Contract: []byte(contract), EngineVersion: fixtureEngine,
+					Bun: bun, Helper: repoPath(t, "harnesses/bun/build/main.ts"), HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
+					Out: filepath.Join(t.TempDir(), "bundle"), Work: t.TempDir(),
+				}
+			}
+			files := codebasePluginFiles(t)
+			// A second asset of the entry, from a file of the folder: its
+			// file is a source of the bundle, and the first one's, outside
+			// the folder, is not.
+			wmill := strings.Replace(files["windmill/wmill.yaml"], "        to: plugin/mark.txt\n",
+				"        to: plugin/mark.txt\n      - from: f/app/note.txt\n        to: plugin/note.txt\n", 1)
+			if wmill == files["windmill/wmill.yaml"] {
+				t.Fatal("the fixture's wmill.yaml has no asset to plugin/mark.txt")
+			}
+			files["windmill/wmill.yaml"] = wmill
+			files["windmill/f/app/note.txt"] = "a note of the plugin's entry\n"
+			cfg := config(files)
+			res := build(t, cfg)
+			m := res.Manifest
+			if m.Plugin == nil || m.Plugin.Key != pl.key || m.Plugin.File != pl.file {
+				t.Fatalf("manifest plugin %+v, want key %s and file %s", m.Plugin, pl.key, pl.file)
+			}
+			if m.Files[pl.file] == "" {
+				t.Errorf("the manifest's files have no digest of %s: %q", pl.file, sortedKeys(m.Files))
+			}
+			if m.Files["assets/plugin/mark.txt"] == "" || m.Files["assets/plugin/note.txt"] == "" {
+				t.Errorf("the bundle lacks the plugin's assets: files %q", sortedKeys(m.Files))
+			}
+			if m.Sources["f/app/note.txt"] == "" {
+				t.Errorf("sources %q lack f/app/note.txt, the source of the plugin's asset in the folder", sortedKeys(m.Sources))
+			}
+			if m.Bundlers.Esbuild != EsbuildVersion {
+				t.Errorf("bundlers %+v, want esbuild %s", m.Bundlers, EsbuildVersion)
+			}
+			if m.Sources["f/app/names.ts"] == "" {
+				t.Errorf("sources %q lack f/app/names.ts, which the plugin's bundle read", sortedKeys(m.Sources))
+			}
+			if inside := !strings.HasPrefix(pl.key, "../"); inside && (m.Sources[pl.key] == "" || m.Sources["f/app/hooks.script.yaml"] == "") {
+				t.Errorf("sources %q lack the plugin's own source %s or its metadata", sortedKeys(m.Sources), pl.key)
+			}
+			for p := range m.Sources {
+				if strings.HasPrefix(p, "../") {
+					t.Errorf("sources hold %s, a file outside the folder", p)
+				}
+			}
+			if _, err := Verify(cfg.Out, VerifyOptions{Digest: res.Digest}); err != nil {
+				t.Fatalf("Verify of the built bundle: %v", err)
+			}
+
+			driver := filepath.Join(t.TempDir(), "driver.ts")
+			if err := os.WriteFile(driver, []byte(pluginDriver), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			copyFile := filepath.Join(cfg.Out, "scripts", "bun", "provided", "outside", "1", "lib", "scope.ts.mjs")
+			got := mustRegister(t, runModulesAt(t, bun, filepath.Join(cfg.Out, "assets"), nil, [][2]string{{"../lib/scope.ts", copyFile}},
+				[]call{{Module: driver, Export: "wrap", Args: []any{filepath.Join(cfg.Out, filepath.FromSlash(pl.file)), "run-1", "t1"}}}))
+			var ran struct {
+				URL *string `json:"url"`
+			}
+			if got[0].Error == nil {
+				if err := json.Unmarshal(got[0].Result, &ran); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// import.meta.url names the plugin's own module, which an ES
+			// module keeps and a CommonJS one would leave empty.
+			if ran.URL == nil || !strings.HasSuffix(*ran.URL, "/"+pl.file) {
+				t.Errorf("the plugin's import.meta.url is %v, want its module, %s", ran.URL, pl.file)
+			}
+			want := `{"exports":["default","plugin","url"],"same":true,"url":` + jsonString(deref(ran.URL)) + `,"next":true,"value":"` + pl.label + `:t1:from-define:from-asset"}`
+			if got[0].Error != nil || !jsonEqual(t, got[0].Result, json.RawMessage(want)) {
+				t.Errorf("the bundled plugin: %s (error %q), want %s", got[0].Result, deref(got[0].Error), want)
+			}
+
+			// Another plugin source, another bundle digest.
+			other := maps.Clone(files)
+			other[pl.source] = strings.Replace(files[pl.source], `label("`+pl.label+`"`, `label("other"`, 1)
+			if other[pl.source] == files[pl.source] {
+				t.Fatalf("%s has no label(%q", pl.source, pl.label)
+			}
+			res2 := build(t, config(other))
+			if res2.Digest == res.Digest || res2.Manifest.Files[pl.file] == m.Files[pl.file] {
+				t.Errorf("a changed plugin kept its digests: module %s, bundle %s", res2.Manifest.Files[pl.file], res2.Digest)
+			}
+		})
+	}
+}
+
+// TestBuildCodebasePluginAssetCollision: the plugin's entry and a codebase
+// script's entry that both extract an asset to one path with different
+// content collide, as two codebase scripts' entries do, and an entry that
+// gives the same content at that path shares it.
+func TestBuildCodebasePluginAssetCollision(t *testing.T) {
+	bun := bunPath(t)
+	files := codebasePluginFiles(t)
+	// A second codebases entry, for f/cb, whose step extracts its own file
+	// to the plugin's asset path.
+	files["windmill/wmill.yaml"] = strings.Replace(files["windmill/wmill.yaml"], "codebases:\n",
+		"codebases:\n  - relative_path: f/cb\n    includes:\n      - f/cb/**\n    assets:\n      - from: f/cb/mark.txt\n        to: plugin/mark.txt\n", 1)
+	files["windmill/f/cb/read.ts"] = "export async function main() { return 1; }\n"
+	contract := []byte("roots: [{script: f/cb/read}]\nplugin: ../lib/plugin.ts\n")
+	for name, c := range map[string]struct {
+		mark    string
+		problem bool
+	}{
+		"different": {"another mark\n", true},
+		"same":      {files["lib/mark.txt"], false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{
+				Folder: filepath.Join(writeFolder(t, withFile(files, "windmill/f/cb/mark.txt", c.mark)), "windmill"), Contract: contract,
+				EngineVersion: fixtureEngine, Bun: bun, Helper: repoPath(t, "harnesses/bun/build/main.ts"),
+				HarnessRuntime: repoPath(t, "harnesses/bun/runtime"), Out: filepath.Join(t.TempDir(), "bundle"), Work: t.TempDir(),
+			}
+			res, err := Build(t.Context(), cfg)
+			if !c.problem {
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				if res.Manifest.Files["assets/plugin/mark.txt"] == "" {
+					t.Errorf("files %q lack the shared asset", sortedKeys(res.Manifest.Files))
+				}
+				return
+			}
+			var be *BuildError
+			if !errors.As(err, &be) || len(be.Problems) != 1 {
+				t.Fatalf("Build: %v", err)
+			}
+			p := be.Problems[0]
+			if p.Item != "plugin ../lib/plugin.ts" || p.Kind != ProblemAssetCollision || !strings.Contains(p.Message, `the asset "plugin/mark.txt" of script f/cb/read`) {
+				t.Errorf("problem %+v", p)
+			}
+		})
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

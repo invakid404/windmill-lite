@@ -356,6 +356,10 @@ type CodebaseResult struct {
 	// Closures are the ids of the closures of shared code it wrote,
 	// sorted.
 	Closures []string
+	// assets are the assets of Assets with their content and the script
+	// that took each, which the host plugin's assets join
+	// (buildCodebasePlugin).
+	assets map[string]assetSource
 }
 
 func (cfg *CodebaseConfig) validate() error {
@@ -525,6 +529,7 @@ func BuildCodebase(ctx context.Context, cfg CodebaseConfig) (*CodebaseResult, er
 		}
 		built = append(built, e)
 	}
+	res.assets = assets
 	// A //native script's bundle runs in the native runtime (WR-50): its
 	// native form is the helper's, as for every native script.
 	var err2 error

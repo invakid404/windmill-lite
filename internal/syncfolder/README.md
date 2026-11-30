@@ -44,7 +44,7 @@ What other packages do:
 | `walk.go` | The walk: how files map to items, the filters, and the walk's problems |
 | `config.go` | `wmill.yaml`: `Config`, `Codebase` |
 | `glob.go` | The glob syntax that windmill-lite reads as minimatch does |
-| `script.go` | `Folder.Script`: path scripts, their metadata, locks and references |
+| `script.go` | `Folder.Script`: path scripts, their metadata, locks and references; `InferLanguage` |
 | `flow.go` | `Folder.Flow`, `FlowDocument`, `InlineScript`: flows, `!inline` references and inline scripts |
 | `data.go` | `Folder.Resource`, `ResourceType`, `Variable`, `Target`, `TargetDocument`, `Item` |
 | `text.go` | The CLI's text decoder and the UTF-8 rule |
@@ -105,6 +105,7 @@ flowchart LR
 | `Script`, `ScriptMetadata`, `ScriptKind` | structs, string type | A path script, its `.script.yaml`, and its `kind`: `ScriptKindScript`, `ScriptKindTrigger`, `ScriptKindFailure`, `ScriptKindApproval`, `ScriptKindPreprocessor` | the readers' callers |
 | `Flow`, `InlineScript` | structs | A flow, with the files that each rawscript came from (`Flow.Inline`), and one inline script | the readers' callers |
 | `Resource`, `ResourceType`, `Variable` | structs | The data items ([Resources, resource types and variables](#resources-resource-types-and-variables)) | the readers' callers |
+| `InferLanguage` | func | The language that a script source file's name gives it, by the rule that `Folder.Script` applies ([SY-3](../../docs/semantics/openflow.md#sy-3)). `fetch.ts` is `nativets`, `bun.ts` is `bun`, `deno.ts` is `deno`, and a plain `.ts` name is the `defaultTs` given. Another extension gives its own language, such as `python3` for `.py`. A name that no rule matches fails with `unknown_language` (`ErrLanguage`) | `internal/bundle`, for a host plugin outside the folder |
 | `HasNativeAnnotation` | func | The `native` header annotation of TypeScript source ([SY-V3](../../docs/semantics/openflow.md#sy-v3)), which the compiler also applies to rawscripts | `internal/ir`, the oracle's stub |
 | `HasAnnotation` | func | Any header annotation, by the same rule ([WR-31](../../docs/semantics/languages.md#wr-31)). The compiler reads `nobundling`, the other flags and `schema_validation` with it | `internal/ir`; `internal/bundle`'s annotation cases |
 | `Error`, `ErrorKind` | struct, string type | Every failure ([Errors](#errors)) | `internal/ir` wraps it in its `load` errors; `internal/bundle`, `wltest` |
