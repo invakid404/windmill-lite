@@ -12,10 +12,11 @@ engine's side, `windmill-lite plugin`, whose runs' hooks a Go host can
 answer on go-plugin's broker. The gRPC and HTTP adapters do not exist yet.
 
 This README covers `wl/`, the Go package
-`github.com/invakid404/windmill-lite/wl`, and its `testdata/`: the
-synthetic fixtures of the tests of `ForeignWindmillOrigins`, which the
-host-mode test of `cmd/windmill-lite` runs too, and of
-`ResultPollsForAllJobs`.
+`github.com/invakid404/windmill-lite/wl`, and its `testdata/`. That holds
+the synthetic fixtures of the tests of `ForeignWindmillOrigins`, which the
+host-mode test of `cmd/windmill-lite` runs too, of
+`ResultPollsForAllJobs`, and of process-only harness environment entries,
+which the plugin test of `cmd/windmill-lite` runs too.
 
 `wl` is the only exported Go package of the windmill-lite
 [engine](../docs/glossary.md#engine). A Go program, the
@@ -168,7 +169,7 @@ The zero value of each field is its default.
 | `Identity` | The [job identity](#job-identity) of every job: its workspace, user and the instance's public URL | windmill-lite's placeholders, such as the workspace `windmill-lite` | To give steps the workspace and user that their code expects |
 | `ForeignWindmillOrigins` | The origins of real [Windmill](../docs/glossary.md#windmill) instances that steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own [job](../docs/glossary.md#job) ids ([Job ids on a real Windmill](#job-ids-on-a-real-windmill)). | None | When steps dispatch jobs on a real Windmill |
 | `ResultPollsForAllJobs` | A step's result polls (`getResultMaybe` and `getResult`, which `waitJob` uses) answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that steps dispatched ([internal/platform/facade](../internal/platform/facade/README.md#dispatch-and-results)) | Off | When steps poll the result of another job of their run |
-| `HarnessEnv` | Environment variables, by name, that every harness process starts with beside its base environment: settings and secrets that steps and a host plugin read as process variables. Each `EnvValue` holds a `Value`, or `ValueEnv`, the name of a variable of the engine's own environment, and `Secret` marks a secret ([The harness environment](#the-harness-environment)). | None | When steps or a host plugin read settings or secrets from their environment |
+| `HarnessEnv` | Environment variables, by name, that every harness process starts with beside its base environment: settings and secrets that steps and a host plugin read as process variables. Each `EnvValue` holds a `Value`, or `ValueEnv`, the name of a variable of the engine's own environment. `Secret` marks a secret, and `ProcessOnly` hides the variable from every step ([The harness environment](#the-harness-environment)). | None | When steps or a host plugin read settings or secrets from their environment |
 | `Host` | Opens the runtime in [host mode](#host-mode) | Nil | Only for host mode |
 
 A `Variable` holds its `Value`, and `Secret` marks a secret. With
@@ -250,6 +251,9 @@ process starts with its base environment alone
   variables, such as what `invocationEnv` returns, never from the process
   environment.
 - **A host plugin** reads them when it loads, and in its hooks.
+- **A process-only entry** (`ProcessOnly`) is hidden from every
+  invocation, and only code outside every invocation reads it
+  ([Process-only entries](#process-only-entries)).
 - **Every spawned process.** A `fresh` runtime's processes, one for each
   step, take them too. Host mode refuses them: it spawns no harness
   process, and the host's environment is its own.
@@ -430,7 +434,59 @@ It still matches the original error and its chain with `errors.Is`. But
 
 `Open` also refuses a value with a NUL byte, an entry with both `Value`
 and `ValueEnv`, and one whose `ValueEnv` is not set. Each refusal names
-the entry, never a value.
+the entry, never a value. A process-only entry may also have a name that
+starts with `WM_`, and `BASE_INTERNAL_URL`; the rest of the table holds
+for it.
+
+#### Process-only entries
+
+An entry with `ProcessOnly` set belongs to the harness process alone. Code
+outside every invocation reads it, and every invocation's view of the
+environment hides it, unless the invocation has a value of its own for
+the name.
+
+- **The use.** A
+  [host-provided module](../docs/glossary.md#host-provided-module) that
+  wraps a platform client, such as the stock `windmill-client`, reads its
+  base URL and token once, as the bundle's copy loads at the process's
+  start. Process-only `BASE_INTERNAL_URL`, `WM_TOKEN` and `WM_WORKSPACE`
+  point that copy at the real platform, as a host points its own instance
+  in host mode. Each step's own client keeps the platform facade.
+- **What reads it.** A host plugin and the host-provided modules' copies
+  as they load, the plugin's hooks, and other code that runs outside every
+  invocation. A `fresh` runtime's processes register the copies too, and
+  take no plugin.
+- **What a step sees.** No path that the harness's view of the
+  environment covers shows the entry: a read, a test of its presence or an
+  enumeration. Nor does the environment of a child process or a worker
+  that the step starts without one of its own
+  ([The Bun harness](../harnesses/bun/README.md#process-only-variables)).
+- **A step's own value.** A name that the invocation sets reads as the
+  invocation's value: the engine's `WM_TOKEN` and `WM_WORKSPACE`, which
+  every invocation has, its script's `envs`, what `invocationEnv` returns,
+  and its own writes. A native step reads no process variable anyway.
+- **The names.** A process-only entry may be named `BASE_INTERNAL_URL`, or
+  start with `WM_`. `Open` refuses `BASE_URL` for it, with a text of its
+  own, since steps and `fresh` processes read the facade's origin there.
+- **The welcome** of every spawned process names the process-only
+  entries, in every module state. Their values reach the process only in
+  its environment.
+- **Host mode** refuses a process-only entry, as it refuses every entry:
+  the host is the harness, and its environment and its client are its own.
+
+It is not a sandbox. These still read a process-only value:
+
+- code that a step runs outside its invocation: what runs in a process
+  scope that it captured, a `WebSocket` listener on Bun 1.4.3, and a
+  module that it imports at run time from a file outside the bundle;
+- a read that bypasses the view, such as of `/proc/self/environ` on Linux,
+  or of `/proc/<pid>/environ` by another process of the same user.
+
+A package that the build keeps external, which a step and a host-provided
+module or the plugin resolve to the same file at run time, is one
+instance. Whichever loads it first configures it, and the copies load
+first, at the process's start. Keep the platform client inlined in steps,
+as the build does by default.
 
 ### The harness pool
 
@@ -1162,6 +1218,8 @@ build helper's dependencies, and skip without them unless
 | `plugincases_test.go` | The cases of `conformance/plugins/hooks.yaml`, through the TypeScript case plugin, named by `Options.Plugin` and built into the bundle, and through Go callbacks built from the same plugins | Yes |
 | `bundledplugin_test.go` | A bundle's own plugin. Its `around` wrapper and the step share a host-provided module in 16 concurrent runs (`TestBundledPluginSharesHostModule`), and a bundle with no step starts processes for it (`TestBundledPluginWithoutSteps`). `Open` refuses it with `Options.Plugin` and in `fresh` (`TestOpenRefusesTwoPlugins`), and refuses a manifest that names a module outside the bundle (`TestOpenRefusesUnverifiedPlugin`). A `fetch` wrapper it installs at load reaches an ordinary step and not a native one (`TestPluginFetchWrapperOrder`) | Yes |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. In 16 concurrent runs, each step reads the value that the plugin's `around` wrapper put into a host-provided module for its run, made with the entry's path alias, `define` and asset (`TestBundledCodebasePluginSharesHostModule`) | Yes |
+| `aroundcontext_test.go` | An `around` wrapper that calls `next()` from a process scope that it captured at load still has the step's module evaluate, and its entrypoint run, in the step's invocation: both read the run's `WM_FLOW_JOB_ID`, and `wl.signal()` finds the invocation. A wrapper that calls `next()` in its own context keeps the store that it set around the call (`TestAroundNextKeepsInvocation`) | Yes |
+| `processonly_test.go` | Process-only entries on the synthetic root `testdata/processonly`, with a loopback stand-in for the real Windmill, `warm` and `fresh` (`TestHarnessEnvProcessOnly`). The host-provided module's client and the plugin's `resource` hook reach it; no path, child or worker of a step shows the entries; the step's own client keeps the facade. So do `next()` from a process scope, a top-level `await`, shared code, a lazy import and a timer set at load. The refusals and host mode (`TestHarnessEnvProcessOnlyRefusals`) | Yes, and `WL_WINDMILL_CLIENT`, but for the refusals |
 | `rundata_test.go` | `RunOptions.Data` on real runs. Wrappers of an `around`-only plugin read their own run's data and steps `undefined` (`TestRunDataAroundOnly`), a hook reads it frozen (`TestRunDataHook`), and a run that a Go hook starts does not inherit it (`TestRunDataNotInherited`). The process holds it until a flow run or a script job settles (`TestRunDataReleased`), and one without a plugin gets none (`TestRunDataNeedsPlugin`). Data that is not JSON or not UTF-8 is refused (`TestRunDataRefusesInvalid`, `TestRunDataRefusesInvalidUTF8`). | Yes |
 | `runendanswer_test.go` | The run-end answer of a plugin's `onRunEnd` on real runs: for every end of a flow run, null as `null`, an answer read and serialised once, and its JSON encoding (`TestPluginRunEndAnswer`). None after a throw, a timeout or a lost process (`TestPluginRunEndAnswerFailed`). Warnings alone, nothing, and values outside the form keep their result (`TestPluginRunEndAnswerUnchanged`). The bound, exactly (`TestPluginRunEndAnswerBound`), and a harness process whose message limit cannot carry the answer (`TestPluginRunEndAnswerTooLargeToSend`). | Yes |
 | `rundatalate_test.go` | Run data after `Run` returns, while a plugin hook that outlived the plugin timeout holds the run's settlement. A later run of the same `ID`, with data or without, reads its own, and the earlier run's hook and `onRunSettled` read theirs (`TestRunDataReusedID`). A buffer reused once `Run` returns does not reach a new process (`TestRunDataOwnsBuffer`). | Yes |

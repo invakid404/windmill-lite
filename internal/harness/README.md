@@ -359,6 +359,17 @@ entry that the engine sets itself, or that no environment can carry:
 - an empty name, a name with `=` or a NUL byte, and a value with a NUL
   byte.
 
+`ProcessConfig.ProcessOnlyEnv` names the entries of `ExtraEnv` that belong
+to the process alone: the harness hides each from every invocation that
+has no value of its own for it ([The handshake](#the-handshake)).
+`CheckProcessOnlyEnv` checks such an entry.
+
+- It also accepts `BASE_INTERNAL_URL` and a name that starts with `WM_`,
+  which code outside every invocation reads, such as a host-provided
+  module's copy of a platform client.
+- It refuses `BASE_URL` with a text of its own, and the rest of the list
+  above with `CheckEnv`'s texts.
+
 `ProcessConfig.Secrets` are the values of the secret entries.
 `NewSecrets` makes of them the `Secrets` that replace each value, each
 line of one that spans lines, and its `%q` and `JSON.stringify` forms,
@@ -525,6 +536,13 @@ An accepted harness gets the module-state mode, `heartbeat_ms`,
 module state also carries them as `foreign_windmill_origins`, an array of
 strings ([Platform calls](#platform-calls)). Both codecs leave an empty
 list out, and decode an empty or null one as none.
+
+When `ProcessOnlyEnv` names any, the welcome of every module state carries
+those names as `process_only_env`, after the origins, never their values,
+with the same codec rules. A harness that cannot hide those names from
+its invocations must end instead of serving. The Bun runtime hides them
+([The Bun harness](../../harnesses/bun/README.md#process-only-variables)).
+
 `Spawn` refuses a heartbeat that is not shorter than `KillAfter`, and
 negative values.
 
@@ -1114,13 +1132,13 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 | `WL_BUN` | The path of a Bun 1.4.3 executable | Every test that runs the real Bun harness: `bun_test.go`, `exchange_test.go`, `children_test.go`, `rundata_test.go`, `reap_linux_test.go` (all but `TestFreshLandedKillReapsALaterOrphan`), `qwa4_test.go`, the `TestBunWarm*` tests of `childgroup_test.go`, `TestTimesHook`, `TestBenchEcho`, `TestHarnessEndsWithEngine` and `TestHarnessTieNoEarlyKill` (on Linux), `lifetime_test.go`; and `BenchmarkHarnessCodec` and `BenchmarkTransport`, which fail rather than skip | The test skips, or fails when `WL_REQUIRE_BUN` is set |
 | `WL_WINDMILL_CLIENT` | A directory whose `node_modules` holds `windmill-client@1.862.0` | `qwa4_test.go` | The test skips, or fails when `WL_REQUIRE_BUN` is set |
 | `WL_REQUIRE_BUN` | Any non-empty value | All of the above | Missing tools skip their tests |
-| `WL_FAKE_HARNESS`, `WL_FAKE_CTL`, `WL_SUBREAPER`, `WL_WAIT_ALL`, `WL_DRIP_CHILD`, `WL_TIE_ENGINE` | Set by the tests and their fixture steps (`spawn-waitall` sets `WL_WAIT_ALL`), when they re-run the test binary as a fake harness, a subreaper, a process that waits for all its children or a child that keeps writing. `WL_TIE_ENGINE` re-runs it as an engine that gets `SIGKILL`. `WL_FAKE_CTL` is a fake harness's control directory | `fake_test.go`, `pool_test.go`, `reap_linux_test.go`, `children_test.go`, `tie_test.go` | Not for you to set |
+| `WL_FAKE_HARNESS`, `WL_FAKE_CTL`, `WL_FAKE_WELCOME`, `WL_FAKE_WELCOME_NAMES`, `WL_SUBREAPER`, `WL_WAIT_ALL`, `WL_DRIP_CHILD`, `WL_TIE_ENGINE` | Set by the tests and their fixture steps (`spawn-waitall` sets `WL_WAIT_ALL`), when they re-run the test binary as a fake harness, a subreaper, a process that waits for all its children or a child that keeps writing. `WL_TIE_ENGINE` re-runs it as an engine that gets `SIGKILL`. `WL_FAKE_CTL` is a fake harness's control directory, and `WL_FAKE_WELCOME` the file where it writes its welcome | `fake_test.go`, `pool_test.go`, `processonly_test.go`, `reap_linux_test.go`, `children_test.go`, `tie_test.go` | Not for you to set |
 
 ### Test files
 
 | File | What it checks | Needs |
 |---|---|---|
-| `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`). | |
+| `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). | |
 | `secrets_test.go` | A line past 64 KiB goes out in parts that hold no piece of a secret (`TestLineWriterCutsNoSecret`). The cases: a secret cut in two where a part must go, and a secret that ends there while a longer one that starts with it goes on. Also a percent-encoded secret cut after an escape, inside one and after its `%` | |
 | `args_test.go` | `scriptArgs`: the two internal keys dropped, a key written with an escape included, every other member's raw text and place kept. Arguments with nothing to drop, or that are not an object, stay unchanged | |
 | `conn_test.go` | The writer's ordering rules, the barrier behind open run streams (with a `pong` still overtaking them), and the exchange matcher. `TestFlushWritesTheFrameItself` and `TestFlushKeepsFramesWholeAndInOrder` (a sender's own write, under `-race`, on a 4 KiB socket buffer) | |
@@ -1134,6 +1152,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 | `tie_test.go`, `tie_linux_test.go`, `tie_other_test.go` | The end of the engine. `TestHarnessEndsWithEngine`: the test binary, re-run as an engine (`WL_TIE_ENGINE`), spawns a harness whose step blocks its event loop and gets `SIGKILL`; the harness is gone within 20 s. `TestHarnessTieNoEarlyKill`: a goroutine that locks its thread spawns a harness and returns, so its thread ends; once it has, the harness still runs a step. Both skip elsewhere, saying why | Linux; `WL_BUN` |
 | `childgroup_test.go` | Child groups on a fake process table: their identity, the guardian and its tokens (`hasGuardArg`), undecided looks, ending once, release, `groupMembersOf`; the reaping rules (`TestReapChildGroups`); a real guardian, the test's own child, reaped once the watcher releases its group (`TestReviewOwnedGuardianReaped`) | `WL_BUN` for `TestBunWarm*` |
 | `fake_test.go` | A fake harness, for what Bun cannot be made to do on demand ([below](#what-the-fake-harness-tests-check)) | |
+| `processonly_test.go` | `CheckProcessOnlyEnv` beside `CheckEnv`: the names it accepts, and the texts of its refusals (`TestCheckProcessOnlyEnv`). The welcome that a fake harness of mode `welcome` or `welcome-fresh` writes: in `warm` and `fresh`, it names `ProcessOnlyEnv` while the process's environment holds the values, and without them it is that welcome without the field, byte for byte (`TestWelcomeNamesProcessOnlyEnv`) | |
 | `pool_test.go` | A warm pool's settings on the fake harness of mode `pool`, whose invocations and drains the tests hold; the pool's own events (spawns begun and failed, exits observed, drains begun, waits) give the order. The tests are listed [below](#what-the-pool-tests-check) | |
 | `rundata_test.go` | Run data with the real harness. A `host_call` that overtakes a run's large first invoke carries the data (`TestRunDataOvertakingFrame`), and a release while that invoke is held reaches the process (`TestRunDataReleasedWhileQueued`). Each of two processes gets the data with its first frame and later frames carry the id alone (`TestRunDataTwoProcesses`); after the release a new process gets none (`TestRunDataAfterRelease`). Two runs of one id keep their own data (`TestRunDataSameRunID`). | `WL_BUN` |
 | `qwa4_test.go` | That concurrent invocations each see their own `WM_*` environment variables ([Q-WA-4](../../docs/semantics/client-api.md#q-wa-4), [WA-31](../../docs/semantics/client-api.md#wa-31)) | `WL_BUN`, `WL_WINDMILL_CLIENT` |

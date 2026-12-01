@@ -98,7 +98,7 @@ step without failing the others.
 | `t` | Direction | Fields | Purpose |
 |---|---|---|---|
 | `hello` | harness → engine | `proto`, `harness` (kind, version), `runtime` (for Bun, `Bun.version`), `caps` (`fetch`, `native`, `fresh`, `host`), `bundle` (digest of what it loaded), `pid` (its process id), `workdir` (host mode: the host's working directory, host mode item 7), `plugin` (raw: the declaration of the host plugin it loaded, §Host plugins) | handshake |
-| `welcome` | engine → harness | `proto`, `engine`, `bundle`, `config` (module-state mode, `heartbeat_ms`, `max_message`, the facade origin, the origins of real Windmill instances; log limits once windmill-lite uses them) or `reject` (`code`, `message`) | handshake result |
+| `welcome` | engine → harness | `proto`, `engine`, `bundle`, `config` (module-state mode, `heartbeat_ms`, `max_message`, the facade origin, the origins of real Windmill instances, the names of the process-only variables; log limits once windmill-lite uses them) or `reject` (`code`, `message`) | handshake result |
 | `invoke` | engine → harness | `id`, `run`, `site` (typed path, [differential testing](0011-differential-testing.md)), `script` (inventory id), `entry` (a validated export name, below), `args` (raw JSON object), `env` (the invocation's `WM_*` and other job variables), `boundary` (`bun` or `native`). Then, when set, `around` (the host plugin's around wrappers for its site, by index, §Host plugins) and `budget` (`true` when the run has a byte budget or the runtime a total, §Pooling) | run one step |
 | `result` | harness → engine | `id`, `outcome` (`ok`, `error`, `escaped`, `empty`), `body` (raw JSON: the serialised result, or the error object), `origin` (`harness`, for an `error` whose object the harness generated in place of the worker's; absent for the step code's own), `tail` and `exit_code` (for `escaped`: the last log text, and the exit code the job's process would have had), `settled` (false when the outcome was fixed while the entrypoint call goes on: an intercepted `process.exit`, D11, or an attributed process-level error, item 2 of the failure model below) | step outcome |
 | `late` | harness → engine | `id`, `kind` (`result`, `error`, `log`), `body`, `settled` (true on the one late result or error that says how an entrypoint call ended after it was abandoned or after its outcome was fixed early) | something an already settled or abandoned invocation produced (D9) |
@@ -547,6 +547,23 @@ step, never releases them.
   environment. A step's own variables, such as its script's `envs`, win
   over the host's for its invocation. A native step reads none of them,
   since its `process.env` is built from its invocation's variables.
+- **Process-only variables.** A host may mark a variable process-only. It
+  may then also be `BASE_INTERNAL_URL` or a `WM_*` name, but not
+  `BASE_URL` or a name of the base environment.
+  - The engine names such variables, sorted, in the `welcome`'s
+    `process_only_env`, in every module state. Their values reach the
+    process only in its environment.
+  - Code outside every invocation reads them, such as a host-provided
+    module's copy that wraps the stock client. That copy loads at the
+    process's start, and so reaches the real Windmill, as a host's own
+    instance does in host mode.
+  - The harness hides each from every invocation that has no value of its
+    own for it: reads, presence tests, enumeration, and the environment of
+    the children and workers that the invocation starts without one. A
+    step's own client then keeps the facade and its invocation's token.
+  - A harness kind that cannot hide them from its invocations must end
+    instead of serving such a welcome. A native realm never reads the
+    process environment, and expressions read none.
 - **Secrets among them.** The engine replaces each secret's value with
   `[secret]` in what it passes on besides the host's data in a requested
   result. It masks output lines and the errors that quote them, warnings,

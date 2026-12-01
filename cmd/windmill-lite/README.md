@@ -471,7 +471,7 @@ whose digest passed.
 | `labels` | An object of strings | None | Names and values that `GetBuildInfo` echoes |
 | `engine_recycle_rss` | A number of bytes, 0 or more | 0: off | The engine's own resident set at which it drains, read on Linux from `/proc/self/status` (`VmRSS`) and on macOS with `task_info` (its current, not its peak, resident size) |
 | `drain_timeout_ms` | A number from 0 to 9,223,372,036,854 | 60000 | How long a drain lets the `Run` calls in flight go on |
-| `harness_env` | An object of `{"value"}` or `{"value_env"}` by name, each with `is_secret` | None | Environment variables of every harness process, which steps and the bundle's host plugin read (`HarnessEnv` in [wl](../../wl/README.md#the-harness-environment)). A name that `wl` refuses, such as a `WM_*` name, `BASE_URL` or `PATH`, refuses the start, naming the entry ([Secrets by reference](#secrets-by-reference)) |
+| `harness_env` | An object of `{"value"}` or `{"value_env"}` by name, each with `is_secret` and `process_only` | None | Environment variables of every harness process, which steps and the bundle's host plugin read (`HarnessEnv` in [wl](../../wl/README.md#the-harness-environment)). A name that `wl` refuses, such as a `WM_*` name, `BASE_URL` or `PATH`, refuses the start, naming the entry ([Secrets by reference](#secrets-by-reference)). A process-only entry is hidden from every step ([Process-only entries](#process-only-entries)) |
 
 A provider set to `"broker"` is answered by the hooks of the run that
 reaches it, on go-plugin's broker, and a run whose hooks do not serve it
@@ -509,6 +509,38 @@ start, naming the provider.
   too, the replies that grpc-go writes itself among them.
 - **The launch environment.** `wl/plugin` starts the engine with a
   literal environment, so the host puts exactly the named variables there.
+
+### Process-only entries
+
+An entry of `harness_env` with `"process_only": true` belongs to the
+harness processes alone. Code outside every step's invocation reads it,
+and every step's view of the environment hides it
+([wl](../../wl/README.md#process-only-entries)).
+
+- **The use.** A host-provided module that wraps a platform client, such
+  as the stock `windmill-client`, reads its base URL and token once, as
+  the bundle's copy loads at the process's start. Process-only
+  `BASE_INTERNAL_URL`, `WM_TOKEN` and `WM_WORKSPACE` point that copy at
+  the real platform, while each step's own client keeps the platform
+  facade.
+- **The names.** A process-only entry may also be named
+  `BASE_INTERNAL_URL`, or start with `WM_`. `BASE_URL`, a name of the
+  base environment such as `PATH`, and a malformed name or value still
+  refuse the start, naming the entry.
+- **The field.** `process_only` is `true` or `false`, and any other
+  value, `null` included, refuses the start, naming the field. `value`,
+  `value_env` and `is_secret` work as for every entry
+  ([Secrets by reference](#secrets-by-reference)).
+- **What reads it.** The bundle's host plugin and host-provided modules
+  as they load, the plugin's hooks, and other code that runs outside
+  every invocation. A step reads its invocation's own `WM_TOKEN` and
+  `WM_WORKSPACE` instead, and no `BASE_INTERNAL_URL`.
+- **Its limits.** Code that a step runs outside its invocation, and a
+  read that bypasses the step's view, such as of `/proc/self/environ` on
+  Linux, see the value. A package that the build keeps external, which a
+  step and a host-provided module or the plugin resolve to the same file,
+  is one instance, configured by whichever loads it first
+  ([The Bun harness](../../harnesses/bun/README.md#process-only-variables)).
 
 | Exit status | When |
 |---|---|
@@ -614,7 +646,7 @@ gives the setup.
 | `runcmd_test.go` | `run`'s usage errors, which exit with status 2. Arguments, a bundle or a profile file that do not open exit with status 1, and print nothing on standard output. A synthetic folder's flow, run `warm` and `fresh`, reads a host's secret through its arguments. A run that succeeds exits 0 with its result, trace and CPU profile, a run that fails exits 1, and a run without the harness runtime does not start. |
 | `runcmd_test.go`, the resource store | On `-resource-store memory`, each run starts without the state the last one wrote. An unknown store, `redis` without `WL_REDIS_URL`, an unreachable Redis or Sentinel, and URLs that do not parse do not start; each runs in an engine process of its own, whose whole standard error holds no password. With `WL_TEST_REDIS_URL` ([wl/redisstore](../../wl/redisstore/README.md#tests)), two engine processes on one Redis share the state: the second's create is refused as taken, and it reads the first's value. |
 | `host_test.go`, `argsfile_test.go`, `readcache_test.go`, `tracedetail_test.go`, `foreign_test.go`, `resultpolls_test.go` | Host mode end to end, on the Bun host `testdata/host/host.ts` ([Host-mode tests](#host-mode-tests)) |
-| `plugin_test.go`, `runoptions_test.go`, `drain_test.go`, `broker_test.go`, `harnessenv_test.go`, `lifetime_test.go` | `plugin` end to end, through `wl/plugin` ([Plugin tests](#plugin-tests)) |
+| `plugin_test.go`, `runoptions_test.go`, `drain_test.go`, `broker_test.go`, `harnessenv_test.go`, `processonly_test.go`, `lifetime_test.go` | `plugin` end to end, through `wl/plugin` ([Plugin tests](#plugin-tests)) |
 | `runendanswer_test.go` | The run-end answer of a host plugin's `onRunEnd`: through `plugin` and `wl/plugin` ([Plugin tests](#plugin-tests)), and in host mode on `testdata/pluginhost/host.ts` ([Host-mode tests](#host-mode-tests)) |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. `run` of its flow returns the value that the plugin's wrapper put into the host-provided module, made with the entry's path alias, `define` and asset (`TestRunCodebasePlugin`). Host mode on `testdata/pluginhost/host.ts`: `TestHostBundledCodebasePlugin` ([Host-mode tests](#host-mode-tests)) |
 | `memory_test.go` | What `warm` step modules cost a host process ([Memory tests](#memory-tests)) |
@@ -710,12 +742,13 @@ How these tests run:
 
 ### Plugin tests
 
-`plugin_test.go`, `runoptions_test.go`, `broker_test.go`, `harnessenv_test.go`, `runendanswer_test.go` and `lifetime_test.go` launch the test binary as the engine through
+`plugin_test.go`, `runoptions_test.go`, `broker_test.go`, `harnessenv_test.go`, `processonly_test.go`, `runendanswer_test.go` and `lifetime_test.go` launch the test binary as the engine through
 `wl/plugin`'s `ClientConfig`, with its SHA-256 and a literal environment
 in which `WL_TEST_ENGINE` is `1`, and call it through `plugin.Client`
 over go-plugin's connection. `supervisor_test.go` runs `wl/plugin`'s
 `Supervisor` on that engine. The tests build their bundles from
-synthetic folders in the test files.
+synthetic folders in the test files, and `processonly_test.go` from wl's
+synthetic fixture `wl/testdata/processonly`.
 
 `drain_test.go` starts the engine as go-plugin would, connects to the
 socket that its handshake line names, and so sees its exit status and can
@@ -738,7 +771,8 @@ signal it.
 | `TestPluginTokenBoundDrains` | With the bound of gone tokens lowered to 2 (`WL_TEST_PLUGIN_TOKEN_BOUND`), the engine serves after one `gone` answer, and after the second answers health `NOT_SERVING` and names its bound on standard error. |
 | `TestPluginConfigRefusals` | Settings in milliseconds beyond what a duration holds, a negative `drain_timeout_ms` and a negative `engine_recycle_rss` refuse the start, naming the field, and a socket directory that is a file ends the engine with status 1 and no handshake. A bundle that a test hook replaces with another after its check does not open: the engine exits with status 1 after the handshake line, which a test hook delays (`WL_TEST_PLUGIN_DELAY_HANDSHAKE`) past the failing open's time. |
 | `TestPluginSecretsByReference` | A secret's value comes from `value_env` and reaches the step that reads it, but no stderr line or build information. Two variables may name one environment variable. The configuration's digest changes with the reference's name, not with the value. An unset variable, a secret `value` and a store's `url` refuse the start without the value. |
-| `TestPluginHarnessEnvSecrets` | A step reads each `harness_env` entry: a value, an empty one, and a secret by `value_env` that two entries and a variable share. An entry whose `value_env` is `TZ` gets the engine's, which the engine then unsets, so the step has no `TZ`. The secret is in no stderr line or build information. A secret `value`, a reserved name, both or neither field, an empty `value_env`, a `null` and an entry's unset reference refuse the start. |
+| `TestPluginHarnessEnvSecrets` | A step reads each `harness_env` entry: a value, an empty one, and a secret by `value_env` that two entries and a variable share. One whose `value_env` is `TZ` gets the engine's, which the engine then unsets. The secret is in no stderr line or build information. A secret `value`, a reserved name, both or neither field, an empty `value_env`, a `null`, an unset reference, a bad `process_only` and a process-only `BASE_URL` or base name refuse the start. |
+| `TestPluginProcessOnlyEnv` | Process-only `BASE_INTERNAL_URL`, the origin of a loopback stand-in for the real Windmill, `WM_TOKEN`, a secret by `value_env`, and `WM_WORKSPACE`. A step's dispatch through the host-provided module, and the plugin's `resource` hook, reach the stand-in with the token, under the invocation's and the process's workspace. The step's own client reads the configured variable through the facade. No path, child or worker of the step shows the entries, but its own `WM_TOKEN` and `WM_WORKSPACE`; no output holds the token. |
 | `TestPluginHarnessEnvSecretMasked` | The bundle's host plugin prints a secret entry at load, throws with it in a rewrite and returns it in a warning and an answer: the run results and the engine's whole standard error hold `[secret]` instead. A step's run returns the secret, and its trace the mask; a failed run's result holds the mask. A plugin that throws with a quoted secret at load, or declares it as a branch, fails the start, with the secret in no form. |
 | `TestPluginHarnessEnvSecretBoundaries` | Four secrets by reference, each the words that the command, the runtime or the server put beside a text, and what follows them. The cases: a reference not set after the secrets resolved, a warm start whose Bun is missing, the Cancel of an id of no run, and the drain after a replacement fails to start. The refusal names its entry; the status and standard error hold no secret. |
 | `TestPluginOptionsMaskRefusal` | The command's resolver alone: a reference not set after a secret resolved, whose message would make that secret, is refused naming its entry and with no secret. |
