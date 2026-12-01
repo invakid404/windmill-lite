@@ -120,8 +120,10 @@ and the plugin file, so a case that breaks its format fails there.
 A flow [fixture](../docs/glossary.md#fixture) is a directory: `fixture.yaml`,
 a `windmill/` sync tree, an optional `setup.yaml`, one `runs/<name>.yaml` per
 run, and `recorded/<name>.json` once the oracle has run it
-([OR-15](../docs/semantics/oracle.md#or-15)). A run gives its `expect`, its
-`claims`, both, or neither, when windmill-lite is compared with its
+([OR-15](../docs/semantics/oracle.md#or-15)). A fixture whose paths Go
+refuses also holds a `go.mod`
+([File names that Go refuses](#file-names-that-go-refuses)). A run gives
+its `expect`, its `claims`, both, or neither, when windmill-lite is compared with its
 recording alone, as `client-api/job-reads-ended`'s run `ended` is.
 
 The format, field by field,
@@ -228,6 +230,38 @@ Either way, the runs execute what was deployed, as the reference
 configuration of the
 [equivalence contract](../docs/design/0001-equivalence-contract.md#1-the-reference-configuration)
 requires.
+
+### File names that Go refuses
+
+A fixture directory that holds a path that Go refuses in a module zip needs
+a `go.mod` of its own. The module proxy refuses a whole version of
+`github.com/invakid404/windmill-lite` when one file of its zip has such a
+path, and `go get` and `go install` then fail at that version. A directory
+with a `go.mod` is a module of its own, and Go leaves it out of the
+repository's module zip before it checks the names.
+
+Go refuses, for example, a path element that is a reserved name on Windows,
+such as `nul`, `con` or `aux`, in any case and also before a dot, as in
+`nul.json`. The full rules are Go's
+[file path and size constraints](https://go.dev/ref/mod#zip-path-size-constraints).
+
+| Directory | Why it keeps its names |
+|---|---|
+| `flows/oracle/nul` | Its recordings, flow paths and run names are the ones that the oracle recorded, so they stay as recorded |
+
+Such a `go.mod` holds a `module` line under this repository's path and the
+`go` line of the repository's `go.mod`, and no Go code. The module path is
+not the directory's: Go checks a module path as it checks a file path, so
+`flows/oracle/nul`'s module ends in `nul-fixture`, not `nul`. Go's tools
+then find no package in it, and CI's test planner, which lists the
+packages of every `go.mod`, plans nothing for it. The fixture loads and
+runs as any other, because the conformance tools read its files, not a Go
+module.
+
+`TestModuleZip` in [wl](../wl/README.md#tests) applies Go's checks to the
+files that Git lists, and fails on a path that Go refuses or a size over
+the zip's limits. When it fails on a new fixture, rename the fixture's
+files, or give its directory a `go.mod` and a row in the table above.
 
 ### How a run's expectation is written
 
