@@ -257,7 +257,8 @@ type Options struct {
 // ProcessOnly makes the variable the harness process's alone. Code outside
 // every invocation reads it: a host plugin, a host-provided module's copy
 // that the bundle registers when the process starts, and what either runs
-// outside a run's steps, such as a plugin's hooks. Each invocation's view
+// outside a run's steps, such as a plugin's hooks other than an around
+// wrapper, which runs inside its step's invocation. Each invocation's view
 // of the environment hides it, on every path that the view covers: a read,
 // a test of its presence, an enumeration, and the environment of a child
 // process or a worker that the invocation starts without one of its own. A

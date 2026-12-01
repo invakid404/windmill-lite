@@ -290,7 +290,8 @@ func CheckEnv(name, value string) error {
 // accepts BASE_INTERNAL_URL and a name that starts with WM_: code outside
 // every invocation, such as a host-provided module's copy of a platform
 // client that the bundle loads at the process's start, reads them, while
-// each invocation reads its own WM_ variables and no BASE_INTERNAL_URL. It
+// each invocation reads its own WM_ variables and never the process's
+// BASE_INTERNAL_URL (a native step reads the facade's origin there). It
 // still refuses BASE_URL, the platform facade's origin, which steps and
 // the processes of a fresh runtime read from the process, a name of the
 // base environment, and every name and value that CheckEnv refuses as

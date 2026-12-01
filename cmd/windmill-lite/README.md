@@ -471,7 +471,7 @@ whose digest passed.
 | `labels` | An object of strings | None | Names and values that `GetBuildInfo` echoes |
 | `engine_recycle_rss` | A number of bytes, 0 or more | 0: off | The engine's own resident set at which it drains, read on Linux from `/proc/self/status` (`VmRSS`) and on macOS with `task_info` (its current, not its peak, resident size) |
 | `drain_timeout_ms` | A number from 0 to 9,223,372,036,854 | 60000 | How long a drain lets the `Run` calls in flight go on |
-| `harness_env` | An object of `{"value"}` or `{"value_env"}` by name, each with `is_secret` and `process_only` | None | Environment variables of every harness process, which steps and the bundle's host plugin read (`HarnessEnv` in [wl](../../wl/README.md#the-harness-environment)). A name that `wl` refuses, such as a `WM_*` name, `BASE_URL` or `PATH`, refuses the start, naming the entry ([Secrets by reference](#secrets-by-reference)). A process-only entry is hidden from every step ([Process-only entries](#process-only-entries)) |
+| `harness_env` | An object of `{"value"}` or `{"value_env"}` by name, each with `is_secret` and `process_only` | None | Environment variables of every harness process, which steps and the bundle's host plugin read (`HarnessEnv` in [wl](../../wl/README.md#the-harness-environment)). A name that `wl` refuses, such as a `WM_*` name, `BASE_URL` or `PATH`, refuses the start, naming the entry ([Secrets by reference](#secrets-by-reference)). A process-only entry is hidden from every step that does not set the name itself ([Process-only entries](#process-only-entries)) |
 
 A provider set to `"broker"` is answered by the hooks of the run that
 reaches it, on go-plugin's broker, and a run whose hooks do not serve it
@@ -533,20 +533,31 @@ and every step's view of the environment hides it
   ([Secrets by reference](#secrets-by-reference)).
 - **What reads it.** The bundle's host plugin and host-provided modules
   as they load, the plugin's hooks, and other code that runs outside
-  every invocation. A step reads its invocation's own `WM_TOKEN` and
-  `WM_WORKSPACE` instead, and no `BASE_INTERNAL_URL`.
+  every invocation. An `around` wrapper is the exception among the hooks:
+  it runs inside its step's invocation, and sees the step's view.
+- **What a step reads instead.** Its invocation's own `WM_TOKEN` and
+  `WM_WORKSPACE`, and no `BASE_INTERNAL_URL` of the process: a value that
+  the invocation sets itself is its own, and a native step reads the
+  facade's origin there.
 - **The harness runtime.** `harness_runtime` must be a runtime that
   hides process-only entries, as this release's does. The engine refuses
   a harness process that does not say so in its hello, with
-  `harness_mismatch`, as it refuses a runtime of an earlier release. The
-  start fails when it starts a harness process, as for a bundle with a
-  host plugin, and each run fails otherwise.
-- **Its limits.** Code that a step runs outside its invocation, and a
-  read that bypasses the step's view, such as of `/proc/self/environ` on
-  Linux, see the value. A package that the build keeps external, which a
-  step and a host-provided module or the plugin resolve to the same file,
-  is one instance, configured by whichever loads it first
+  `harness_mismatch`, as it refuses a runtime of an earlier release.
+  - The start fails when it starts a harness process, as for a bundle
+    with a host plugin.
+  - Otherwise each run that needs a harness process fails. A run that
+    needs none, such as a flow of identity steps, is served.
+- **Its limits.** Code that a step runs outside its invocation sees the
+  value. So does a read that bypasses the step's view: on Linux, a step's
+  read of `/proc/self/environ`, and another process of the same user
+  reading `/proc/<pid>/environ` of the harness
   ([The Bun harness](../../harnesses/bun/README.md#process-only-variables)).
+- **External packages.** A package that the build keeps external, which a
+  step and a host-provided module or the plugin resolve to the same file,
+  is one instance, configured by whichever loads it first. The build's
+  `host_module_shared_dependency` warning does not cover such packages.
+  Keep the platform client inlined in steps, as the build does by
+  default.
 
 | Exit status | When |
 |---|---|

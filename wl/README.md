@@ -252,7 +252,8 @@ process starts with its base environment alone
   environment.
 - **A host plugin** reads them when it loads, and in its hooks.
 - **A process-only entry** (`ProcessOnly`) is hidden from every
-  invocation, and only code outside every invocation reads it
+  invocation that does not set the name itself, and code outside every
+  invocation reads the process's value
   ([Process-only entries](#process-only-entries)).
 - **Every spawned process.** A `fresh` runtime's processes, one for each
   step, take them too. Host mode refuses them: it spawns no harness
@@ -454,8 +455,9 @@ the name.
   in host mode. Each step's own client keeps the platform facade.
 - **What reads it.** A host plugin and the host-provided modules' copies
   as they load, the plugin's hooks, and other code that runs outside every
-  invocation. A `fresh` runtime's processes register the copies too, and
-  take no plugin.
+  invocation. An `around` wrapper runs inside its step's invocation, so it
+  sees the step's view. A `fresh` runtime's processes register the copies
+  too, and take no plugin.
 - **What a step sees.** No path that the harness's view of the
   environment covers shows the entry: a read, a test of its presence or an
   enumeration. Nor does the environment of a child process or a worker
@@ -473,12 +475,15 @@ the name.
   its environment.
 - **The harness runtime** must hide them. With a process-only entry, `wl`
   starts each harness process with `--process-only`, and the handshake
-  refuses one whose hello does not offer the `process_only` capability.
-  `Open` then fails when it starts a harness process, as for a host
-  plugin's declaration, and so does each run, with `harness rejected: harness_mismatch: a harness
-  spawned with process-only environment variables must offer the
-  process_only capability`. A runtime of an earlier release, which a
-  bundle may be built with, does not offer it, and would hide nothing.
+  refuses one whose hello does not offer the `process_only` capability. A
+  runtime of an earlier release, which a bundle may be built with, does
+  not offer it, and would hide nothing.
+  - `Open` fails when it starts a harness process, as for a host plugin's
+    declaration, and so does each run that needs one, with `harness
+    rejected: harness_mismatch: a harness spawned with process-only
+    environment variables must offer the process_only capability`.
+  - A run that needs no harness process, such as a flow of identity
+    steps, is served.
 - **Host mode** refuses a process-only entry, as it refuses every entry:
   the host is the harness, and its environment and its client are its own.
 
@@ -487,14 +492,19 @@ It is not a sandbox. These still read a process-only value:
 - code that a step runs outside its invocation: what runs in a process
   scope that it captured, a `WebSocket` listener on Bun 1.4.3, and a
   module that it imports at run time from a file outside the bundle;
+- a child process that such code starts, and a web `Worker` that it starts
+  without `env`. A `worker_threads` `Worker` started there without `env`
+  gets no process-only variable;
 - a read that bypasses the view, such as of `/proc/self/environ` on Linux,
   or of `/proc/<pid>/environ` by another process of the same user.
 
 A package that the build keeps external, which a step and a host-provided
 module or the plugin resolve to the same file at run time, is one
 instance. Whichever loads it first configures it, and the copies load
-first, at the process's start. Keep the platform client inlined in steps,
-as the build does by default.
+first, at the process's start. The build's `host_module_shared_dependency`
+warning does not cover such packages. Keep the platform client inlined in
+steps, as the build does by default
+([The Bun harness](../harnesses/bun/README.md#process-only-variables)).
 
 ### The harness pool
 

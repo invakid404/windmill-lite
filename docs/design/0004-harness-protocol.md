@@ -536,17 +536,19 @@ step, never releases them.
   `BASE_INTERNAL_URL` is not set for Bun, as in Windmill. Both are set before
   any step module loads, because the client captures its base URL at import
   ([WA-1](../semantics/client-api.md#wa-1)).
+- **A host's `BASE_INTERNAL_URL`.** The engine sets none, but a host may
+  give a process-only one, which every step's view hides (below).
 - **The host's variables.** A host may give every process that the engine
   spawns environment variables of its own: settings and secrets that steps
   and its host plugin read as process variables, as Windmill's workers pass
   their configured variables to each job ([WA-2](../semantics/client-api.md#wa-2)).
   The engine adds them after the base environment, before `BASE_URL`.
-- **Names the host cannot set.** The engine refuses a variable that it
-  sets itself: a `WM_*` name, which each invocation sets over the
+- **Names the host cannot set.** The engine refuses an ordinary variable
+  that it sets itself: a `WM_*` name, which each invocation sets over the
   process's own, `BASE_URL`, `BASE_INTERNAL_URL`, and a name of the base
   environment. A step's own variables, such as its script's `envs`, win
-  over the host's for its invocation. A native step reads none of them,
-  since its `process.env` is built from its invocation's variables.
+  over the host's for its invocation. A native step reads none of them, since its
+  `process.env` is built from its invocation's variables.
 - **Process-only variables.** A host may mark a variable process-only. It
   may then also be `BASE_INTERNAL_URL` or a `WM_*` name, but not
   `BASE_URL` or a name of the base environment.
@@ -554,13 +556,18 @@ step, never releases them.
     `process_only_env`, in every module state. Their values reach the
     process only in its environment.
   - Code outside every invocation reads them, such as a host-provided
-    module's copy that wraps the stock client. That copy loads at the
-    process's start, and so reaches the real Windmill, as a host's own
-    instance does in host mode.
+    module's copy that wraps the stock client, and the host plugin's hooks
+    but `around`, which runs inside its step's invocation. The copy loads
+    at the process's start, and so reaches the real Windmill, as a host's
+    own instance does in host mode.
   - The harness hides each from every invocation that has no value of its
     own for it: reads, presence tests, enumeration, and the environment of
-    the children and workers that the invocation starts without one. A
-    step's own client then keeps the facade and its invocation's token.
+    the children and workers that the invocation starts without one.
+  - A step's own client reads the invocation's view when its module loads:
+    the facade's origin, and the token of the invocation that loaded the
+    module. In a warm process later invocations of the script reuse that
+    module, and the facade attributes each call to the invocation that
+    makes it, whatever token the call carries.
   - The engine starts a process that has such variables with
     `--process-only`. A harness that hides them then offers the
     `process_only` capability in its `hello`, and the engine refuses one
