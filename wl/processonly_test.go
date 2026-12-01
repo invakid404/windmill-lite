@@ -359,7 +359,9 @@ func (c processOnlySetup) checkClient(t *testing.T, facade string, s clientSeen,
 //   - The step's own client takes the platform facade at load and reads the
 //     runtime's variable there; the stand-in sees none of its requests.
 //   - A native step reads the facade's origin as BASE_INTERNAL_URL, and
-//     none of the entries.
+//     none of the entries. Its realm's web classes inherit as in V8, as
+//     without process-only entries: the runtime wraps the Worker
+//     constructors after the realms take the web APIs.
 //   - The token is in no line of the diagnostics, and in no result, trace
 //     or warning: the line that the plugin prints with it holds the mask.
 //
@@ -438,6 +440,9 @@ func TestHarnessEnvProcessOnly(t *testing.T) {
 			}
 			if g := got["WM_TOKEN"]; g == nil || *g == sha256Hex(configured) {
 				t.Errorf("%s: the native step's WM_TOKEN is none or the configured token, not its invocation's", flow)
+			}
+			if g := got["notInheriting"]; g == nil || *g != "" {
+				t.Errorf("%s: the native step's realm has web classes that do not inherit as in V8, as a realm without process-only variables does: %s", flow, shown(g))
 			}
 		}
 	}

@@ -1330,6 +1330,12 @@ view. Without process-only names, both constructors stay Bun's own.
   import of `node:worker_threads` gets it: Bun 1.4.3 fixes a built-in
   module's named exports when an ES module first imports them. The
   welcome's names install them too, if nothing has.
+- It installs them after the native realms take the web APIs, so that the
+  realms are as without process-only variables. Loading
+  `node:worker_threads`, which the proxy needs, gives Bun 1.4.3's
+  `MessagePort` an emitter's prototype below `EventTarget`'s for the rest
+  of the process. A realm made after that would give its `MessagePort` no
+  `EventTarget` parent.
 - On Bun 1.4.3 a web `Worker` started without `env` gets the environment
   that the process started with, process-only variables included. A
   `worker_threads` one gets the variables that the original object holds,
@@ -1762,7 +1768,8 @@ cd harnesses/bun && bun test
 | `test/describe.test.ts` | The text that the harness's own messages give an error: its stack as Bun builds it, which keeps the message on Bun 1.4.3 |
 | `test/sender.test.ts` | The send queue, against a socket that accepts a few bytes at a time: priority, the order per invocation, partial writes, `whenFlushed`, and the barrier of a host's `drain` behind large runs, with a pong still overtaking them |
 | `test/context.test.ts` | The environment view's rules in one process, the registry, the process scope, the exit status and the step API |
-| `test/processonly.test.ts` | Process-only variables in one process (`hideProcessOnly`). Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web and a `worker_threads` `Worker` started in an invocation without `env` get its view, also through the prototype's `constructor`, and one given `env` keeps it |
+| `test/processonly.test.ts` | Runs `test/processonly.cases.ts`, which the default pattern of `bun test` does not match, with `bun test` in a process of its own, and requires each of its cases to pass. Its checks load `node:worker_threads`, which would change this process's `MessagePort` for `test/native.test.ts`'s realms, in any order of the files |
+| `test/processonly.cases.ts` | Process-only variables (`hideProcessOnly`), in the process that `test/processonly.test.ts` starts. Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web and a `worker_threads` `Worker` started in an invocation without `env` get its view, also through the prototype's `constructor`, and one given `env` keeps it |
 | `test/fence.test.ts` | The settle-time fence: timers and `refresh()`, the fetch view and the evidence that ends a transfer, the log view, the `Bun.env` write trap, children's environment, and their process groups |
 | `test/plugin.test.ts` | Host plugins: the declaration, its trace detail, each hook's answer, the `unknown_hook` and `plugin_error` refusals, and the answer in the run's scope. What `onRunEnd` may return, values outside a `RunEnd`, an answer read and serialised once, a reply over `max_message`, and `run_done`'s answer in a run's outcome. A run's data as `wl.run.data` until `run_released`: two runs of one id apart, a continuation's late read, and the end of the connection. `heldAge` in health reports, and its failures |
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` passes, and whether its `WL_REDIS_URL` is set and equals the expected URL. With the variable unset and set in the test, the URL reaches the engine's environment, never its arguments. |

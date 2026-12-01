@@ -167,8 +167,9 @@ export type Options = {
    * names in the welcome and the runtime hides from every invocation
    * (hideProcessOnly). The engine refuses such a process's hello without
    * it; without the flag the hello is as it was. The Worker wrappers
-   * (installWorkers) are then installed when the runtime is made, before
-   * any module of the bundle loads. */
+   * (installWorkers) are then installed when the runtime is made, after
+   * the native realms take the web APIs and before any module of the
+   * bundle loads. */
   processOnly?: boolean;
   /** Writes one frame, all of it, before it returns or throws: the side
    * channel on which a host announces its steps' child groups (child
@@ -394,9 +395,6 @@ export class Runtime {
     installTimers();
     installLogs();
     installChildProcesses();
-    // Before any module of the bundle loads, so that every reference to a
-    // Worker constructor that one keeps is the wrapper.
-    if (opts.processOnly) installWorkers();
     const nativeFetch = installFetch(
       () => this.facade,
       (c, signal) => this.platformCall(c, signal),
@@ -409,6 +407,13 @@ export class Runtime {
     // host's reconnect, the fetch view itself once the process has loaded a
     // bundle's plugin, which may have wrapped globalThis.fetch.
     this.native.capture(nativeFetch);
+    // After the native realms take the web APIs, so that they are as
+    // without process-only variables: loading node:worker_threads gives
+    // Bun 1.4.3's MessagePort an emitter's prototype below EventTarget's,
+    // which would leave a realm's MessagePort without its EventTarget
+    // parent. Before any module of the bundle loads, so that every
+    // reference to a Worker constructor that one keeps is the wrapper.
+    if (opts.processOnly) installWorkers();
   }
 
   /** Sets the host plugin before start, for a harness that loads it once

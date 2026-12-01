@@ -661,8 +661,11 @@ let workersInstalled = false;
  * passed --process-only), before any module of the bundle loads: Bun 1.4.3
  * fixes the named exports of a built-in module when an ES module first
  * imports them, and a host-provided module or the plugin can keep a Worker
- * constructor from its load. Without process-only variables nothing
- * installs them, and both constructors stay Bun's own.
+ * constructor from its load. It installs them after the native realms take
+ * the web APIs (Native.capture): loading node:worker_threads, which this
+ * does, gives Bun 1.4.3's MessagePort an emitter's prototype below
+ * EventTarget's. Without process-only variables nothing installs them, and
+ * both constructors stay Bun's own.
  *
  * Each wrapper is a Proxy of the constructor that changes only the
  * arguments of a call inside an invocation, so instanceof, the prototype,
