@@ -373,16 +373,15 @@ the host was a compiled Bun executable.
    - **An earlier load** comes only from an `import()` inside a function
      that runs before the module's registration: it loads the module then,
      as in host mode. A static import of it comes after it in the order.
-   - **What changed.** Before, each copy was a bundle of its own, which
-     inlined every package and file that it imported. Two copies that
-     imported one package each held an instance of it, with its own
-     state, classes and configuration. So an `instanceof` across copies
-     failed, and a client configured through one copy stayed unconfigured
-     in the others.
-   - **What it cost.** Each copy also ran the package's load effects
-     again. Each instance cost its code and heap again in every harness
-     process, and the time to register it before the harness says hello
-     ([benchmarks](../benchmarks.md#host-provided-modules-at-start-up)).
+   - **Why one build.** A copy that is a bundle of its own inlines every
+     package and file that it imports. Two such copies that import one
+     package each hold an instance of it, with its own state, classes and
+     configuration. So an `instanceof` across them fails, and a client
+     configured through one stays unconfigured in the other.
+   - **What separate copies cost.** Each also runs the package's load
+     effects again. Each instance costs its code and heap again in every
+     harness process, and the time to register it before the harness says
+     hello ([benchmarks](../benchmarks.md#host-provided-modules-at-start-up)).
    - **Steps are unchanged.** A step's bundle still inlines its own
      packages and reaches listed modules only through their shims. So a
      step never shares a package instance with a copy, and
@@ -397,16 +396,17 @@ the host was a compiled Bun executable.
    - So when an `import()` loads a module of a group before its
      registration, and that module imports a module of another group that
      is not registered yet, it fails to load, and its own registration
-     fails later too. Between copies built one by one, only the early
-     `import()` failed.
+     fails later too. With one copy per module, only the early `import()`
+     would fail.
    - **A cycle through top-level `await`.** esbuild's wrapper does not wait
      for a module that a cycle reaches again while that module is still
      loading. So a group's module can finish loading where host mode never
      does. Bun 1.4.3 never finishes loading two modules whose top-level
      `await` waits for each other through an `import()` (D12 case
      `lazy-read-while-a-module-loads-outside`).
-   - Rejected: one copy per module, as before, for the reasons above.
-     A longer wait for the harness's hello shortens none of them.
+   - Rejected: one copy per module, each a bundle of its own, for the
+     reasons above. A longer wait for the harness's hello shortens none of
+     them.
    - Rejected: one build of the group with esbuild's code splitting, one
      entry point per module, and the shared code in chunks. esbuild
      evaluates a chunk that an entry imports before the entry's own
@@ -453,8 +453,8 @@ the host was a compiled Bun executable.
    `sideEffects: false` included.
    - **What differs is D12's own.** A listed module, and what only it
      imports, loads once per process, when it is registered: by the
-     host's own import in host mode, from the bundled copy elsewhere. It
-     no longer loads when a step's module loads.
+     host's own import in host mode, from the bundled copy elsewhere, not
+     when a step's module loads.
    - So a listed module that a step imports without using, which
      `sideEffects: false` prunes from a plain bundle, still runs its load
      effects.
