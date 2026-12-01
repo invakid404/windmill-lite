@@ -99,7 +99,7 @@ jobs:
             *) echo "no testbucket archive is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/testbucket.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
           echo "$sha256  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/testbucket"
           tar -xzf "$archive" -C "$RUNNER_TEMP/testbucket" testbucket
@@ -261,7 +261,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/windmill-client"
           mkdir -p "$dir/node_modules/windmill-client"
-          curl -sSfL --retry 3 -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
           echo "5ebad9cf352597fb2475e80267bf411b562b108c8eeea66a84a5d5a2ff12df68d8000ef8d2acef130a3acb77be9b22fb9ad5056314adf0695aee3533eef68811  $dir/client.tgz" | shasum -a 512 -c -
           tar -xzf "$dir/client.tgz" -C "$dir/node_modules/windmill-client" --strip-components=1
           echo "WL_WINDMILL_CLIENT=$dir" >> "$GITHUB_ENV"
@@ -352,7 +352,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/windmill-client"
           mkdir -p "$dir/node_modules/windmill-client"
-          curl -sSfL --retry 3 -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
           echo "5ebad9cf352597fb2475e80267bf411b562b108c8eeea66a84a5d5a2ff12df68d8000ef8d2acef130a3acb77be9b22fb9ad5056314adf0695aee3533eef68811  $dir/client.tgz" | shasum -a 512 -c -
           tar -xzf "$dir/client.tgz" -C "$dir/node_modules/windmill-client" --strip-components=1
           echo "WL_WINDMILL_CLIENT=$dir" >> "$GITHUB_ENV"
@@ -387,7 +387,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/protoc"
           mkdir -p "$dir"
-          curl -sSfL --retry 3 -o "$dir/protoc.zip" https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/protoc.zip" https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip
           echo "121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278  $dir/protoc.zip" | sha256sum -c -
           unzip -q "$dir/protoc.zip" -d "$dir"
           export PATH="$dir/bin:$PATH"
@@ -602,7 +602,7 @@ jobs:
             *) echo "no testbucket archive is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/testbucket.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
           echo "$sha256  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/testbucket"
           tar -xzf "$archive" -C "$RUNNER_TEMP/testbucket" testbucket
@@ -697,7 +697,7 @@ jobs:
             *) echo "no testbucket archive is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/testbucket.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
           echo "$sha256  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/testbucket"
           tar -xzf "$archive" -C "$RUNNER_TEMP/testbucket" testbucket
@@ -855,7 +855,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/windmill-client"
           mkdir -p "$dir/node_modules/windmill-client"
-          curl -sSfL --retry 3 -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
           echo "5ebad9cf352597fb2475e80267bf411b562b108c8eeea66a84a5d5a2ff12df68d8000ef8d2acef130a3acb77be9b22fb9ad5056314adf0695aee3533eef68811  $dir/client.tgz" | shasum -a 512 -c -
           tar -xzf "$dir/client.tgz" -C "$dir/node_modules/windmill-client" --strip-components=1
           echo "WL_WINDMILL_CLIENT=$dir" >> "$GITHUB_ENV"
@@ -946,7 +946,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/windmill-client"
           mkdir -p "$dir/node_modules/windmill-client"
-          curl -sSfL --retry 3 -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
           echo "5ebad9cf352597fb2475e80267bf411b562b108c8eeea66a84a5d5a2ff12df68d8000ef8d2acef130a3acb77be9b22fb9ad5056314adf0695aee3533eef68811  $dir/client.tgz" | shasum -a 512 -c -
           tar -xzf "$dir/client.tgz" -C "$dir/node_modules/windmill-client" --strip-components=1
           echo "WL_WINDMILL_CLIENT=$dir" >> "$GITHUB_ENV"
@@ -1169,7 +1169,7 @@ jobs:
             *) echo "no testbucket archive is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/testbucket.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
           echo "$sha256  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/testbucket"
           tar -xzf "$archive" -C "$RUNNER_TEMP/testbucket" testbucket
@@ -1264,7 +1264,7 @@ jobs:
             *) echo "no testbucket archive is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/testbucket.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
           echo "$sha256  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/testbucket"
           tar -xzf "$archive" -C "$RUNNER_TEMP/testbucket" testbucket
@@ -1430,7 +1430,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/windmill-client"
           mkdir -p "$dir/node_modules/windmill-client"
-          curl -sSfL --retry 3 -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
           echo "5ebad9cf352597fb2475e80267bf411b562b108c8eeea66a84a5d5a2ff12df68d8000ef8d2acef130a3acb77be9b22fb9ad5056314adf0695aee3533eef68811  $dir/client.tgz" | shasum -a 512 -c -
           tar -xzf "$dir/client.tgz" -C "$dir/node_modules/windmill-client" --strip-components=1
           echo "WL_WINDMILL_CLIENT=$dir" >> "$GITHUB_ENV"
@@ -1531,7 +1531,7 @@ jobs:
             *) echo "no testbucket archive is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           archive="$RUNNER_TEMP/testbucket.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/invakid404/testbucket/releases/download/v${VERSION}/testbucket_${VERSION}_${asset}.tar.gz"
           echo "$sha256  $archive" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/testbucket"
           tar -xzf "$archive" -C "$RUNNER_TEMP/testbucket" testbucket
@@ -1870,7 +1870,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/windmill-client"
           mkdir -p "$dir/node_modules/windmill-client"
-          curl -sSfL --retry 3 -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
+          curl -sSfL --retry 3 --retry-all-errors -o "$dir/client.tgz" https://registry.npmjs.org/windmill-client/-/windmill-client-1.862.0.tgz
           echo "5ebad9cf352597fb2475e80267bf411b562b108c8eeea66a84a5d5a2ff12df68d8000ef8d2acef130a3acb77be9b22fb9ad5056314adf0695aee3533eef68811  $dir/client.tgz" | shasum -a 512 -c -
           tar -xzf "$dir/client.tgz" -C "$dir/node_modules/windmill-client" --strip-components=1
           echo "WL_WINDMILL_CLIENT=$dir" >> "$GITHUB_ENV"
@@ -2028,7 +2028,7 @@ jobs:
           SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
           echo "$SHA256  $archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/gitleaks"
           tar -xzf "$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
