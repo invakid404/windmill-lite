@@ -1081,10 +1081,84 @@ func cleanupPluginTests() {
 	}
 }
 
+// TestPluginConfigHarnessHelloTimeout checks harness_hello_timeout_ms as
+// the command decodes it and makes the runtime's options of it: a bound in
+// milliseconds is the runtime's HarnessHelloTimeout, and 0 or no field
+// leaves it zero, the runtime's default of 10 s; a negative bound, one that
+// a duration cannot hold and one that is not a number refuse the
+// configuration, naming the field.
+func TestPluginConfigHarnessHelloTimeout(t *testing.T) {
+	decode := func(set func(map[string]any)) (*pluginConfig, error) {
+		t.Helper()
+		raw := pluginConfigOf(t, "bun", "bundle")
+		set(raw)
+		data, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decodePluginConfig(data)
+	}
+	for _, c := range []struct {
+		name string
+		set  func(map[string]any)
+		want time.Duration
+	}{
+		{"absent", func(map[string]any) {}, 0},
+		{"0", func(m map[string]any) { m["harness_hello_timeout_ms"] = 0 }, 0},
+		{"45000", func(m map[string]any) { m["harness_hello_timeout_ms"] = 45000 }, 45 * time.Second},
+		{"the longest", func(m map[string]any) { m["harness_hello_timeout_ms"] = maxMS }, time.Duration(maxMS) * time.Millisecond},
+	} {
+		cfg, err := decode(c.set)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		opts, closeStore, err := cfg.options(io.Discard)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		closeStore()
+		if opts.HarnessHelloTimeout != c.want {
+			t.Errorf("%s: HarnessHelloTimeout %s, want %s", c.name, opts.HarnessHelloTimeout, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		set  func(map[string]any)
+		want string
+	}{
+		{"negative", func(m map[string]any) { m["harness_hello_timeout_ms"] = -1 }, "harness_hello_timeout_ms: not between 0 and 9223372036854"},
+		{"over the longest", func(m map[string]any) { m["harness_hello_timeout_ms"] = maxMS + 1 }, "harness_hello_timeout_ms: not between 0 and 9223372036854"},
+		{"a string", func(m map[string]any) { m["harness_hello_timeout_ms"] = "10s" }, "harness_hello_timeout_ms"},
+		{"a fraction", func(m map[string]any) { m["harness_hello_timeout_ms"] = 1.5 }, "harness_hello_timeout_ms"},
+	} {
+		if _, err := decode(c.set); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v; want a refusal with %q", c.name, err, c.want)
+		}
+	}
+}
+
+// TestPluginHarnessHelloTimeout checks that harness_hello_timeout_ms reaches
+// the runtime's harness processes: with a bound of 1 ms, within which no Bun
+// says hello, the pool's warm start fails, so the runtime does not open and
+// the engine exits with status 1, naming the setting.
+func TestPluginHarnessHelloTimeout(t *testing.T) {
+	bun, out := pluginBundle(t)
+	cfg := pluginConfigOf(t, bun, out)
+	cfg["harness_hello_timeout_ms"] = 1
+	cfg["pool"] = map[string]any{"warm_start": true}
+	code, stderr := startFails(t, cfg)
+	const want = "harness sent no hello within 1ms; Options.HarnessHelloTimeout raises this bound"
+	if code != 1 || !strings.Contains(stderr, want) {
+		t.Errorf("a warm start with a bound of 1 ms: exit %d, stderr %q; want 1 and %q", code, stderr, want)
+	}
+}
+
 // TestPluginConfigRefusals checks starts that fail without serving: a
 // setting in milliseconds that a duration cannot hold, either way, a
-// negative drain_timeout_ms and a negative engine_recycle_rss refuse the
-// start, naming the field; a socket directory in which go-plugin
+// negative drain_timeout_ms, a negative harness_hello_timeout_ms and a
+// negative engine_recycle_rss refuse the start, naming the field; a socket directory in which go-plugin
 // cannot listen ends the engine with status 1 and no handshake line; and
 // a bundle that passes the engine's check and is then replaced by another
 // before the runtime opens it does not open, since the runtime pins the
@@ -1102,6 +1176,8 @@ func TestPluginConfigRefusals(t *testing.T) {
 		{"pool.recycle_timeout_ms", func(m map[string]any) { m["pool"] = map[string]any{"recycle_timeout_ms": int64(9223372036855)} }},
 		{"drain_timeout_ms", func(m map[string]any) { m["drain_timeout_ms"] = int64(9223372036855) }},
 		{"drain_timeout_ms", func(m map[string]any) { m["drain_timeout_ms"] = -1 }},
+		{"harness_hello_timeout_ms", func(m map[string]any) { m["harness_hello_timeout_ms"] = int64(9223372036855) }},
+		{"harness_hello_timeout_ms", func(m map[string]any) { m["harness_hello_timeout_ms"] = -1 }},
 		{"engine_recycle_rss", func(m map[string]any) { m["engine_recycle_rss"] = -1 }},
 	} {
 		cfg := pluginConfigOf(t, bun, out)

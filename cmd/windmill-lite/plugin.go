@@ -587,6 +587,7 @@ type pluginConfig struct {
 	BytesTotal             *int64                    `json:"bytes_total"`
 	Labels                 map[string]string         `json:"labels"`
 	HarnessEnv             map[string]configEnv      `json:"harness_env"`
+	HarnessHelloTimeoutMS  *int64                    `json:"harness_hello_timeout_ms"`
 }
 
 // configResource is a resource of the configuration, as in a bundle's
@@ -826,6 +827,9 @@ func decodePluginConfig(data []byte) (*pluginConfig, error) {
 	if c.PluginTimeoutMS != nil && (*c.PluginTimeoutMS <= 0 || *c.PluginTimeoutMS > maxMS) {
 		return nil, fmt.Errorf("plugin_timeout_ms: not between 1 and %d", maxMS)
 	}
+	if c.HarnessHelloTimeoutMS != nil && (*c.HarnessHelloTimeoutMS < 0 || *c.HarnessHelloTimeoutMS > maxMS) {
+		return nil, fmt.Errorf("harness_hello_timeout_ms: not between 0 and %d", maxMS)
+	}
 	if p := c.Pool; p != nil {
 		if p.LagThresholdMS < -maxMS || p.LagThresholdMS > maxMS {
 			return nil, fmt.Errorf("pool.lag_threshold_ms: not between %d and %d", -maxMS, maxMS)
@@ -947,6 +951,10 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 	}
 	if c.PluginTimeoutMS != nil {
 		opts.PluginTimeout = time.Duration(*c.PluginTimeoutMS) * time.Millisecond
+	}
+	if c.HarnessHelloTimeoutMS != nil {
+		// 0 is the default, as in wl.
+		opts.HarnessHelloTimeout = time.Duration(*c.HarnessHelloTimeoutMS) * time.Millisecond
 	}
 	if len(c.Identity) > 0 {
 		id, err := wl.DecodeIdentity(c.Identity)

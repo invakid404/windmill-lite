@@ -85,7 +85,7 @@ the code.
 | `BunCommand` | func | The command line that starts the Bun harness runtime on a bundle, with `--umask` after `SetLaunchUmask` | `wl`, `wltest` |
 | `SetLaunchUmask` | func | Makes every harness that `BunCommand` starts afterwards set that umask first ([harnesses/bun](../../harnesses/bun/README.md#start-a-spawned-harness)); without it, a harness keeps the umask that it inherits | `windmill-lite plugin` |
 | `PinnedBun`, `ProtocolVersion` | const | `1.4.3`; `1` | `PinnedBun`: `wl`, `internal/bundle`, `wltest`. `ProtocolVersion`: the handshake, tests |
-| `DefaultKillAfter`, `WatchdogOff`, `DefaultHandshakeTimeout`, `DefaultRecentLate` | const | 30 s; −1 (no watchdog); 10 s; 4,096 | `ProcessConfig`'s defaults; `windmill-lite host` (`DefaultKillAfter`), `wl`'s host mode (`WatchdogOff`) |
+| `DefaultKillAfter`, `WatchdogOff`, `DefaultHandshakeTimeout`, `DefaultRecentLate` | const | 30 s; −1 (no watchdog); 10 s; 4,096 | `ProcessConfig`'s defaults; `windmill-lite host` (`DefaultKillAfter`), `wl`'s host mode (`WatchdogOff`), `wl`'s `DefaultHarnessHelloTimeout` (`DefaultHandshakeTimeout`) |
 | `DefaultLagThreshold`, `DefaultRecycleTimeout`, `DefaultRecycleSamples` | const | 250 ms; 5 s; 2 | `PoolConfig` defaults |
 | `ArgsFile` | const | `args.json` ([The arguments file](#the-arguments-file)) | `Process`, tests |
 | `TailLength` | const | 600: the characters of an invocation's log kept for its tail | the package's own log tail; no other package reads it (`engine.TailLength` is the engine's) |
@@ -554,6 +554,22 @@ with the same codec rules.
 
 `Spawn` refuses a heartbeat that is not shorter than `KillAfter`, and
 negative values.
+
+`Spawn` waits for the hello for `HandshakeTimeout`, from the process's
+start; zero means `DefaultHandshakeTimeout`, 10 s.
+
+- **What it covers.** The Bun harness says hello once it has extracted
+  the bundle's assets, and loaded the bundle's copies of its host-provided
+  modules and the host plugin
+  ([harnesses/bun](../../harnesses/bun/README.md#start-a-spawned-harness)).
+- **When it trips.** `Spawn` kills the process and returns
+  `harness sent no hello within <bound>`, then the process's last lines of
+  output. With `HandshakeTimeoutSetting`, the error also names that
+  setting of the host's, which raises the bound, such as `wl`'s
+  `Options.HarnessHelloTimeout`.
+- **Its source.** `wl` sets both in the process template of its pool, so
+  they apply to each process that the pool spawns. In host mode,
+  `HostConfig.HandshakeTimeout` bounds the host's hello.
 
 ## Invocations and settlement
 
@@ -1334,6 +1350,9 @@ plugin and heartbeats every 20 ms.
   ends, late output, and protocol violations;
 - an exit while a child holds the socket or stdout, a slow start, and a
   slow or re-entrant Reporter;
+- a process that sends no hello within `HandshakeTimeout`, whose error
+  names `HandshakeTimeoutSetting` when it is set, and the default of a zero
+  bound (`TestHandshakeTimeoutDefault`);
 - an abandoned call that settles the moment its cancel arrives;
 - a fresh process that exits right after its result with a `pong` still
   unread (`TestFreshExitWithAnUnreadPong`, which fails on Linux when

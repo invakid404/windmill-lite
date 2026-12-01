@@ -986,8 +986,19 @@ func TestSpawnFailures(t *testing.T) {
 		cfg.HandshakeTimeout = 200 * time.Millisecond
 		start := time.Now()
 		_, err := Spawn(context.Background(), cfg)
-		if err == nil || !strings.Contains(err.Error(), "no hello within") || time.Since(start) > 3*time.Second {
+		if err == nil || !strings.Contains(err.Error(), "no hello within 200ms") || strings.Contains(err.Error(), "raises") || time.Since(start) > 3*time.Second {
 			t.Fatalf("got %v after %s", err, time.Since(start))
+		}
+	})
+	t.Run("handshake timeout with its setting", func(t *testing.T) {
+		// The error names the host's setting that raises the bound.
+		cfg, _ := fakeConfig(t, "ok")
+		cfg.Path, cfg.Args = "/bin/sleep", []string{"5"}
+		cfg.HandshakeTimeout = 200 * time.Millisecond
+		cfg.HandshakeTimeoutSetting = "Options.SyntheticHello"
+		_, err := Spawn(context.Background(), cfg)
+		if want := "harness sent no hello within 200ms; Options.SyntheticHello raises this bound"; err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("got %v, want %q", err, want)
 		}
 	})
 	t.Run("fresh mode without the capability", func(t *testing.T) {
@@ -1259,6 +1270,26 @@ type reentrantReporter struct {
 func (r *reentrantReporter) Settled(k engine.SettleKind) {
 	r.call()
 	r.recorder.Settled(k)
+}
+
+// TestHandshakeTimeoutDefault: a zero HandshakeTimeout is
+// DefaultHandshakeTimeout, 10 s, and any other bound is itself.
+func TestHandshakeTimeoutDefault(t *testing.T) {
+	if DefaultHandshakeTimeout != 10*time.Second {
+		t.Errorf("DefaultHandshakeTimeout is %s, want 10s", DefaultHandshakeTimeout)
+	}
+	for _, c := range []struct{ set, want time.Duration }{{0, DefaultHandshakeTimeout}, {90 * time.Second, 90 * time.Second}} {
+		cfg, _ := fakeConfig(t, "ok")
+		cfg.HandshakeTimeout = c.set
+		p, got, err := newProcess(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.endLife(nil)
+		if got != c.want {
+			t.Errorf("HandshakeTimeout %s: the wait for hello is %s, want %s", c.set, got, c.want)
+		}
+	}
 }
 
 func TestSpawnConfigValidation(t *testing.T) {
