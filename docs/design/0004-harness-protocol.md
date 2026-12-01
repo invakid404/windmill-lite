@@ -988,11 +988,17 @@ answered by a `host_reply`.
    the step inside them, outermost first. A wrapper that throws, or never
    runs the step, is reported in a `warning` with code `plugin_error`,
    ahead of the frame that settles the invocation, and the engine latches
-   the run on it. A wrapper's `next()` runs the step only while the
-   wrapper runs and the engine waits for the invocation: a first call
-   after the wrapper has returned, or after the invocation was abandoned,
-   starts nothing and rejects. An invocation with around wrappers never
-   reaches a harness without a plugin.
+   the run on it. An invocation with around wrappers never reaches a
+   harness without a plugin.
+   - A wrapper's `next()` runs the step only while the wrapper runs and
+     the engine waits for the invocation: a first call after the wrapper
+     has returned, or after the invocation was abandoned, starts nothing
+     and rejects.
+   - `next()` runs what is inside the wrapper in the step's invocation:
+     the inner wrappers, the step's module and its entrypoint. A wrapper
+     may call it from another async context, such as a process scope that
+     it captured at load. The harness then runs what is inside in the
+     context in which it called the wrapper.
 4. **Where.** Every hook call goes to the run's process in a `warm` pool
    (or the least loaded), and to the host in host mode. A `fresh` runtime
    takes no plugin: its processes live for one step. A hook's payload

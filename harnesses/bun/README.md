@@ -700,6 +700,16 @@ where it matches; the others see every module or every run.
   returned, or after the invocation has ended, rejects with a `TypeError`
   and runs nothing. A further call after a first call in time returns that
   first call's promise.
+- **Where `next()` runs the step.** The step's module and its entrypoint
+  run in the step's invocation, wherever the wrapper calls `next()` from.
+  - Called in the invocation's own context, `next()` runs what is inside
+    there, with every `AsyncLocalStorage` store that the wrapper set
+    around the call.
+  - Called from any other context, `next()` runs what is inside in the
+    context in which the runtime called the wrapper. Such a context is a
+    process scope that the plugin captured at load, or a timer of a
+    resource that it made outside every invocation. A store that the
+    wrapper set in that other context does not reach the step.
 - **The payloads.** A hook's `StepRecord` and `Trace` carry every field
   that a Go hook gets, in snake_case: the arguments before and after a
   rewrite, as stored and as resolved, timings, late output, child flows,
@@ -1359,6 +1369,10 @@ The registry:
   invocation's result. A late first call of `next()` rejects and starts
   nothing, so a continuation that the wrapper left behind never runs the
   step after its invocation settled.
+  - Before the runtime calls a wrapper, it takes a snapshot of its async
+    context (`AsyncLocalStorage.snapshot()`). A `next()` called from a
+    context of no invocation, or of another one, runs what is inside in
+    that snapshot.
 - **The step API** is `installStepAPI` in `context.ts`. `wl.latch(error)`
   is sent as a `latch` warning ahead of the step's result.
 - **Run data.** The runtime keeps the `run_data` of an `invoke` or a

@@ -728,8 +728,9 @@ export class Runtime {
 
   /** Runs one invocation inside the host plugin's around wrappers that
    * m.around names, outermost first (ADR 0008 H1). Each wrapper calls
-   * next() once to run what is inside it; the step's outcome is its own,
-   * whatever a wrapper returns. A wrapper that throws, or that never calls
+   * next() once to run what is inside it, which runs in the invocation's
+   * context wherever the wrapper calls next() from; the step's outcome is
+   * its own, whatever a wrapper returns. A wrapper that throws, or that never calls
    * next(), is reported in a plugin_error warning, ahead of the frame that
    * settles the invocation, which latches the run; a step that did not
    * run then fails with an error the harness generated. */
@@ -751,6 +752,9 @@ export class Runtime {
         return;
       }
       let inner: Promise<StepOutcome> | undefined;
+      // The async context in which the runtime calls this wrapper: the
+      // invocation's, and in host mode the host's scope too.
+      const called = AsyncLocalStorage.snapshot();
       // next() runs the step once, while the wrapper runs and the engine
       // still waits for the invocation: once the wrapper has returned, or
       // the invocation was abandoned, a first call starts nothing (H5), so
@@ -764,7 +768,16 @@ export class Runtime {
         }
         // What runs inside, the step included, does not read this
         // wrapper's wl.run.data; an inner wrapper reads its own.
-        return (inner = pluginRun.exit(() => at(k + 1)).then(() => stepView(result!)));
+        const inside = () => pluginRun.exit(() => at(k + 1));
+        // A call in this invocation's context runs what is inside there,
+        // with every store the wrapper set around the call. A call from
+        // any other context, such as a process scope that the plugin
+        // captured at load, a callback of a resource it made outside every
+        // invocation, or another invocation's context, runs it in the
+        // context the wrapper was called in: the step's module and its
+        // entrypoint never run outside their invocation.
+        const own = invocations.getStore()?.resources === inv.resources;
+        return (inner = (own ? inside() : called(inside)).then(() => stepView(result!)));
       };
       try {
         await this.asPlugin(m, () => wrappers[k]!.fn(call, next));
