@@ -197,8 +197,8 @@ jobs:
             if [ ! -x "$dir/bun" ]; then
               tmp=$(mktemp -d "$RUNNER_TEMP/bun-download.XXXXXX") || return 1
               base="https://github.com/oven-sh/bun/releases/download/bun-v$v"
-              curl -fsSL --retry 3 -o "$tmp/$asset.zip" "$base/$asset.zip" || return 1
-              curl -fsSL --retry 3 -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt" || return 1
+              curl -fsSL --retry 3 --retry-all-errors -o "$tmp/$asset.zip" "$base/$asset.zip" || return 1
+              curl -fsSL --retry 3 --retry-all-errors -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt" || return 1
               # Exactly one line of the release's checksums names the
               # archive, and the archive must match it.
               grep " $asset.zip\$" "$tmp/SHASUMS256.txt" > "$tmp/sum" || true
