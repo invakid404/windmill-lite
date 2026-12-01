@@ -79,7 +79,7 @@ code sees:
 
 | Channel | What the step sees |
 |---|---|
-| `process.env`, `Bun.env`, `import.meta.env` | Its invocation's variables first, and its writes and deletes stay with the invocation. Two exceptions, through `Bun.env` or `import.meta.env` in code that the build does not rewrite: a write of a process variable that no invocation has claimed reaches the process, and so does a delete ([the limits](#inside-the-per-invocation-context)). Outside every invocation, each reads the process environment. |
+| `process.env`, `Bun.env`, `import.meta.env` | Its invocation's variables first, and its writes and deletes stay with the invocation. Two exceptions, through `Bun.env` or `import.meta.env` in code that the build does not rewrite: a write of a process variable that no invocation has claimed reaches the process, and so does a delete ([the limits](#inside-the-per-invocation-context)). A process-only variable is absent, unless the invocation has its own value ([Process-only variables](#process-only-variables)). Outside every invocation, each reads the process environment. |
 | `fetch` | A request to the [platform facade](../../docs/glossary.md#platform-facade) becomes a platform call of the invocation. Any other request goes out as usual, except that a dispatch to a real [Windmill](../../docs/glossary.md#windmill) that the engine names first loses its links to the invocation's own job ids ([the fetch view](#inside-the-per-invocation-context)). |
 | `setTimeout`, `setInterval`, `setImmediate` | The timers work as usual, and are registered with the invocation, on `globalThis` and on `node:timers`. |
 | `console`, `process.stdout`, `process.stderr` | Each line goes to the invocation's log ([WR-23](../../docs/semantics/languages.md#wr-23)). `Bun.stdout`, a raw file descriptor and a child's inherited output are not attributed. |
@@ -87,8 +87,9 @@ code sees:
 | `process.exit` | In a `warm` or host process, the call fixes the invocation's outcome and throws, so `finally` blocks run and the code goes on. In a `fresh` process, the process exits at once, and no `catch` or `finally` block runs. Outside every invocation, it is the real `process.exit`. |
 | Uncaught errors and unhandled rejections | An error in a running invocation's async context fails that invocation as escaped. One with no invocation fails nothing: health counts it, and each invocation in flight gets an `unattributed_error` warning. |
 | The step module's top-level code | It runs once, in the context of the module's first invocation: it reads that invocation's environment and writes to its log. The timers, requests and children that it starts are never fenced. Once that invocation has settled, what they write goes to the process's streams, and their platform calls are refused. |
-| A module imported at run time from a file outside the bundle | It evaluates outside every invocation: it reads the process's environment, and writes to the process's streams. A lazy `import()` of bundled code is inlined by the build, and keeps the caller's context. |
-| `WebSocket` listeners | On Bun 1.4.3, they run outside every invocation, so they read the process environment and the facade refuses their requests. This is a named [deviation](../../docs/glossary.md#deviation) of the [equivalence contract](../../docs/design/0001-equivalence-contract.md#5-named-deviations). |
+| Workers | With process-only variables, a web `Worker` started without an `env` gets the invocation's variables, and a `node:worker_threads` one, which stays Bun's own, gets no process-only value nor the invocation's own. Without them, the constructors are Bun's own, and on Bun 1.4.3 a web `Worker` started without `env` gets the environment that the process started with ([Process-only variables](#process-only-variables)). |
+| A module imported at run time from a file outside the bundle | It evaluates outside every invocation: it reads the process's environment, process-only variables included, and writes to the process's streams. A lazy `import()` of bundled code is inlined by the build, and keeps the caller's context. |
+| `WebSocket` listeners | On Bun 1.4.3, they run outside every invocation, so they read the process environment, process-only variables included, and the facade refuses their requests. This is a named [deviation](../../docs/glossary.md#deviation) of the [equivalence contract](../../docs/design/0001-equivalence-contract.md#5-named-deviations). |
 
 When an invocation [settles](../../docs/glossary.md#settle), the
 [settle-time fence](../../docs/glossary.md#settle-time-fence) releases what
@@ -700,6 +701,16 @@ where it matches; the others see every module or every run.
   returned, or after the invocation has ended, rejects with a `TypeError`
   and runs nothing. A further call after a first call in time returns that
   first call's promise.
+- **Where `next()` runs the step.** The step's module and its entrypoint
+  run in the step's invocation, wherever the wrapper calls `next()` from.
+  - Called in the invocation's own context, `next()` runs what is inside
+    there, with every `AsyncLocalStorage` store that the wrapper set
+    around the call.
+  - Called from any other context, `next()` runs what is inside in the
+    context in which the runtime called the wrapper. Such a context is a
+    process scope that the plugin captured at load, or a timer of a
+    resource that it made outside every invocation. A store that the
+    wrapper set in that other context does not reach the step.
 - **The payloads.** A hook's `StepRecord` and `Trace` carry every field
   that a Go hook gets, in snake_case: the arguments before and after a
   rewrite, as stored and as resolved, timings, late output, child flows,
@@ -878,7 +889,7 @@ two, in `test/typecheck` and `test/typecheck/oldest`.
 The engine starts a harness (`internal/harness`'s `BunCommand`) as:
 
 ```sh
-bun harnesses/bun/runtime/main.ts --bundle <bundle dir> [--plugin <module>] [--umask <octal>]
+bun harnesses/bun/runtime/main.ts --bundle <bundle dir> [--plugin <module>] [--umask <octal>] [--process-only]
 ```
 
 With `--umask`, such as `--umask 0022`, the harness sets that umask before
@@ -887,13 +898,18 @@ Without it, the harness keeps the umask that it inherits. An engine that
 serves with a stricter umask of its own passes the one that it was
 started with.
 
+With `--process-only`, which the engine passes to a process that has
+process-only variables, the hello offers the `process_only` capability
+([Process-only variables](#process-only-variables)).
+
 The engine starts the harness with the base environment of a Bun job
 ([internal/harness](../../internal/harness/README.md#the-base-environment))
 and the host's own variables (`HarnessEnv` in
-[wl](../../wl/README.md#the-harness-environment)), and with nothing else
-of its own environment. So the process environment, which code outside
-every invocation reads and a step reads under its invocation's own
-variables, holds exactly these.
+[wl](../../wl/README.md#the-harness-environment)), process-only ones
+included, and with nothing else of its own environment. So the process
+environment holds exactly these. Code outside every invocation reads it,
+and a step reads it under its invocation's own variables, without the
+process-only ones ([Process-only variables](#process-only-variables)).
 
 File descriptor 3 must be one end of a stream socket pair, which carries
 every frame. Standard output and standard error carry no frames, so what a
@@ -1166,8 +1182,9 @@ Child processes:
   through `Bun.spawn` or `Bun.spawnSync`, once. So the wrappers of the two
   Bun functions alone register children, and a child is counted once.
 - `Bun.$` starts its processes by neither Bun function, and is not
-  wrapped. windmill-lite has no log limit, which is the third of Windmill's
-  triggers that kill a job's process group.
+  wrapped. On Bun 1.4.3 it reads `process.env`, so its processes get the
+  invocation's view. windmill-lite has no log limit, which is the third of
+  Windmill's triggers that kill a job's process group.
 
 Process groups. A Windmill job leads its own process group, which its
 children join unless they start a session of their own. A timeout or a
@@ -1279,6 +1296,98 @@ The registry:
   report: `process._getActiveHandles()` lists nothing on Bun 1.4.3. The
   fence never touches sockets or shared objects.
 
+### Process-only variables
+
+The welcome's `process_only_env` names the process's variables that belong
+to it alone: the host's process-only entries (`ProcessOnly` in
+[wl](../../wl/README.md#process-only-entries)). A host-provided module's
+copy and the bundle's plugin read them as they load, before the hello.
+`hideProcessOnly`, on the welcome, claims each one (part 3 of the
+environment view) and hides it from every invocation that has no value of
+its own for it:
+
+- `ownVar` answers it as deleted, so a read through `process.env`,
+  `Bun.env` or `import.meta.env`, rewritten or not, a test of its
+  presence and a property descriptor show none.
+- `process.env`'s `ownKeys` leaves it out, so enumeration, a spread,
+  `JSON.stringify(process.env)` and the environment that a child process
+  started without one copies (`envSnapshot`) do too.
+- A value that the invocation has reads as usual: one from its `invoke`
+  frame, such as the engine's `WM_TOKEN` and `WM_WORKSPACE`, or its own
+  write. Its delete makes the variable absent, as for any variable.
+- Outside every invocation, reads, writes and deletes reach the process's
+  value, as for any claimed variable.
+
+Workers. `installWorkers` replaces the global `Worker` with a `Proxy` of
+it, and makes its prototype's `constructor` the proxy too. Inside an
+invocation, the proxy gives a web worker started without an `env` option
+the invocation's view. Without process-only names, the constructor stays
+Bun's own.
+
+- The runtime installs it when it is made with `processOnly`, before any
+  module of the bundle loads. So a host-provided module or the plugin that
+  keeps the `Worker` constructor from its load keeps the proxy. The
+  welcome's names install it too, if nothing has.
+- On Bun 1.4.3 a web `Worker` started without `env` gets the environment
+  that the process started with, process-only variables included.
+- The `Worker` of `node:worker_threads` stays Bun's own, as without
+  process-only names. Started without `env`, it gets the variables that
+  the original object holds, which no claimed variable is. So, unlike a
+  child process, it gets no process-only value and none of the
+  invocation's own values. Given `env: process.env`, it gets the
+  invocation's view.
+- The runtime does not load `node:worker_threads` for this. On Bun 1.4.3
+  loading it gives `MessagePort` an emitter's prototype below
+  `EventTarget`'s for the rest of the process, which bundle code would
+  see.
+
+What can still read a process-only variable:
+
+- code that runs outside every invocation:
+  - the plugin and the host-provided modules as they load, the plugin's
+    hooks but `around`, and the timers that such code sets. An `around`
+    wrapper runs inside its step's invocation, and sees its view;
+  - what a step runs in a process scope that it captured
+    (`PROCESS_SCOPE`), and a `WebSocket` listener;
+  - a module that a step imports at run time from a file outside the
+    bundle, such as a package that the build keeps external;
+- a child process that such code starts, and a web `Worker` that it starts
+  without `env`;
+- a `worker_threads` `Worker` that the plugin or a host-provided module
+  starts without `env` as it loads, before the welcome has claimed the
+  names. One started without `env` outside every invocation after the
+  welcome gets none, since it copies only the variables that no invocation
+  has claimed;
+- a read of the process's environment that bypasses the view: on Linux,
+  `/proc/self/environ` from a step, and `/proc/<pid>/environ` of the
+  harness from another process of the same user;
+- a package that the build keeps external, which a step and a
+  host-provided module or the plugin resolve to the same file: it is one
+  instance, which the first to load it configures, and the copies load
+  first. The build's `host_module_shared_dependency` warning does not cover
+  such packages.
+  - Kept external, the stock client 1.862.0, which has a CommonJS and an
+    ES module file, was observed both ways on Bun 1.4.3. A step's dynamic
+    `import()` of it took the copy's instance. A step's static import of it
+    got an instance of its own when no such `import()` had run in the
+    process, and the copy's after one had.
+
+A step module itself loads in its invocation's context, also when an
+`around` wrapper calls `next()` from another context
+([Host plugins](#host-plugins)). So a step's own client, inlined by the
+build, reads its invocation's view as it loads.
+
+The capability. The engine starts a process that has process-only
+variables with `--process-only`, and `main.ts` then has the hello offer
+the `process_only` capability (`Options.processOnly`). The engine refuses
+a process whose hello does not offer it, with `harness_mismatch`: a
+runtime that predates process-only variables ignores the flag and the
+welcome's list, and would hide nothing. Without the flag the hello is as
+before.
+
+A native realm's `process.env` never reads the process environment, so it
+needs no change.
+
 ### Inside the host SDK
 
 - **Host mode's runs.** `Runtime.submit` sends a `run` frame, and resolves
@@ -1359,6 +1468,10 @@ The registry:
   invocation's result. A late first call of `next()` rejects and starts
   nothing, so a continuation that the wrapper left behind never runs the
   step after its invocation settled.
+  - Before the runtime calls a wrapper, it takes a snapshot of its async
+    context (`AsyncLocalStorage.snapshot()`). A `next()` called from a
+    context of no invocation, or of another one, runs what is inside in
+    that snapshot.
 - **The step API** is `installStepAPI` in `context.ts`. `wl.latch(error)`
   is sent as a `latch` warning ahead of the step's result.
 - **Run data.** The runtime keeps the `run_data` of an `invoke` or a
@@ -1648,13 +1761,16 @@ cd harnesses/bun && bun test
 
 | File | What it checks |
 |---|---|
-| `test/frames.test.ts` | The codec, against the golden frames that the Go tests write, `conformance/protocol/frames.json` |
+| `test/frames.test.ts` | The codec, against the golden frames that the Go tests write, `conformance/protocol/frames.json`. An empty or null `foreign_windmill_origins` or `process_only_env` decodes as none, and so does a false or null `process_only` capability; a wrong type of either is refused |
 | `test/wrapper.test.ts` | The wrapper's rules |
 | `test/native.test.ts` | The native boundary mode: the build's native form, the realm's globals, the fetch user agent, settlement, the error shapes and which are generated. Also the boundary for every listed class, untracked counts, a pending entrypoint that nothing can settle, and the preamble's names and variants. |
 | `test/fit.test.ts` | How a warning's message is cut to fit `max_message` |
 | `test/describe.test.ts` | The text that the harness's own messages give an error: its stack as Bun builds it, which keeps the message on Bun 1.4.3 |
 | `test/sender.test.ts` | The send queue, against a socket that accepts a few bytes at a time: priority, the order per invocation, partial writes, `whenFlushed`, and the barrier of a host's `drain` behind large runs, with a pong still overtaking them |
 | `test/context.test.ts` | The environment view's rules in one process, the registry, the process scope, the exit status and the step API |
+| `test/processonly.test.ts` | Runs `test/processonly.cases.ts`, which the default pattern of `bun test` does not match, with `bun test` in a process of its own, and requires each of its cases to pass: they load `node:worker_threads`, which would change this process's `MessagePort` for `test/native.test.ts`'s realms. Runs `test/processonly.runtime.ts` with and without `--process-only`, and requires the same global and native realm's `MessagePort` from both |
+| `test/processonly.runtime.ts` | A spawned harness's `Runtime`, with process-only names or without, and what it leaves of `MessagePort`: run only by `test/processonly.test.ts` |
+| `test/processonly.cases.ts` | Process-only variables (`hideProcessOnly`), run by `test/processonly.test.ts`. Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web `Worker` started in an invocation without `env` gets its view, also through the prototype's `constructor`, a `worker_threads` one no process-only value, and one given `env` keeps it |
 | `test/fence.test.ts` | The settle-time fence: timers and `refresh()`, the fetch view and the evidence that ends a transfer, the log view, the `Bun.env` write trap, children's environment, and their process groups |
 | `test/plugin.test.ts` | Host plugins: the declaration, its trace detail, each hook's answer, the `unknown_hook` and `plugin_error` refusals, and the answer in the run's scope. What `onRunEnd` may return, values outside a `RunEnd`, an answer read and serialised once, a reply over `max_message`, and `run_done`'s answer in a run's outcome. A run's data as `wl.run.data` until `run_released`: two runs of one id apart, a continuation's late read, and the end of the connection. `heldAge` in health reports, and its failures |
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` passes, and whether its `WL_REDIS_URL` is set and equals the expected URL. With the variable unset and set in the test, the URL reaches the engine's environment, never its arguments. |

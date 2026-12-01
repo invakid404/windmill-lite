@@ -97,8 +97,8 @@ step without failing the others.
 
 | `t` | Direction | Fields | Purpose |
 |---|---|---|---|
-| `hello` | harness → engine | `proto`, `harness` (kind, version), `runtime` (for Bun, `Bun.version`), `caps` (`fetch`, `native`, `fresh`, `host`), `bundle` (digest of what it loaded), `pid` (its process id), `workdir` (host mode: the host's working directory, host mode item 7), `plugin` (raw: the declaration of the host plugin it loaded, §Host plugins) | handshake |
-| `welcome` | engine → harness | `proto`, `engine`, `bundle`, `config` (module-state mode, `heartbeat_ms`, `max_message`, the facade origin, the origins of real Windmill instances; log limits once windmill-lite uses them) or `reject` (`code`, `message`) | handshake result |
+| `hello` | harness → engine | `proto`, `harness` (kind, version), `runtime` (for Bun, `Bun.version`), `caps` (`fetch`, `native`, `fresh`, `host`, `process_only`), `bundle` (digest of what it loaded), `pid` (its process id), `plugin` (raw: the declaration of the host plugin it loaded, §Host plugins). Host mode adds `workdir` (the host's working directory, host mode item 7) | handshake |
+| `welcome` | engine → harness | `proto`, `engine`, `bundle`, `config` (module-state mode, `heartbeat_ms`, `max_message`, the facade origin, the origins of real Windmill instances, the names of the process-only variables; log limits once windmill-lite uses them) or `reject` (`code`, `message`) | handshake result |
 | `invoke` | engine → harness | `id`, `run`, `site` (typed path, [differential testing](0011-differential-testing.md)), `script` (inventory id), `entry` (a validated export name, below), `args` (raw JSON object), `env` (the invocation's `WM_*` and other job variables), `boundary` (`bun` or `native`). Then, when set, `around` (the host plugin's around wrappers for its site, by index, §Host plugins) and `budget` (`true` when the run has a byte budget or the runtime a total, §Pooling) | run one step |
 | `result` | harness → engine | `id`, `outcome` (`ok`, `error`, `escaped`, `empty`), `body` (raw JSON: the serialised result, or the error object), `origin` (`harness`, for an `error` whose object the harness generated in place of the worker's; absent for the step code's own), `tail` and `exit_code` (for `escaped`: the last log text, and the exit code the job's process would have had), `settled` (false when the outcome was fixed while the entrypoint call goes on: an intercepted `process.exit`, D11, or an attributed process-level error, item 2 of the failure model below) | step outcome |
 | `late` | harness → engine | `id`, `kind` (`result`, `error`, `log`), `body`, `settled` (true on the one late result or error that says how an entrypoint call ended after it was abandoned or after its outcome was fixed early) | something an already settled or abandoned invocation produced (D9) |
@@ -536,17 +536,52 @@ step, never releases them.
   `BASE_INTERNAL_URL` is not set for Bun, as in Windmill. Both are set before
   any step module loads, because the client captures its base URL at import
   ([WA-1](../semantics/client-api.md#wa-1)).
+- **A host's `BASE_INTERNAL_URL`.** The engine sets none, but a host may
+  give a process-only one, which every step's view hides (below).
 - **The host's variables.** A host may give every process that the engine
   spawns environment variables of its own: settings and secrets that steps
   and its host plugin read as process variables, as Windmill's workers pass
   their configured variables to each job ([WA-2](../semantics/client-api.md#wa-2)).
   The engine adds them after the base environment, before `BASE_URL`.
-- **Names the host cannot set.** The engine refuses a variable that it
-  sets itself: a `WM_*` name, which each invocation sets over the
+- **Names the host cannot set.** The engine refuses an ordinary variable
+  that it sets itself: a `WM_*` name, which each invocation sets over the
   process's own, `BASE_URL`, `BASE_INTERNAL_URL`, and a name of the base
   environment. A step's own variables, such as its script's `envs`, win
-  over the host's for its invocation. A native step reads none of them,
-  since its `process.env` is built from its invocation's variables.
+  over the host's for its invocation. A native step reads none of them, since its
+  `process.env` is built from its invocation's variables.
+- **Process-only variables.** A host may mark a variable process-only. It
+  may then also be `BASE_INTERNAL_URL` or a `WM_*` name, but not
+  `BASE_URL` or a name of the base environment.
+  - The engine names such variables, sorted, in the `welcome`'s
+    `process_only_env`, in every module state. Their values reach the
+    process only in its environment.
+  - Code outside every invocation reads them, such as a host-provided
+    module's copy that wraps the stock client, and the host plugin's hooks
+    but `around`, which runs inside its step's invocation. The copy loads
+    at the process's start, and so reaches the real Windmill, as a host's
+    own instance does in host mode.
+  - The harness hides each from every invocation that has no value of its
+    own for it: reads, presence tests, enumeration, and the environment of
+    the children and workers that the invocation starts without one.
+  - A step's own client reads the invocation's view when its module loads:
+    the facade's origin, and the token of the invocation that loaded the
+    module. In a warm process later invocations of the script reuse that
+    module, and the facade attributes each call to the invocation that
+    makes it, whatever token the call carries.
+  - The engine starts a process that has such variables with
+    `--process-only`. A harness that hides them then offers the
+    `process_only` capability in its `hello`, and the engine refuses one
+    without it, with `harness_mismatch`, at every spawn. A harness that
+    predates the variables, such as an earlier release's runtime, ignores
+    the flag and the welcome's list, and would hide nothing.
+  - The bundle's harness-runtime digest does not prevent that: a bundle
+    may be built with any runtime directory. The refusal does, and a
+    harness kind that cannot hide the variables must not offer the
+    capability.
+  - Without process-only variables the engine passes no flag and ignores
+    the capability, so the `hello` and the `welcome` are as before. A
+    native realm never reads the process environment, and expressions read
+    none.
 - **Secrets among them.** The engine replaces each secret's value with
   `[secret]` in what it passes on besides the host's data in a requested
   result. It masks output lines and the errors that quote them, warnings,
@@ -988,11 +1023,17 @@ answered by a `host_reply`.
    the step inside them, outermost first. A wrapper that throws, or never
    runs the step, is reported in a `warning` with code `plugin_error`,
    ahead of the frame that settles the invocation, and the engine latches
-   the run on it. A wrapper's `next()` runs the step only while the
-   wrapper runs and the engine waits for the invocation: a first call
-   after the wrapper has returned, or after the invocation was abandoned,
-   starts nothing and rejects. An invocation with around wrappers never
-   reaches a harness without a plugin.
+   the run on it. An invocation with around wrappers never reaches a
+   harness without a plugin.
+   - A wrapper's `next()` runs the step only while the wrapper runs and
+     the engine waits for the invocation: a first call after the wrapper
+     has returned, or after the invocation was abandoned, starts nothing
+     and rejects.
+   - `next()` runs what is inside the wrapper in the step's invocation:
+     the inner wrappers, the step's module and its entrypoint. A wrapper
+     may call it from another async context, such as a process scope that
+     it captured at load. The harness then runs what is inside in the
+     context in which it called the wrapper.
 4. **Where.** Every hook call goes to the run's process in a `warm` pool
    (or the least loaded), and to the host in host mode. A `fresh` runtime
    takes no plugin: its processes live for one step. A hook's payload

@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/invakid404/windmill-lite/internal/jsonval"
@@ -401,5 +403,94 @@ func TestWelcomeEmptyForeignOriginsAreNone(t *testing.T) {
 	}
 	if n != 2 {
 		t.Fatalf("found %d of the 2 cases", n)
+	}
+}
+
+// TestWelcomeEmptyProcessOnlyEnvIsNone: a welcome whose process_only_env is
+// an empty list, or null, decodes to the welcome without it, which encodes
+// without the field, so a process hides nothing; one that is not a list of
+// strings is refused. The canonical form of each is the shared case's
+// welcome without the list.
+func TestWelcomeEmptyProcessOnlyEnvIsNone(t *testing.T) {
+	_, f := loadFrames(t)
+	var named string
+	for _, c := range f.Cases {
+		if c.Case == "welcome-config-process-only-env" {
+			named = c.Payload
+		}
+	}
+	list := regexp.MustCompile(`,"process_only_env":\[[^\]]*\]`)
+	if !list.MatchString(named) {
+		t.Fatalf("the case welcome-config-process-only-env has no list: %q", named)
+	}
+	without := list.ReplaceAllString(named, "")
+	want, err := Decode([]byte(without))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, ok := want.(Welcome); !ok || w.Config == nil || w.Config.ProcessOnlyEnv != nil {
+		t.Fatalf("the welcome without the list decoded to %#v", want)
+	}
+	for _, empty := range []string{"[]", "null"} {
+		src := list.ReplaceAllString(named, `,"process_only_env":`+empty)
+		got, err := Decode([]byte(src))
+		if err != nil {
+			t.Fatalf("%s: %v", empty, err)
+		}
+		if w, ok := got.(Welcome); !ok || w.Config == nil || w.Config.ProcessOnlyEnv != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %#v, want %#v", empty, got, want)
+		}
+		if b, err := Encode(got); err != nil || string(b) != without {
+			t.Errorf("%s: encodes to %s (%v), want %s", empty, b, err, without)
+		}
+	}
+	for _, bad := range []string{`"WM_TOKEN"`, `["WM_TOKEN",1]`, `{}`} {
+		src := list.ReplaceAllString(named, `,"process_only_env":`+bad)
+		if _, err := Decode([]byte(src)); err == nil {
+			t.Errorf("%s: decoded, want a refusal", bad)
+		}
+	}
+}
+
+// TestHelloProcessOnlyFalseIsAbsent: a hello whose process_only capability
+// is false or null decodes to the hello without it, which encodes without
+// the field, as the shared case's canonical payload has no false; one that
+// is not a boolean is refused.
+func TestHelloProcessOnlyFalseIsAbsent(t *testing.T) {
+	_, f := loadFrames(t)
+	var named string
+	for _, c := range f.Cases {
+		if c.Case == "hello-process-only" {
+			named = c.Payload
+		}
+	}
+	const on = `,"process_only":true}`
+	if !strings.Contains(named, on) {
+		t.Fatalf("the case hello-process-only has no capability: %q", named)
+	}
+	without := strings.Replace(named, on, "}", 1)
+	want, err := Decode([]byte(without))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, ok := want.(Hello); !ok || h.Caps.ProcessOnly || !h.Caps.Fetch {
+		t.Fatalf("the hello without the capability decoded to %#v", want)
+	}
+	for _, off := range []string{"false", "null"} {
+		got, err := Decode([]byte(strings.Replace(named, on, `,"process_only":`+off+"}", 1)))
+		if err != nil {
+			t.Fatalf("%s: %v", off, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: decoded %#v, want %#v", off, got, want)
+		}
+		if b, err := Encode(got); err != nil || string(b) != without {
+			t.Errorf("%s: encodes to %s (%v), want %s", off, b, err, without)
+		}
+	}
+	for _, bad := range []string{`"true"`, `1`, `{}`} {
+		if _, err := Decode([]byte(strings.Replace(named, on, `,"process_only":`+bad+"}", 1))); err == nil {
+			t.Errorf("%s: decoded, want a refusal", bad)
+		}
 	}
 }

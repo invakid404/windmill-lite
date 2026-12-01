@@ -609,11 +609,13 @@ type configVariable struct {
 // configEnv is an environment variable of the harness processes
 // (wl.Options.HarnessEnv): a value written in the file, or one that names a
 // variable of the engine's environment (value_env). A secret must. Value
-// and ValueEnv are nil only for a field left out.
+// and ValueEnv are nil only for a field left out. ProcessOnly makes it the
+// processes' alone, hidden from every invocation (wl.EnvValue).
 type configEnv struct {
-	Value    *string
-	ValueEnv *string
-	IsSecret bool
+	Value       *string
+	ValueEnv    *string
+	IsSecret    bool
+	ProcessOnly bool
 	// bad says, after the entry's name, why the entry is not usable as
 	// written, naming its field and never a value; "" when it is.
 	bad string
@@ -651,6 +653,12 @@ func (e *configEnv) UnmarshalJSON(b []byte) error {
 				e.bad = ".is_secret: not true or false"
 			} else {
 				e.IsSecret = string(raw) == "true"
+			}
+		case "process_only":
+			if raw := bytes.TrimSpace(fields[k]); string(raw) != "true" && string(raw) != "false" {
+				e.bad = ".process_only: not true or false"
+			} else {
+				e.ProcessOnly = string(raw) == "true"
 			}
 		default:
 			e.bad = fmt.Sprintf(": unknown field %q", k)
@@ -779,7 +787,11 @@ func decodePluginConfig(data []byte) (*pluginConfig, error) {
 		if v.Value != nil {
 			value = *v.Value
 		}
-		if err := harness.CheckEnv(name, value); err != nil {
+		check := harness.CheckEnv
+		if v.ProcessOnly {
+			check = harness.CheckProcessOnlyEnv
+		}
+		if err := check(name, value); err != nil {
 			return nil, fmt.Errorf("harness_env[%q]: %w", name, err)
 		}
 	}
@@ -980,7 +992,7 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 					return wl.Options{}, nil, fmt.Errorf("harness_env[%q].value_env: %w", name, err)
 				}
 			}
-			opts.HarnessEnv[name] = wl.EnvValue{Value: value, Secret: v.IsSecret}
+			opts.HarnessEnv[name] = wl.EnvValue{Value: value, Secret: v.IsSecret, ProcessOnly: v.ProcessOnly}
 		}
 	}
 	if len(c.Providers) > 0 {
