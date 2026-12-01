@@ -187,6 +187,7 @@ the configuration names no plugin of its own.
 | `foreign_windmill_origins` | The origins of real Windmill instances, whose requests from steps lose windmill-lite's job ids ([platform interface](0007-platform-interface.md#async-dispatch)) | none |
 | `engine_recycle_rss` | The engine's own resident set, in bytes, at which it stops serving | off |
 | `drain_timeout_ms` | How long a drain lets the runs in flight go on | 60000 |
+| `harness_hello_timeout_ms` | How long the engine waits for the hello of each harness process that it spawns, which comes once the process has loaded the bundle's host-provided modules and host plugin | 10000 |
 | `harness_env` | Environment variables of every harness process, by name: a value, or a reference to a variable of the engine's environment. A process-only one is hidden from every step, and may set `BASE_INTERNAL_URL` or a `WM_*` name ([harness protocol](0004-harness-protocol.md#per-invocation-identity-logs-and-environment)) | none |
 | `max_message_bytes` | The largest gRPC message in either direction | 536870912, the harness protocol's limit |
 | `bytes_total` | The runtime's byte total, which every run's reservations share ([harness protocol](0004-harness-protocol.md#pooling-processes-the-engine-spawns)) | off |

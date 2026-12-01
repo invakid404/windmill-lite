@@ -228,6 +228,18 @@ type Options struct {
 	// take them too. Host mode, which spawns no harness process, refuses
 	// them, a ProcessOnly entry too. Empty, the default, adds none.
 	HarnessEnv map[string]EnvValue
+	// HarnessHelloTimeout bounds how long the engine waits for the hello of
+	// each harness process that it spawns, from the process's start. The
+	// harness says hello once it has loaded the bundle's copies of its
+	// host-provided modules and the host plugin, so a bundle whose modules
+	// take long to load, such as many large ones on a busy machine, needs
+	// a longer bound. A process whose hello does not come in time is
+	// killed, and its start fails with an error that names this setting.
+	// It bounds every process that the runtime spawns: the pool's, a fresh
+	// runtime's process for each step, and each replacement. Zero means
+	// DefaultHarnessHelloTimeout. Open refuses a negative value, and host
+	// mode, which spawns no harness process, refuses one that is not zero.
+	HarnessHelloTimeout time.Duration
 	// Host, when set, opens the runtime in host mode (ADR 0004 host mode,
 	// ADR 0009): its steps run in the host process that started it, which
 	// submits the runs. The bundle must then be a directory, which the
@@ -236,6 +248,25 @@ type Options struct {
 	// harness. Open completes the handshake with the host before it
 	// returns, and refuses the host, with the reason, when it fails.
 	Host *Host
+}
+
+// DefaultHarnessHelloTimeout is how long the engine waits for a spawned
+// harness process's hello unless Options.HarnessHelloTimeout says
+// otherwise.
+const DefaultHarnessHelloTimeout = harness.DefaultHandshakeTimeout
+
+// harnessHelloSetting is the name that the error of a spawned process
+// whose hello does not come in time gives the setting that raises the
+// bound.
+const harnessHelloSetting = "Options.HarnessHelloTimeout"
+
+// harnessHelloTimeout is the bound on the hello of each harness process
+// that a runtime opened with opts spawns.
+func harnessHelloTimeout(opts Options) time.Duration {
+	if opts.HarnessHelloTimeout == 0 {
+		return DefaultHarnessHelloTimeout
+	}
+	return opts.HarnessHelloTimeout
 }
 
 // EnvValue is the value of an environment variable of the runtime's
@@ -732,6 +763,12 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		if opts.Pool != (PoolOptions{}) {
 			return nil, errors.New("wl: host mode has no harness pool, since the host is its one harness process: Options.Pool must be zero")
 		}
+		if opts.HarnessHelloTimeout != 0 {
+			return nil, errors.New("wl: host mode spawns no harness process, since the host is its one harness process: Options.HarnessHelloTimeout must be zero")
+		}
+	}
+	if opts.HarnessHelloTimeout < 0 {
+		return nil, fmt.Errorf("wl: Options.HarnessHelloTimeout is %s: a bound is not negative", opts.HarnessHelloTimeout)
 	}
 	if rt.foreign, err = foreignOrigins(opts.ForeignWindmillOrigins); err != nil {
 		return nil, err
@@ -992,6 +1029,9 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 		Bundle: rt.digest, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, ProcessOnlyEnv: rt.harnessProcessOnly, Secrets: rt.harnessSecrets,
 		Diagnostics: opts.Diagnostics, Facade: rt.PlatformOrigin(), Platform: rt.fac.Platform(),
 		ForeignWindmillOrigins: rt.foreign,
+		// The pool spawns every process from this template: its own, a
+		// fresh runtime's for each step, and each replacement.
+		HandshakeTimeout: harnessHelloTimeout(opts), HandshakeTimeoutSetting: harnessHelloSetting,
 	}
 	return harness.NewPool(cfg)
 }

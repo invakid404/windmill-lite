@@ -30,7 +30,8 @@ const (
 	DefaultKillAfter = 30 * time.Second * killAfterFactor
 	// WatchdogOff, as KillAfter, disables the watchdog.
 	WatchdogOff time.Duration = -1
-	// DefaultHandshakeTimeout bounds the wait for hello.
+	// DefaultHandshakeTimeout bounds the wait for hello
+	// (ProcessConfig.HandshakeTimeout).
 	DefaultHandshakeTimeout = 10 * time.Second
 	// DefaultRecentLate is how many settled invocations keep receiving
 	// late output (D9) per process.
@@ -120,9 +121,17 @@ type ProcessConfig struct {
 	// MaxMessage lowers the largest message either side may send; zero
 	// means DefaultMaxMessage.
 	MaxMessage int64
-	// HandshakeTimeout bounds the wait for hello; zero means
-	// DefaultHandshakeTimeout.
+	// HandshakeTimeout bounds the wait for hello, from the process's
+	// start; zero means DefaultHandshakeTimeout. A harness says hello once
+	// it has done what it does at its start: the Bun harness extracts the
+	// bundle's assets, and loads the bundle's copies of its host-provided
+	// modules and the host plugin.
 	HandshakeTimeout time.Duration
+	// HandshakeTimeoutSetting, when not empty, names the host's setting
+	// that HandshakeTimeout comes from, such as wl's
+	// Options.HarnessHelloTimeout: the error of a process whose hello does
+	// not come in time then says that the setting raises the bound.
+	HandshakeTimeoutSetting string
 	// RecentLate bounds how many settled invocations keep receiving late
 	// output; zero means DefaultRecentLate.
 	RecentLate int
@@ -746,7 +755,11 @@ func (p *Process) handshake(ctx context.Context, timeout time.Duration) error {
 		if p.host != nil {
 			return fmt.Errorf("harness: the host sent no hello within %s", timeout)
 		}
-		return fmt.Errorf("harness sent no hello within %s%s", timeout, p.stdio.lastLines())
+		raise := ""
+		if s := p.cfg.HandshakeTimeoutSetting; s != "" {
+			raise = "; " + s + " raises this bound"
+		}
+		return fmt.Errorf("harness sent no hello within %s%s%s", timeout, raise, p.stdio.lastLines())
 	case <-ctx.Done():
 		p.kill("handshake canceled")
 		<-p.exited
