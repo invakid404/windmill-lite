@@ -433,13 +433,19 @@ export function installStepAPI() {
 /** ABSENT: the current invocation deleted the variable. */
 const ABSENT = Symbol("absent");
 
+/** The names of the process's variables that belong to it alone, which
+ * the welcome named (hideProcessOnly). */
+const processOnly = new Set<string>();
+
 /** The current invocation's say on variable k: its value, ABSENT, or
- * undefined when it has none and the process environment answers. */
+ * undefined when it has none and the process environment answers. A
+ * process-only variable that the invocation has no value of its own for is
+ * ABSENT. */
 function ownVar(k: string | symbol): string | typeof ABSENT | undefined {
   const c = invocations.getStore();
   if (c === undefined || typeof k !== "string") return undefined;
   if (Object.hasOwn(c.env, k)) return c.env[k];
-  return c.unset?.has(k) ? ABSENT : undefined;
+  return c.unset?.has(k) || processOnly.has(k) ? ABSENT : undefined;
 }
 
 /** A read through the view: the invocation's value, else the process's. */
@@ -543,6 +549,7 @@ export function installEnvView() {
       const c = invocations.getStore();
       if (c) {
         for (const k of c.unset ?? []) keys.delete(k);
+        for (const k of processOnly) keys.delete(k);
         for (const k of Object.keys(c.env)) keys.add(k);
       }
       return [...keys];
@@ -616,6 +623,82 @@ function writeOwn(k: string | symbol, value: string): boolean {
   } finally {
     Object.setPrototypeOf(real, envTrap);
   }
+}
+
+/** Hides each of names, the process's variables that belong to it alone
+ * (the welcome's process_only_env), from every invocation that has no value
+ * of its own for it, on every path of the view (installEnvView): a read
+ * answers undefined, a test of its presence false, and an enumeration, a
+ * spread of process.env and the environment of a child process or a worker
+ * that the invocation starts without one (envSnapshot) leave it out. A
+ * value that the invocation has, from its invoke frame or its own write,
+ * reads as usual, and its delete makes it absent, as for any variable.
+ * Outside every invocation nothing changes: each one is claimed (shadow),
+ * so code there reads, writes and deletes the process's value, as for any
+ * claimed variable. The runtime calls it on the welcome, before any
+ * invocation. The first names also install the web Worker's wrapper
+ * (installWorkers), when the runtime has not installed it already; with
+ * none, the Worker constructor stays Bun's own. */
+export function hideProcessOnly(names: readonly string[]) {
+  if (names.length === 0) return;
+  shadow(Object.fromEntries(names.map((k) => [k, ""])));
+  for (const k of names) processOnly.add(k);
+  installWorkers();
+}
+
+let workersInstalled = false;
+
+/** Wraps the global web Worker so that a worker that an invocation starts
+ * without an env option gets the invocation's view (envSnapshot), as a
+ * child process does (installChildProcesses). One started with env keeps
+ * it, and one started outside every invocation is unchanged. On Bun 1.4.3 a
+ * web Worker started without env gets the environment the process started
+ * with, process-only variables included, so it needs the wrapper.
+ *
+ * node:worker_threads' Worker stays Bun's own, as without process-only
+ * variables. Started without env, it copies the variables that the original
+ * object holds, which no claimed variable is: it gets no process-only
+ * value, and none of the invocation's own values either. Wrapping it would
+ * mean loading node:worker_threads as the process starts, which on Bun
+ * 1.4.3 gives MessagePort an emitter's prototype below EventTarget's for
+ * the rest of the process, a change that bundle code would see.
+ *
+ * The runtime installs it when it is made with processOnly (the engine
+ * passed --process-only), before any module of the bundle loads, so that a
+ * host-provided module or the plugin that keeps the Worker constructor from
+ * its load keeps the wrapper. Without process-only variables nothing
+ * installs it, and the constructor stays Bun's own.
+ *
+ * The wrapper is a Proxy of the constructor that changes only the
+ * arguments of a call inside an invocation, so instanceof, the prototype,
+ * the static members and subclasses keep working. The prototype's
+ * constructor, which every instance's constructor is, becomes the wrapper
+ * too, so that it leads to no unwrapped constructor. */
+export function installWorkers() {
+  if (workersInstalled) return;
+  workersInstalled = true;
+  const base = (globalThis as { Worker?: unknown }).Worker;
+  if (typeof base !== "function") return;
+  const proxy: unknown = new Proxy(base, {
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, workerArgs(args), newTarget === proxy ? target : newTarget);
+    },
+  });
+  const prototype = (base as { prototype?: object }).prototype;
+  const own = prototype ? Object.getOwnPropertyDescriptor(prototype, "constructor") : undefined;
+  if (prototype && own?.value === base && own.configurable) Object.defineProperty(prototype, "constructor", { ...own, value: proxy });
+  (globalThis as { Worker?: unknown }).Worker = proxy;
+}
+
+/** The arguments of a Worker constructor, inside an invocation, with its
+ * options, the second argument, given the invocation's view as env when
+ * they have none. */
+function workerArgs(args: unknown[]): unknown[] {
+  if (invocations.getStore() === undefined) return args;
+  const o = args[1];
+  if (o === undefined || o === null) return [args[0], { env: envSnapshot() }, ...args.slice(2)];
+  if (typeof o === "object" && (o as { env?: unknown }).env === undefined) return [args[0], { ...o, env: envSnapshot() }, ...args.slice(2)];
+  return args;
 }
 
 /** Claims each variable of env for the view: each one the original object

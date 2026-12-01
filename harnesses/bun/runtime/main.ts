@@ -1,12 +1,14 @@
 // Entry point of the Bun harness runtime:
 //
-//   bun harnesses/bun/runtime/main.ts --bundle <dir> [--plugin <module>] [--umask <octal>]
+//   bun harnesses/bun/runtime/main.ts --bundle <dir> [--plugin <module>] [--umask <octal>] [--process-only]
 //
 // The engine spawns it with one end of a socketpair as file descriptor 3,
 // which carries every protocol frame (ADR 0004); stdout and stderr stay
 // free for output no invocation owns. With --umask, the harness sets that
 // umask before it reads the bundle, so the files that it and its steps
-// create get it; without, it keeps the umask that it inherits.
+// create get it; without, it keeps the umask that it inherits. With
+// --process-only, which the engine passes to a process that has
+// process-only variables, the hello offers the process_only capability.
 
 import { writeSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +24,8 @@ function fail(message: string): never {
   exitProcess(EXIT_STARTUP);
 }
 
+// The refusal's text predates --process-only, which is optional and which
+// only the engine passes, so the text stays as it was.
 const USAGE = "usage: main.ts --bundle <dir> [--plugin <module>] [--umask <octal>]";
 const args = process.argv.slice(2);
 const umaskAt = args.indexOf("--umask");
@@ -61,6 +65,7 @@ const closed = new Promise<void>((resolve) => (markClosed = resolve));
 const runtime = new Runtime({
   bundleDir,
   bundleDigest,
+  processOnly: args.includes("--process-only"),
   transport: {
     write: (b) => socket!.write(b),
     // A fresh process ends synchronously once its last frames are on the

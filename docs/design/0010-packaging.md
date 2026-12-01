@@ -349,6 +349,11 @@ the host was a compiled Bun executable.
    The build warns (`host_module_shared_dependency`) when a listed module
    imports a package that a step also imports directly, since that package
    then exists twice with different configuration.
+   - In a spawned harness, the host's process-only variables give the
+     bundled copy's libraries their import-time configuration, as the
+     host's own instances have it in host mode. Each step's view of the
+     environment hides them
+     ([harness protocol](0004-harness-protocol.md#per-invocation-identity-logs-and-environment)).
 7. **Load effects.** Listing modules changes only where imports of the
    listed modules go: each bundler resolves and prunes every other import
    as it would without the list, so a step bundle runs the load effects of

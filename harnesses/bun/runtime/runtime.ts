@@ -49,6 +49,7 @@ import {
   current,
   exitProcess,
   foreignOrigins,
+  hideProcessOnly,
   installChildProcesses,
   installEnvView,
   installExit,
@@ -56,6 +57,7 @@ import {
   installLogs,
   installProcessHandlers,
   installProcessScope,
+  installWorkers,
   installStepAPI,
   installTimers,
   pluginRun,
@@ -160,6 +162,14 @@ export type Options = {
   diag?: (line: string) => void;
   /** Host mode: this process is the host, and submits runs (ADR 0009). */
   host?: boolean;
+  /** Offers the process_only capability in the hello: the engine started
+   * this process with process-only variables (--process-only), which it
+   * names in the welcome and the runtime hides from every invocation
+   * (hideProcessOnly). The engine refuses such a process's hello without
+   * it; without the flag the hello is as it was. The web Worker's wrapper
+   * (installWorkers) is then installed when the runtime is made, before any
+   * module of the bundle loads. */
+  processOnly?: boolean;
   /** Writes one frame, all of it, before it returns or throws: the side
    * channel on which a host announces its steps' child groups (child
    * frames, WR-55), whose transport cannot write synchronously in order
@@ -396,6 +406,9 @@ export class Runtime {
     // host's reconnect, the fetch view itself once the process has loaded a
     // bundle's plugin, which may have wrapped globalThis.fetch.
     this.native.capture(nativeFetch);
+    // Before any module of the bundle loads, so that every reference to
+    // the Worker constructor that one keeps is the wrapper.
+    if (opts.processOnly) installWorkers();
   }
 
   /** Sets the host plugin before start, for a harness that loads it once
@@ -421,7 +434,7 @@ export class Runtime {
       harness: { kind: "bun", version: HARNESS_VERSION },
       runtime: Bun.version,
       // Host mode always runs warm (ADR 0006): the steps run in the host.
-      caps: { fetch: true, native: true, fresh: this.opts.host !== true, host: this.opts.host === true },
+      caps: { fetch: true, native: true, fresh: this.opts.host !== true, host: this.opts.host === true, process_only: this.opts.processOnly === true ? true : undefined },
       bundle: this.opts.bundleDigest,
       pid: process.pid,
       // The host's working directory, which the engine checks against the
@@ -553,6 +566,11 @@ export class Runtime {
     this.foreign = foreignOrigins(c.foreign_windmill_origins ?? [], (i) =>
       this.diag(`windmill-lite harness: foreign_windmill_origins[${i}] is not a URL that this runtime's URL parser reads, so no request can go to it; it is left out`),
     );
+    // In every module state, before any invocation: each invocation's
+    // view hides them, while code outside every invocation, such as the
+    // host-provided modules' copies and the plugin, which loaded before
+    // the hello, reads the process's values.
+    hideProcessOnly(c.process_only_env ?? []);
     this.sender.maxMessage = c.max_message;
     this.assembler.maxMessage = c.max_message;
     this.startHeartbeat(c.heartbeat_ms);
@@ -728,8 +746,9 @@ export class Runtime {
 
   /** Runs one invocation inside the host plugin's around wrappers that
    * m.around names, outermost first (ADR 0008 H1). Each wrapper calls
-   * next() once to run what is inside it; the step's outcome is its own,
-   * whatever a wrapper returns. A wrapper that throws, or that never calls
+   * next() once to run what is inside it, which runs in the invocation's
+   * context wherever the wrapper calls next() from; the step's outcome is
+   * its own, whatever a wrapper returns. A wrapper that throws, or that never calls
    * next(), is reported in a plugin_error warning, ahead of the frame that
    * settles the invocation, which latches the run; a step that did not
    * run then fails with an error the harness generated. */
@@ -751,6 +770,9 @@ export class Runtime {
         return;
       }
       let inner: Promise<StepOutcome> | undefined;
+      // The async context in which the runtime calls this wrapper: the
+      // invocation's, and in host mode the host's scope too.
+      const called = AsyncLocalStorage.snapshot();
       // next() runs the step once, while the wrapper runs and the engine
       // still waits for the invocation: once the wrapper has returned, or
       // the invocation was abandoned, a first call starts nothing (H5), so
@@ -764,7 +786,16 @@ export class Runtime {
         }
         // What runs inside, the step included, does not read this
         // wrapper's wl.run.data; an inner wrapper reads its own.
-        return (inner = pluginRun.exit(() => at(k + 1)).then(() => stepView(result!)));
+        const inside = () => pluginRun.exit(() => at(k + 1));
+        // A call in this invocation's context runs what is inside there,
+        // with every store the wrapper set around the call. A call from
+        // any other context, such as a process scope that the plugin
+        // captured at load, a callback of a resource it made outside every
+        // invocation, or another invocation's context, runs it in the
+        // context the wrapper was called in: the step's module and its
+        // entrypoint never run outside their invocation.
+        const own = invocations.getStore()?.resources === inv.resources;
+        return (inner = (own ? inside() : called(inside)).then(() => stepView(result!)));
       };
       try {
         await this.asPlugin(m, () => wrappers[k]!.fn(call, next));

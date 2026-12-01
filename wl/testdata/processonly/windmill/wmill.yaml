@@ -1,0 +1,11 @@
+defaultTs: bun
+includes:
+  - f/**
+codebases:
+  - relative_path: ../lib
+    includes:
+      - f/app/**
+  - relative_path: ../lib
+    includes:
+      - f/esm/**
+    format: esm
