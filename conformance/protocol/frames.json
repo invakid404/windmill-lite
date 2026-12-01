@@ -89,6 +89,29 @@
       "payload": "{\"t\":\"hello\",\"proto\":1,\"harness\":{\"kind\":\"bun\",\"version\":\"0.0.0-c1\"},\"runtime\":\"1.4.3\",\"caps\":{\"fetch\":true,\"native\":true,\"fresh\":false,\"host\":true},\"bundle\":\"sha256:abc\",\"pid\":4242,\"workdir\":\"/srv/host\",\"plugin\":{\"intercept\":[{\"selector\":{\"flow\":\"f/x\",\"module\":\"a\"}}],\"on_run_end\":true}}"
     },
     {
+      "case": "hello-process-only",
+      "title": "a spawned harness started with --process-only offers the process_only capability, after the others; written only when true, so a hello without it is as before (hello)",
+      "message": {
+        "t": "hello",
+        "proto": 1,
+        "harness": {
+          "kind": "bun",
+          "version": "0.0.0-c1"
+        },
+        "runtime": "1.4.3",
+        "caps": {
+          "process_only": true,
+          "fetch": true,
+          "native": true,
+          "fresh": true,
+          "host": false
+        },
+        "bundle": "sha256:abc",
+        "pid": 4242
+      },
+      "payload": "{\"t\":\"hello\",\"proto\":1,\"harness\":{\"kind\":\"bun\",\"version\":\"0.0.0-c1\"},\"runtime\":\"1.4.3\",\"caps\":{\"fetch\":true,\"native\":true,\"fresh\":true,\"host\":false,\"process_only\":true},\"bundle\":\"sha256:abc\",\"pid\":4242}"
+    },
+    {
       "case": "welcome-config",
       "title": "the engine accepts a harness",
       "message": {

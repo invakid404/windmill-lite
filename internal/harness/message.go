@@ -100,6 +100,12 @@ type Caps struct {
 	Native bool
 	Fresh  bool
 	Host   bool
+	// ProcessOnly says that the harness hides the welcome's process-only
+	// variables (WelcomeConfig.ProcessOnlyEnv) from its invocations. A
+	// spawned Bun harness offers it when it is started with --process-only,
+	// which the engine passes only to a process that has process-only
+	// variables. Encoded only when true; absent or null decodes as false.
+	ProcessOnly bool
 }
 
 // Welcome is the engine's answer to hello: either Config, accepting the
@@ -143,9 +149,10 @@ type WelcomeConfig struct {
 	// it: a read, a test of its presence, an enumeration, and the
 	// environment of a child process or a worker that the invocation starts
 	// without one of its own. Code outside every invocation reads the
-	// process's value. A harness that cannot hide them from its invocations
-	// must end instead of serving. Encoded only when not empty; an empty or
-	// null list decodes as none. The values never travel on the wire.
+	// process's value. Only a harness whose hello offered the process_only
+	// capability gets them (Caps.ProcessOnly); the handshake refuses any
+	// other. Encoded only when not empty; an empty or null list decodes as
+	// none. The values never travel on the wire.
 	ProcessOnlyEnv []string
 }
 
@@ -642,6 +649,9 @@ func (m Hello) appendPayload(b []byte) ([]byte, error) {
 		e.bool("native", m.Caps.Native)
 		e.bool("fresh", m.Caps.Fresh)
 		e.bool("host", m.Caps.Host)
+		if m.Caps.ProcessOnly {
+			e.bool("process_only", true)
+		}
 	})
 	e.str("bundle", m.Bundle)
 	e.int("pid", int64(m.PID))
@@ -1084,6 +1094,9 @@ func Decode(payload []byte) (Message, error) {
 		h.Runtime = d.str("runtime")
 		if cd := d.object("caps"); cd != nil {
 			h.Caps = Caps{Fetch: cd.bool("fetch"), Native: cd.bool("native"), Fresh: cd.bool("fresh"), Host: cd.bool("host")}
+			if cd.present("process_only") {
+				h.Caps.ProcessOnly = cd.bool("process_only")
+			}
 		}
 		h.Bundle = d.str("bundle")
 		h.PID = d.int("pid")

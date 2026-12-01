@@ -644,3 +644,115 @@ func TestHarnessEnvProcessOnlyRefusals(t *testing.T) {
 		t.Errorf("host mode with a process-only entry: %v, welcome %+v; want %q, with no value", err, w, hostText)
 	}
 }
+
+// runtimeWithoutProcessOnly copies the harness runtime at runtimeDir to a
+// new directory whose main.ts drops --process-only from its arguments
+// before it runs the runtime's own: a runtime that hides process-only
+// variables but never offers the process_only capability, as a runtime that
+// predates them does not.
+func runtimeWithoutProcessOnly(t *testing.T, runtimeDir string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "runtime")
+	if err := os.CopyFS(dir, os.DirFS(runtimeDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "main.ts"), filepath.Join(dir, "offering-main.ts")); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := `const at = process.argv.indexOf("--process-only");
+if (at >= 0) process.argv.splice(at, 1);
+await import("./offering-main.ts");
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.ts"), []byte(wrapper), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestHarnessEnvProcessOnlyNeedsTheCapability checks that the engine refuses
+// a harness process that has process-only entries and whose hello does not
+// offer the process_only capability, as a runtime that predates them would
+// not, which would show them to every step. With a runtime that never offers
+// it, built into the bundle as the bundle's own runtime, each run of a warm
+// and of a fresh runtime with a process-only entry fails with
+// harness_mismatch, which says why: at the first spawn and at the next. The
+// same runtime with ordinary entries only serves runs as before, and the
+// runtime itself, which offers the capability, serves runs with the
+// process-only entry and hides it.
+func TestHarnessEnvProcessOnlyNeedsTheCapability(t *testing.T) {
+	bun := bunOrSkip(t)
+	repo, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := runtimeWithoutProcessOnly(t, filepath.Join(repo, "harnesses", "bun", "runtime"))
+	folder := t.TempDir()
+	for p, s := range harnessEnvFiles {
+		f := filepath.Join(folder, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "bundle")
+	if _, err := bundle.Build(context.Background(), bundle.Config{
+		Folder: folder, EngineVersion: Version(), Bun: bun,
+		Helper:         filepath.Join(repo, "harnesses", "bun", "build", "main.ts"),
+		HarnessRuntime: stale, Out: out, Work: filepath.Join(t.TempDir(), "work"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const refusal = "harness_mismatch: a harness spawned with process-only environment variables must offer the process_only capability"
+	names := map[string]any{"names": []string{"WL_TEST_HIDDEN", "WL_TEST_PLAIN"}, "hashed": []string{}}
+	for _, mode := range []string{ModuleStateWarm, ModuleStateFresh} {
+		t.Run(mode, func(t *testing.T) {
+			rt, err := Open(out, Options{Bun: bun, HarnessRuntime: stale, ModuleState: mode, HarnessEnv: map[string]EnvValue{
+				"WL_TEST_HIDDEN": {Value: "a process-only setting", ProcessOnly: true},
+				"WL_TEST_PLAIN":  {Value: "a plain setting"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rt.Close()
+			for i := range 2 {
+				data, _ := json.Marshal(names)
+				res, err := rt.Run(context.Background(), "f/t/env", data, RunOptions{Kind: KindScript})
+				text := fmt.Sprint(err)
+				if res != nil {
+					text += " " + string(res.Result)
+				}
+				if res != nil && res.Status == StatusSuccess || !strings.Contains(text, refusal) {
+					t.Fatalf("run %d with a process-only entry on a runtime without the capability: %+v, %v; want it refused with %q", i+1, res, err, refusal)
+				}
+				if res != nil && res.Started {
+					t.Errorf("run %d: the script was sent to a harness process", i+1)
+				}
+				t.Logf("run %d: %s", i+1, text)
+			}
+
+			plain, err := Open(out, Options{Bun: bun, HarnessRuntime: stale, ModuleState: mode, HarnessEnv: map[string]EnvValue{"WL_TEST_PLAIN": {Value: "a plain setting"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer plain.Close()
+			if got := readEnv(t, plain, []string{"WL_TEST_PLAIN"}, []string{}); got["WL_TEST_PLAIN"] == nil || *got["WL_TEST_PLAIN"] != "a plain setting" {
+				t.Errorf("the same runtime with ordinary entries only: the step read %s, want the entry", shown(got["WL_TEST_PLAIN"]))
+			}
+		})
+	}
+	bun2, current, runtimeDir := harnessEnvBundle(t)
+	rt, err := Open(current, Options{Bun: bun2, HarnessRuntime: runtimeDir, HarnessEnv: map[string]EnvValue{
+		"WL_TEST_HIDDEN": {Value: "a process-only setting", ProcessOnly: true},
+		"WL_TEST_PLAIN":  {Value: "a plain setting"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	got := readEnv(t, rt, []string{"WL_TEST_HIDDEN", "WL_TEST_PLAIN"}, []string{})
+	if got["WL_TEST_HIDDEN"] != nil || got["WL_TEST_PLAIN"] == nil || *got["WL_TEST_PLAIN"] != "a plain setting" {
+		t.Errorf("the runtime that offers the capability: the step read %s and %s, want none and the plain entry", shown(got["WL_TEST_HIDDEN"]), shown(got["WL_TEST_PLAIN"]))
+	}
+}

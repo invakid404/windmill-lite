@@ -517,13 +517,14 @@ signals the group only while the group is still the child's
 The harness's `hello` must match the process's `Kind`, `Runtime`
 (`PinnedBun`, 1.4.3, for Bun), `Bundle` and the protocol version. Its
 `pid` must be the process that `Spawn` started. A process spawned in
-`fresh` mode must offer the `fresh` capability. Otherwise the welcome
+`fresh` mode must offer the `fresh` capability, and one spawned with
+`ProcessOnlyEnv` the `process_only` capability. Otherwise the welcome
 carries a `reject`, and `Spawn` returns a `*HandshakeError`:
 
 | Reject code | Constant | When |
 |---|---|---|
 | `proto_mismatch` | `RejectProto` | Another protocol version |
-| `harness_mismatch` | `RejectHarness` | Another harness kind, or a missing capability (`fresh`, or `host` in host mode) |
+| `harness_mismatch` | `RejectHarness` | Another harness kind, or a missing capability (`fresh`, `process_only` with process-only variables, or `host` in host mode) |
 | `runtime_mismatch` | `RejectRuntime` | Another runtime version |
 | `bundle_mismatch` | `RejectBundle` | Another bundle |
 | `pid_mismatch` | `RejectPID` | Another pid: a wrapper that forks the harness, which the watchdog's signal would miss |
@@ -539,9 +540,17 @@ list out, and decode an empty or null one as none.
 
 When `ProcessOnlyEnv` names any, the welcome of every module state carries
 those names as `process_only_env`, after the origins, never their values,
-with the same codec rules. A harness that cannot hide those names from
-its invocations must end instead of serving. The Bun runtime hides them
-([The Bun harness](../../harnesses/bun/README.md#process-only-variables)).
+with the same codec rules.
+
+- The hello's `process_only` capability says that the harness hides them.
+  The handshake refuses a harness without it whenever `ProcessOnlyEnv`
+  names any: a harness of an earlier release ignores the list and would
+  hide nothing.
+- The Bun runtime offers it when it is started with `--process-only`,
+  which `wl` passes then
+  ([The Bun harness](../../harnesses/bun/README.md#process-only-variables)).
+- Without process-only variables the capability changes nothing. Both
+  codecs write it only when true.
 
 `Spawn` refuses a heartbeat that is not shorter than `KillAfter`, and
 negative values.
@@ -1138,7 +1147,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 
 | File | What it checks | Needs |
 |---|---|---|
-| `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). | |
+| `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). A false or null `process_only` capability is absent, and a wrong type refused (`TestHelloProcessOnlyFalseIsAbsent`). | |
 | `secrets_test.go` | A line past 64 KiB goes out in parts that hold no piece of a secret (`TestLineWriterCutsNoSecret`). The cases: a secret cut in two where a part must go, and a secret that ends there while a longer one that starts with it goes on. Also a percent-encoded secret cut after an escape, inside one and after its `%` | |
 | `args_test.go` | `scriptArgs`: the two internal keys dropped, a key written with an escape included, every other member's raw text and place kept. Arguments with nothing to drop, or that are not an object, stay unchanged | |
 | `conn_test.go` | The writer's ordering rules, the barrier behind open run streams (with a `pong` still overtaking them), and the exchange matcher. `TestFlushWritesTheFrameItself` and `TestFlushKeepsFramesWholeAndInOrder` (a sender's own write, under `-race`, on a 4 KiB socket buffer) | |
@@ -1152,7 +1161,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 | `tie_test.go`, `tie_linux_test.go`, `tie_other_test.go` | The end of the engine. `TestHarnessEndsWithEngine`: the test binary, re-run as an engine (`WL_TIE_ENGINE`), spawns a harness whose step blocks its event loop and gets `SIGKILL`; the harness is gone within 20 s. `TestHarnessTieNoEarlyKill`: a goroutine that locks its thread spawns a harness and returns, so its thread ends; once it has, the harness still runs a step. Both skip elsewhere, saying why | Linux; `WL_BUN` |
 | `childgroup_test.go` | Child groups on a fake process table: their identity, the guardian and its tokens (`hasGuardArg`), undecided looks, ending once, release, `groupMembersOf`; the reaping rules (`TestReapChildGroups`); a real guardian, the test's own child, reaped once the watcher releases its group (`TestReviewOwnedGuardianReaped`) | `WL_BUN` for `TestBunWarm*` |
 | `fake_test.go` | A fake harness, for what Bun cannot be made to do on demand ([below](#what-the-fake-harness-tests-check)) | |
-| `processonly_test.go` | `CheckProcessOnlyEnv` beside `CheckEnv`: the names it accepts, and the texts of its refusals (`TestCheckProcessOnlyEnv`). The welcome that a fake harness of mode `welcome` or `welcome-fresh` writes: in `warm` and `fresh`, it names `ProcessOnlyEnv` while the process's environment holds the values, and without them it is that welcome without the field, byte for byte (`TestWelcomeNamesProcessOnlyEnv`) | |
+| `processonly_test.go` | `CheckProcessOnlyEnv` beside `CheckEnv`: the names it accepts, and the texts of its refusals (`TestCheckProcessOnlyEnv`). The welcome that a fake harness of mode `welcome` or `welcome-fresh` writes: in `warm` and `fresh`, it names `ProcessOnlyEnv` while the process's environment holds the values, and without them it is that welcome without the field, byte for byte (`TestWelcomeNamesProcessOnlyEnv`). With `ProcessOnlyEnv`, a hello without the `process_only` capability is refused with `harness_mismatch`; without it, the capability changes nothing (`TestProcessOnlyNeedsTheCapability`) | |
 | `pool_test.go` | A warm pool's settings on the fake harness of mode `pool`, whose invocations and drains the tests hold; the pool's own events (spawns begun and failed, exits observed, drains begun, waits) give the order. The tests are listed [below](#what-the-pool-tests-check) | |
 | `rundata_test.go` | Run data with the real harness. A `host_call` that overtakes a run's large first invoke carries the data (`TestRunDataOvertakingFrame`), and a release while that invoke is held reaches the process (`TestRunDataReleasedWhileQueued`). Each of two processes gets the data with its first frame and later frames carry the id alone (`TestRunDataTwoProcesses`); after the release a new process gets none (`TestRunDataAfterRelease`). Two runs of one id keep their own data (`TestRunDataSameRunID`). | `WL_BUN` |
 | `qwa4_test.go` | That concurrent invocations each see their own `WM_*` environment variables ([Q-WA-4](../../docs/semantics/client-api.md#q-wa-4), [WA-31](../../docs/semantics/client-api.md#wa-31)) | `WL_BUN`, `WL_WINDMILL_CLIENT` |

@@ -535,6 +535,12 @@ and every step's view of the environment hides it
   as they load, the plugin's hooks, and other code that runs outside
   every invocation. A step reads its invocation's own `WM_TOKEN` and
   `WM_WORKSPACE` instead, and no `BASE_INTERNAL_URL`.
+- **The harness runtime.** `harness_runtime` must be a runtime that
+  hides process-only entries, as this release's does. The engine refuses
+  a harness process that does not say so in its hello, with
+  `harness_mismatch`, as it refuses a runtime of an earlier release. The
+  start fails when it starts a harness process, as for a bundle with a
+  host plugin, and each run fails otherwise.
 - **Its limits.** Code that a step runs outside its invocation, and a
   read that bypasses the step's view, such as of `/proc/self/environ` on
   Linux, see the value. A package that the build keeps external, which a

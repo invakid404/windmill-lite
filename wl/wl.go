@@ -269,7 +269,13 @@ type Options struct {
 // BASE_INTERNAL_URL or start with WM_ (Options.HarnessEnv): a host-provided
 // module that wraps a platform client reads its load-time configuration
 // from them, and reaches the real platform, while each step's own client
-// keeps the platform facade.
+// keeps the platform facade. With such an entry, every harness process
+// starts with --process-only, and the engine refuses one whose hello does
+// not offer the process_only capability: a harness runtime of an earlier
+// release, which a bundle may be built with, would hide nothing. Open
+// fails with the refusal when it starts a harness process, as for a host
+// plugin's declaration, and so does each run that such a process would
+// serve.
 type EnvValue struct {
 	Value       string
 	ValueEnv    string
@@ -960,6 +966,12 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 		return nil, err
 	}
 	path, args := harness.BunCommand(bun, filepath.Join(runtimeDir, "main.ts"), rt.dir)
+	if len(rt.harnessProcessOnly) > 0 {
+		// The runtime then offers the process_only capability, which the
+		// handshake requires; one that predates it ignores the flag and is
+		// refused.
+		args = append(args, "--process-only")
+	}
 	if opts.Plugin != "" {
 		extra, err := pluginArgs(opts.Plugin)
 		if err != nil {

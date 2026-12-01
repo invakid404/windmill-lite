@@ -889,7 +889,7 @@ two, in `test/typecheck` and `test/typecheck/oldest`.
 The engine starts a harness (`internal/harness`'s `BunCommand`) as:
 
 ```sh
-bun harnesses/bun/runtime/main.ts --bundle <bundle dir> [--plugin <module>] [--umask <octal>]
+bun harnesses/bun/runtime/main.ts --bundle <bundle dir> [--plugin <module>] [--umask <octal>] [--process-only]
 ```
 
 With `--umask`, such as `--umask 0022`, the harness sets that umask before
@@ -897,6 +897,10 @@ it reads the bundle, so the files that it and its steps create get it.
 Without it, the harness keeps the umask that it inherits. An engine that
 serves with a stricter umask of its own passes the one that it was
 started with.
+
+With `--process-only`, which the engine passes to a process that has
+process-only variables, the hello offers the `process_only` capability
+([Process-only variables](#process-only-variables)).
 
 The engine starts the harness with the base environment of a Bun job
 ([internal/harness](../../internal/harness/README.md#the-base-environment))
@@ -1352,9 +1356,16 @@ A step module itself loads in its invocation's context, also when an
 ([Host plugins](#host-plugins)). So a step's own client, inlined by the
 build, reads its invocation's view as it loads.
 
-A harness kind that cannot hide the names from its invocations must end
-instead of serving a welcome that names them. A native realm's
-`process.env` never reads the process environment, so it needs no change.
+The capability. The engine starts a process that has process-only
+variables with `--process-only`, and `main.ts` then has the hello offer
+the `process_only` capability (`Options.processOnly`). The engine refuses
+a process whose hello does not offer it, with `harness_mismatch`: a
+runtime that predates process-only variables ignores the flag and the
+welcome's list, and would hide nothing. Without the flag the hello is as
+before.
+
+A native realm's `process.env` never reads the process environment, so it
+needs no change.
 
 ### Inside the host SDK
 
@@ -1729,7 +1740,7 @@ cd harnesses/bun && bun test
 
 | File | What it checks |
 |---|---|
-| `test/frames.test.ts` | The codec, against the golden frames that the Go tests write, `conformance/protocol/frames.json`. An empty or null `foreign_windmill_origins` or `process_only_env` decodes as none, and a `process_only_env` that is not a list of strings is refused |
+| `test/frames.test.ts` | The codec, against the golden frames that the Go tests write, `conformance/protocol/frames.json`. An empty or null `foreign_windmill_origins` or `process_only_env` decodes as none, and so does a false or null `process_only` capability; a wrong type of either is refused |
 | `test/wrapper.test.ts` | The wrapper's rules |
 | `test/native.test.ts` | The native boundary mode: the build's native form, the realm's globals, the fetch user agent, settlement, the error shapes and which are generated. Also the boundary for every listed class, untracked counts, a pending entrypoint that nothing can settle, and the preamble's names and variants. |
 | `test/fit.test.ts` | How a warning's message is cut to fit `max_message` |

@@ -73,7 +73,11 @@ type ProcessConfig struct {
 	// every invocation that has no value of its own for it, while code
 	// outside every invocation reads the process's value
 	// (WelcomeConfig.ProcessOnlyEnv). nil names none, and the welcome then
-	// has no such field. The values travel only in ExtraEnv.
+	// has no such field. The values travel only in ExtraEnv. With any name,
+	// the handshake refuses a harness whose hello does not offer the
+	// process_only capability (Caps.ProcessOnly), which a harness that
+	// predates the field would not hide; without one it ignores the
+	// capability.
 	ProcessOnlyEnv []string
 	// Secrets are the values of the secret entries of ExtraEnv. The engine
 	// masks them (NewSecrets) in the text that it takes from the process
@@ -772,6 +776,11 @@ func (p *Process) handshake(ctx context.Context, timeout time.Duration) error {
 		reject = &Reject{RejectVersion, fmt.Sprintf("the host's SDK is version %s, the engine %s; a host takes the SDK of its engine's release", h.Harness.Version, p.cfg.EngineVersion)}
 	case p.cfg.ModuleState == engine.ModuleStateFresh && !h.Caps.Fresh:
 		reject = &Reject{RejectHarness, "a harness spawned in fresh mode must offer the fresh capability"}
+	case len(p.cfg.ProcessOnlyEnv) > 0 && !h.Caps.ProcessOnly:
+		// A harness that does not hide the process-only variables, such as
+		// a runtime of an earlier release, which ignores the welcome's
+		// process_only_env, would show them to every invocation.
+		reject = &Reject{RejectHarness, "a harness spawned with process-only environment variables must offer the process_only capability"}
 	case p.host != nil && p.killAfter > 0 && h.PID != p.host.getppid():
 		// In host mode the engine is the host's child: the process its
 		// watchdog would signal is its parent, and the one that greets it

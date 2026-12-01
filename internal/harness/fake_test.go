@@ -152,6 +152,9 @@ func fakeHarness(mode string) int {
 		mode == "fresh-exit-at-once" || mode == "fresh-no-exit-stray" || mode == "welcome-fresh" {
 		hello.Caps.Fresh = true
 	}
+	if os.Getenv("WL_FAKE_PROCESS_ONLY") == "1" {
+		hello.Caps.ProcessOnly = true
+	}
 	if mode == "plugin" {
 		hello.Plugin = jsonval.FromProducer([]byte(`{"on_module_start":true}`))
 	}

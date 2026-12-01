@@ -161,6 +161,12 @@ export type Options = {
   diag?: (line: string) => void;
   /** Host mode: this process is the host, and submits runs (ADR 0009). */
   host?: boolean;
+  /** Offers the process_only capability in the hello: the engine started
+   * this process with process-only variables (--process-only), which it
+   * names in the welcome and the runtime hides from every invocation
+   * (hideProcessOnly). The engine refuses such a process's hello without
+   * it; without the flag the hello is as it was. */
+  processOnly?: boolean;
   /** Writes one frame, all of it, before it returns or throws: the side
    * channel on which a host announces its steps' child groups (child
    * frames, WR-55), whose transport cannot write synchronously in order
@@ -422,7 +428,7 @@ export class Runtime {
       harness: { kind: "bun", version: HARNESS_VERSION },
       runtime: Bun.version,
       // Host mode always runs warm (ADR 0006): the steps run in the host.
-      caps: { fetch: true, native: true, fresh: this.opts.host !== true, host: this.opts.host === true },
+      caps: { fetch: true, native: true, fresh: this.opts.host !== true, host: this.opts.host === true, process_only: this.opts.processOnly === true ? true : undefined },
       bundle: this.opts.bundleDigest,
       pid: process.pid,
       // The host's working directory, which the engine checks against the

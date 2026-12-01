@@ -135,6 +135,27 @@ test("an empty or null process_only_env decodes to the welcome without it, and a
   }
 });
 
+// A hello whose process_only capability is false or null decodes to the
+// hello without it, as in Go, and encodes without the field; one that is
+// not a boolean is refused.
+test("a false or null process_only capability decodes to the hello without it, and a wrong one is refused", () => {
+  const named = cases.find((c) => c.case === "hello-process-only")!;
+  const on = ',"process_only":true}';
+  expect(named.payload!.includes(on)).toBe(true);
+  const without = named.payload!.replace(on, "}");
+  const want = decode(enc.encode(without));
+  expect(Object.hasOwn(want.caps, "process_only")).toBe(false);
+  for (const off of ["false", "null"]) {
+    const got = decode(enc.encode(named.payload!.replace(on, `,"process_only":${off}}`)));
+    expect(Object.hasOwn(got.caps, "process_only")).toBe(false);
+    expect(got).toEqual(want);
+    expect(encodeText(outgoing(got))).toBe(without);
+  }
+  for (const bad of ['"true"', "1", "{}"]) {
+    expect(() => decode(enc.encode(named.payload!.replace(on, `,"process_only":${bad}}`)))).toThrow(ProtocolError);
+  }
+});
+
 // Outside foreign_windmill_origins, a null field of a protocol object keeps
 // the codec's rules: a null facade is kept when decoded, and the encoder
 // refuses it.

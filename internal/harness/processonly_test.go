@@ -74,7 +74,7 @@ func TestWelcomeNamesProcessOnlyEnv(t *testing.T) {
 				}
 				cfg, _ := fakeConfig(t, mode)
 				file := filepath.Join(t.TempDir(), "welcome.json")
-				cfg.Env = append(cfg.Env, "WL_FAKE_WELCOME="+file, "WL_FAKE_WELCOME_NAMES=BASE_INTERNAL_URL WL_TEST_PLAIN WM_TOKEN")
+				cfg.Env = append(cfg.Env, "WL_FAKE_PROCESS_ONLY=1", "WL_FAKE_WELCOME="+file, "WL_FAKE_WELCOME_NAMES=BASE_INTERNAL_URL WL_TEST_PLAIN WM_TOKEN")
 				cfg.ModuleState = state
 				cfg.ExtraEnv = extra
 				if on {
@@ -113,6 +113,72 @@ func TestWelcomeNamesProcessOnlyEnv(t *testing.T) {
 			m, err := Decode([]byte(got[true]))
 			if w, ok := m.(Welcome); err != nil || !ok || w.Config == nil || !slices.Equal(w.Config.ProcessOnlyEnv, names) || w.Config.ModuleState != string(state) {
 				t.Errorf("the welcome decodes to %#v (%v)", m, err)
+			}
+		})
+	}
+}
+
+// TestProcessOnlyNeedsTheCapability checks the handshake's rule for
+// process-only variables, in a warm and in a fresh process: with
+// ProcessConfig.ProcessOnlyEnv, a harness whose hello does not offer the
+// process_only capability is refused with harness_mismatch, which says
+// why, and serves nothing; one that offers it is welcomed with the names.
+// Without ProcessOnlyEnv the capability changes nothing: a harness with it
+// and one without it get the same welcome, byte for byte, without the
+// field.
+func TestProcessOnlyNeedsTheCapability(t *testing.T) {
+	const value = "synthetic-process-only-value-71d2"
+	for _, state := range []engine.ModuleState{engine.ModuleStateWarm, engine.ModuleStateFresh} {
+		t.Run(string(state), func(t *testing.T) {
+			welcomes := map[bool]string{}
+			for _, c := range []struct{ names, offered bool }{{true, false}, {true, true}, {false, true}, {false, false}} {
+				mode := "welcome"
+				if state == engine.ModuleStateFresh {
+					mode = "welcome-fresh"
+				}
+				cfg, _ := fakeConfig(t, mode)
+				file := filepath.Join(t.TempDir(), "welcome.json")
+				cfg.Env = append(cfg.Env, "WL_FAKE_WELCOME="+file)
+				if c.offered {
+					cfg.Env = append(cfg.Env, "WL_FAKE_PROCESS_ONLY=1")
+				}
+				cfg.ModuleState = state
+				cfg.ExtraEnv = []string{"WM_TOKEN=" + value}
+				if c.names {
+					cfg.ProcessOnlyEnv = []string{"WM_TOKEN"}
+				}
+				p, err := Spawn(context.Background(), cfg)
+				if c.names && !c.offered {
+					var he *HandshakeError
+					if !errors.As(err, &he) || he.Code != RejectHarness || he.Message != "a harness spawned with process-only environment variables must offer the process_only capability" {
+						if p != nil {
+							p.Kill()
+						}
+						t.Fatalf("names without the capability: Spawn returned %v; want harness_mismatch naming the capability", err)
+					}
+					if _, err := os.Stat(file); err == nil {
+						t.Error("the refused harness got a welcome with a config")
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("names %t, capability %t: %v", c.names, c.offered, err)
+				}
+				var seen struct{ Welcome string }
+				b := readWhenWritten(t, file)
+				p.Kill()
+				if err := json.Unmarshal(b, &seen); err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(seen.Welcome, `"process_only_env":["WM_TOKEN"]`); got != c.names {
+					t.Errorf("names %t, capability %t: the welcome %s names them %t", c.names, c.offered, seen.Welcome, got)
+				}
+				if !c.names {
+					welcomes[c.offered] = seen.Welcome
+				}
+			}
+			if welcomes[true] != welcomes[false] {
+				t.Errorf("without names, the welcome depends on the capability:\n%s\n%s", welcomes[true], welcomes[false])
 			}
 		})
 	}
