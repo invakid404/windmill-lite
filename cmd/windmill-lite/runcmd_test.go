@@ -171,15 +171,18 @@ func TestRunCommand(t *testing.T) {
 	}
 	// -harness-hello-timeout reaches every harness process that the run
 	// spawns: no Bun says hello within 1 ms, so the run's step does not
-	// start, in either module state, and the error names the setting.
+	// start, in either module state, and the error names the setting. The
+	// engine writes the kill of the process and the pool's line about the
+	// failed start at once, as to the command's real standard error, so
+	// this one must take concurrent writes.
 	for _, mode := range []string{"warm", "fresh"} {
 		stdout.Reset()
-		stderr.Reset()
+		var errOut syncBuffer
 		code := run([]string{"run", "f/t/greet", "--bundle", b, "--args", "@" + args, "-bun", bun, "-harness-runtime", runtime,
-			"-module-state", mode, "-variables", vars, "-harness-hello-timeout", "1ms"}, &stdout, &stderr)
+			"-module-state", mode, "-variables", vars, "-harness-hello-timeout", "1ms"}, &stdout, &errOut)
 		const want = "harness sent no hello within 1ms; Options.HarnessHelloTimeout raises this bound"
-		if code != 1 || !strings.Contains(stdout.String()+stderr.String(), want) {
-			t.Errorf("%s: -harness-hello-timeout 1ms: exit code %d, stdout %s, stderr %s; want 1 and %q", mode, code, stdout.String(), stderr.String(), want)
+		if code != 1 || !strings.Contains(stdout.String()+errOut.String(), want) {
+			t.Errorf("%s: -harness-hello-timeout 1ms: exit code %d, stdout %s, stderr %s; want 1 and %q", mode, code, stdout.String(), errOut.String(), want)
 		}
 	}
 	// Without the harness runtime the bundle was built for, nothing runs.
