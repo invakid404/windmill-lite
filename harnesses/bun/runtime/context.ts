@@ -636,9 +636,9 @@ function writeOwn(k: string | symbol, value: string): boolean {
  * Outside every invocation nothing changes: each one is claimed (shadow),
  * so code there reads, writes and deletes the process's value, as for any
  * claimed variable. The runtime calls it on the welcome, before any
- * invocation. The first names also install the Worker wrappers
- * (installWorkers), when the runtime has not installed them already; with
- * none, the Worker constructors stay Bun's own. */
+ * invocation. The first names also install the web Worker's wrapper
+ * (installWorkers), when the runtime has not installed it already; with
+ * none, the Worker constructor stays Bun's own. */
 export function hideProcessOnly(names: readonly string[]) {
   if (names.length === 0) return;
   shadow(Object.fromEntries(names.map((k) => [k, ""])));
@@ -648,51 +648,46 @@ export function hideProcessOnly(names: readonly string[]) {
 
 let workersInstalled = false;
 
-/** Wraps the web Worker and node:worker_threads' Worker so that a worker
- * that an invocation starts without an env option gets the invocation's
- * view (envSnapshot), as a child process does (installChildProcesses). One
- * started with env keeps it, and one started outside every invocation is
- * unchanged. On Bun 1.4.3 a web Worker started without env gets the
- * environment the process started with, process-only variables included,
- * and a worker_threads one gets only the variables that the original
- * object holds, which no claimed variable is.
+/** Wraps the global web Worker so that a worker that an invocation starts
+ * without an env option gets the invocation's view (envSnapshot), as a
+ * child process does (installChildProcesses). One started with env keeps
+ * it, and one started outside every invocation is unchanged. On Bun 1.4.3 a
+ * web Worker started without env gets the environment the process started
+ * with, process-only variables included, so it needs the wrapper.
  *
- * The runtime installs them when it is made with processOnly (the engine
- * passed --process-only), before any module of the bundle loads: Bun 1.4.3
- * fixes the named exports of a built-in module when an ES module first
- * imports them, and a host-provided module or the plugin can keep a Worker
- * constructor from its load. It installs them after the native realms take
- * the web APIs (Native.capture): loading node:worker_threads, which this
- * does, gives Bun 1.4.3's MessagePort an emitter's prototype below
- * EventTarget's. Without process-only variables nothing installs them, and
- * both constructors stay Bun's own.
+ * node:worker_threads' Worker stays Bun's own, as without process-only
+ * variables. Started without env, it copies the variables that the original
+ * object holds, which no claimed variable is: it gets no process-only
+ * value, and none of the invocation's own values either. Wrapping it would
+ * mean loading node:worker_threads as the process starts, which on Bun
+ * 1.4.3 gives MessagePort an emitter's prototype below EventTarget's for
+ * the rest of the process, a change that bundle code would see.
  *
- * Each wrapper is a Proxy of the constructor that changes only the
+ * The runtime installs it when it is made with processOnly (the engine
+ * passed --process-only), before any module of the bundle loads, so that a
+ * host-provided module or the plugin that keeps the Worker constructor from
+ * its load keeps the wrapper. Without process-only variables nothing
+ * installs it, and the constructor stays Bun's own.
+ *
+ * The wrapper is a Proxy of the constructor that changes only the
  * arguments of a call inside an invocation, so instanceof, the prototype,
- * the static members and subclasses keep working. The global Worker is
- * replaced, and so is the Worker of the node:worker_threads module object,
- * which require() and every import then return. The prototype's
+ * the static members and subclasses keep working. The prototype's
  * constructor, which every instance's constructor is, becomes the wrapper
  * too, so that it leads to no unwrapped constructor. */
 export function installWorkers() {
   if (workersInstalled) return;
   workersInstalled = true;
-  const wrap = (base: unknown): unknown => {
-    if (typeof base !== "function") return base;
-    const proxy: unknown = new Proxy(base, {
-      construct(target, args, newTarget) {
-        return Reflect.construct(target, workerArgs(args), newTarget === proxy ? target : newTarget);
-      },
-    });
-    const prototype = (base as { prototype?: object }).prototype;
-    const own = prototype ? Object.getOwnPropertyDescriptor(prototype, "constructor") : undefined;
-    if (prototype && own?.value === base && own.configurable) Object.defineProperty(prototype, "constructor", { ...own, value: proxy });
-    return proxy;
-  };
-  const g = globalThis as { Worker?: unknown };
-  g.Worker = wrap(g.Worker);
-  const wt = require("node:worker_threads") as { Worker?: unknown };
-  wt.Worker = wrap(wt.Worker);
+  const base = (globalThis as { Worker?: unknown }).Worker;
+  if (typeof base !== "function") return;
+  const proxy: unknown = new Proxy(base, {
+    construct(target, args, newTarget) {
+      return Reflect.construct(target, workerArgs(args), newTarget === proxy ? target : newTarget);
+    },
+  });
+  const prototype = (base as { prototype?: object }).prototype;
+  const own = prototype ? Object.getOwnPropertyDescriptor(prototype, "constructor") : undefined;
+  if (prototype && own?.value === base && own.configurable) Object.defineProperty(prototype, "constructor", { ...own, value: proxy });
+  (globalThis as { Worker?: unknown }).Worker = proxy;
 }
 
 /** The arguments of a Worker constructor, inside an invocation, with its

@@ -233,12 +233,37 @@ func (c processOnlySetup) checkView(t *testing.T, path string, got map[string]*s
 	}
 }
 
+// checkNodeWorker checks what a worker_threads Worker got, which the
+// runtime does not wrap. Started without an environment, it copies the
+// variables that the process's environment object holds, as without
+// process-only entries: none of the process-only names, which the welcome
+// claimed, so neither the process's values nor the invocation's own, and
+// the ordinary entry. Given process.env, it gets what the invocation's view
+// enumerates, which never holds the process's value of a process-only name.
+func (c processOnlySetup) checkNodeWorker(t *testing.T, path string, got map[string]*string, given bool) {
+	t.Helper()
+	for _, n := range []string{"BASE_INTERNAL_URL", "WM_TOKEN", "WM_WORKSPACE"} {
+		g := got[n]
+		switch {
+		case g == nil:
+		case *g == sha256Hex(c.configured), *g == sha256Hex(c.processWorkspace):
+			t.Errorf("%s: %s shows the process's value", path, n)
+		case !given || n == "BASE_INTERNAL_URL":
+			t.Errorf("%s: %s shows a value, want none", path, n)
+		}
+	}
+	if g := got["WL_TEST_PLAIN"]; !given && (g == nil || *g != sha256Hex(c.plain)) {
+		t.Errorf("%s: WL_TEST_PLAIN shows %s, want the ordinary entry's value", path, shown(g))
+	}
+}
+
 func ptrTo(s string) *string { return &s }
 
 // checkReport checks a reporting step's report: every path of its process
 // hides BASE_INTERNAL_URL and shows the invocation's own WM_TOKEN and
 // WM_WORKSPACE and the ordinary entry, and so does every child process and
-// worker it started without an environment of its own; its own client took
+// web Worker it started without an environment of its own; a worker_threads
+// Worker shows no process's value (checkNodeWorker); its own client took
 // the platform facade and the invocation's token at load and reads the
 // runtime's variable there; the host-provided module's client dispatched
 // to the stand-in. With resource, the step read f/app/remote through the
@@ -280,13 +305,21 @@ func (c processOnlySetup) checkReport(t *testing.T, facade string, rep reportSee
 			}
 		}
 	}
-	for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "nodeWorker", "webWorkerPrototype", "nodeWorkerPrototype", "earlyWebWorker", "earlyNodeWorker"} {
+	for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "webWorkerPrototype", "earlyWebWorker"} {
 		m, ok := rep.Started[p]
 		if !ok {
 			t.Errorf("the report has nothing that %s started", p)
 			continue
 		}
 		c.checkView(t, "started by "+p, m, configured)
+	}
+	for _, p := range []string{"nodeWorker", "nodeWorkerPrototype", "earlyNodeWorker", "nodeWorkerProcessEnv"} {
+		m, ok := rep.Started[p]
+		if !ok {
+			t.Errorf("the report has nothing that %s started", p)
+			continue
+		}
+		c.checkNodeWorker(t, "started by "+p, m, p == "nodeWorkerProcessEnv")
 	}
 	if rep.Loaded.Base != facade+"/api" || rep.Loaded.Token == nil || *rep.Loaded.Token != configured {
 		t.Errorf("the step's own client took %s at load, with its invocation's token %t; want the facade, %s/api, and its invocation's token", rep.Loaded.Base, rep.Loaded.Token != nil && *rep.Loaded.Token == configured, facade)
@@ -355,13 +388,16 @@ func (c processOnlySetup) checkClient(t *testing.T, facade string, s clientSeen,
 //     the bun module's env and the global Bun's env, which it does not,
 //     node:process; and the environment of a child process from each
 //     node:child_process function, Bun.spawn, Bun.spawnSync and Bun.$, and
-//     of a web and a worker_threads Worker, started without one.
+//     of a web Worker, started without one.
+//   - A worker_threads Worker, which the runtime does not wrap, gets none of
+//     the three when started without an environment, and the ordinary
+//     entry, as without process-only entries; given process.env, none of
+//     the process's values.
 //   - The step's own client takes the platform facade at load and reads the
 //     runtime's variable there; the stand-in sees none of its requests.
 //   - A native step reads the facade's origin as BASE_INTERNAL_URL, and
 //     none of the entries. Its realm's web classes inherit as in V8, as
-//     without process-only entries: the runtime wraps the Worker
-//     constructors after the realms take the web APIs.
+//     without process-only entries.
 //   - The token is in no line of the diagnostics, and in no result, trace
 //     or warning: the line that the plugin prints with it holds the mask.
 //

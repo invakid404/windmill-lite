@@ -87,7 +87,7 @@ code sees:
 | `process.exit` | In a `warm` or host process, the call fixes the invocation's outcome and throws, so `finally` blocks run and the code goes on. In a `fresh` process, the process exits at once, and no `catch` or `finally` block runs. Outside every invocation, it is the real `process.exit`. |
 | Uncaught errors and unhandled rejections | An error in a running invocation's async context fails that invocation as escaped. One with no invocation fails nothing: health counts it, and each invocation in flight gets an `unattributed_error` warning. |
 | The step module's top-level code | It runs once, in the context of the module's first invocation: it reads that invocation's environment and writes to its log. The timers, requests and children that it starts are never fenced. Once that invocation has settled, what they write goes to the process's streams, and their platform calls are refused. |
-| Workers | With process-only variables, a web or `node:worker_threads` `Worker` started without an `env` gets the invocation's variables. Without them, the constructors are Bun's own, and on Bun 1.4.3 a web `Worker` started without `env` gets the environment that the process started with ([Process-only variables](#process-only-variables)). |
+| Workers | With process-only variables, a web `Worker` started without an `env` gets the invocation's variables, and a `node:worker_threads` one, which stays Bun's own, gets no process-only value nor the invocation's own. Without them, the constructors are Bun's own, and on Bun 1.4.3 a web `Worker` started without `env` gets the environment that the process started with ([Process-only variables](#process-only-variables)). |
 | A module imported at run time from a file outside the bundle | It evaluates outside every invocation: it reads the process's environment, process-only variables included, and writes to the process's streams. A lazy `import()` of bundled code is inlined by the build, and keeps the caller's context. |
 | `WebSocket` listeners | On Bun 1.4.3, they run outside every invocation, so they read the process environment, process-only variables included, and the facade refuses their requests. This is a named [deviation](../../docs/glossary.md#deviation) of the [equivalence contract](../../docs/design/0001-equivalence-contract.md#5-named-deviations). |
 
@@ -1318,28 +1318,28 @@ its own for it:
 - Outside every invocation, reads, writes and deletes reach the process's
   value, as for any claimed variable.
 
-Workers. `installWorkers` replaces the global `Worker` and the `Worker` of
-the `node:worker_threads` module object with a `Proxy` of each, and makes
-each prototype's `constructor` the proxy too. Inside an invocation, the
-proxy gives a worker started without an `env` option the invocation's
-view. Without process-only names, both constructors stay Bun's own.
+Workers. `installWorkers` replaces the global `Worker` with a `Proxy` of
+it, and makes its prototype's `constructor` the proxy too. Inside an
+invocation, the proxy gives a web worker started without an `env` option
+the invocation's view. Without process-only names, the constructor stays
+Bun's own.
 
-- The runtime installs them when it is made with `processOnly`, before any
+- The runtime installs it when it is made with `processOnly`, before any
   module of the bundle loads. So a host-provided module or the plugin that
-  keeps a `Worker` constructor from its load keeps the proxy, and every
-  import of `node:worker_threads` gets it: Bun 1.4.3 fixes a built-in
-  module's named exports when an ES module first imports them. The
-  welcome's names install them too, if nothing has.
-- It installs them after the native realms take the web APIs, so that the
-  realms are as without process-only variables. Loading
-  `node:worker_threads`, which the proxy needs, gives Bun 1.4.3's
-  `MessagePort` an emitter's prototype below `EventTarget`'s for the rest
-  of the process. A realm made after that would give its `MessagePort` no
-  `EventTarget` parent.
+  keeps the `Worker` constructor from its load keeps the proxy. The
+  welcome's names install it too, if nothing has.
 - On Bun 1.4.3 a web `Worker` started without `env` gets the environment
-  that the process started with, process-only variables included. A
-  `worker_threads` one gets the variables that the original object holds,
-  which no claimed variable is.
+  that the process started with, process-only variables included.
+- The `Worker` of `node:worker_threads` stays Bun's own, as without
+  process-only names. Started without `env`, it gets the variables that
+  the original object holds, which no claimed variable is. So, unlike a
+  child process, it gets no process-only value and none of the
+  invocation's own values. Given `env: process.env`, it gets the
+  invocation's view.
+- The runtime does not load `node:worker_threads` for this. On Bun 1.4.3
+  loading it gives `MessagePort` an emitter's prototype below
+  `EventTarget`'s for the rest of the process, which bundle code would
+  see.
 
 What can still read a process-only variable:
 
@@ -1768,8 +1768,9 @@ cd harnesses/bun && bun test
 | `test/describe.test.ts` | The text that the harness's own messages give an error: its stack as Bun builds it, which keeps the message on Bun 1.4.3 |
 | `test/sender.test.ts` | The send queue, against a socket that accepts a few bytes at a time: priority, the order per invocation, partial writes, `whenFlushed`, and the barrier of a host's `drain` behind large runs, with a pong still overtaking them |
 | `test/context.test.ts` | The environment view's rules in one process, the registry, the process scope, the exit status and the step API |
-| `test/processonly.test.ts` | Runs `test/processonly.cases.ts`, which the default pattern of `bun test` does not match, with `bun test` in a process of its own, and requires each of its cases to pass. Its checks load `node:worker_threads`, which would change this process's `MessagePort` for `test/native.test.ts`'s realms, in any order of the files |
-| `test/processonly.cases.ts` | Process-only variables (`hideProcessOnly`), in the process that `test/processonly.test.ts` starts. Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web and a `worker_threads` `Worker` started in an invocation without `env` get its view, also through the prototype's `constructor`, and one given `env` keeps it |
+| `test/processonly.test.ts` | Runs `test/processonly.cases.ts`, which the default pattern of `bun test` does not match, with `bun test` in a process of its own, and requires each of its cases to pass: they load `node:worker_threads`, which would change this process's `MessagePort` for `test/native.test.ts`'s realms. Runs `test/processonly.runtime.ts` with and without `--process-only`, and requires the same global and native realm's `MessagePort` from both |
+| `test/processonly.runtime.ts` | A spawned harness's `Runtime`, with process-only names or without, and what it leaves of `MessagePort`: run only by `test/processonly.test.ts` |
+| `test/processonly.cases.ts` | Process-only variables (`hideProcessOnly`), run by `test/processonly.test.ts`. Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web `Worker` started in an invocation without `env` gets its view, also through the prototype's `constructor`, a `worker_threads` one no process-only value, and one given `env` keeps it |
 | `test/fence.test.ts` | The settle-time fence: timers and `refresh()`, the fetch view and the evidence that ends a transfer, the log view, the `Bun.env` write trap, children's environment, and their process groups |
 | `test/plugin.test.ts` | Host plugins: the declaration, its trace detail, each hook's answer, the `unknown_hook` and `plugin_error` refusals, and the answer in the run's scope. What `onRunEnd` may return, values outside a `RunEnd`, an answer read and serialised once, a reply over `max_message`, and `run_done`'s answer in a run's outcome. A run's data as `wl.run.data` until `run_released`: two runs of one id apart, a continuation's late read, and the end of the connection. `heldAge` in health reports, and its failures |
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` passes, and whether its `WL_REDIS_URL` is set and equals the expected URL. With the variable unset and set in the test, the URL reaches the engine's environment, never its arguments. |

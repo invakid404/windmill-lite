@@ -6,12 +6,11 @@
 // order: the first one before any name is hidden.
 //
 // They run in a process of their own: processonly.test.ts runs this file
-// with bun test, whose default pattern does not match its name. Hiding a
-// name wraps the Worker constructors (installWorkers), which loads
-// node:worker_threads, and on Bun 1.4.3 that gives MessagePort an
-// emitter's prototype below EventTarget's for the rest of the process: a
-// native realm made later in a shared test process (native.test.ts) would
-// take that MessagePort.
+// with bun test, whose default pattern does not match its name. They start
+// worker_threads Workers, which loads node:worker_threads, and on Bun 1.4.3
+// that gives MessagePort an emitter's prototype below EventTarget's for the
+// rest of the process: a native realm made later in a shared test process
+// (native.test.ts) would take that MessagePort.
 
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -153,11 +152,15 @@ function nodeSeen(...args: unknown[]): Promise<unknown> {
   });
 }
 
-test("a worker that an invocation starts without env gets the invocation's view, one given env keeps it, and the wrappers are transparent", async () => {
+test("a web Worker that an invocation starts without env gets the invocation's view, a worker_threads one no process-only value, one given env keeps it, and the web wrapper is transparent", async () => {
   const W = globalThis.Worker;
   const N = require("node:worker_threads").Worker;
-  expect([W === bunWorker, N === nodeWorker, W.prototype === bunWorker.prototype, N.prototype === nodeWorker.prototype, W.name, N.name]).toEqual([false, false, true, true, bunWorker.name, nodeWorker.name]);
+  // The web Worker is wrapped; worker_threads' Worker stays Bun's own.
+  expect([W === bunWorker, N === nodeWorker, W.prototype === bunWorker.prototype, W.name]).toEqual([false, true, true, bunWorker.name]);
   const view = { WL_PO_TEST_HIDDEN: null, WL_PO_TEST_OWN: "invocation-own", WL_PO_TEST_PLAIN: "process-plain", WL_PO_TEST_GIVEN: null };
+  // A worker_threads Worker copies what the original object holds: no
+  // claimed variable, so no process-only value and not the invocation's.
+  const copied = { WL_PO_TEST_HIDDEN: null, WL_PO_TEST_OWN: null, WL_PO_TEST_PLAIN: "process-plain", WL_PO_TEST_GIVEN: null };
   const given = { WL_PO_TEST_HIDDEN: null, WL_PO_TEST_OWN: null, WL_PO_TEST_PLAIN: null, WL_PO_TEST_GIVEN: "given" };
   const url = new URL(`file://${workerFile}`);
   const env = { WL_PO_TEST_OWN: "invocation-own" };
@@ -169,10 +172,14 @@ test("a worker that an invocation starts without env gets the invocation's view,
     await webSeen(url, { env: { WL_PO_TEST_GIVEN: "given" } }),
     await nodeSeen(workerFile, { env: { WL_PO_TEST_GIVEN: "given" } }),
   ]);
-  expect(got).toEqual([view, view, view, view, given, given]);
-  // The constructor that the prototype, and so every instance, names is the
-  // wrapper too.
-  expect([bunWorker.prototype.constructor === W, nodeWorker.prototype.constructor === N]).toEqual([true, true]);
+  expect(got).toEqual([view, view, copied, copied, given, given]);
+  // Given process.env, a worker_threads Worker gets what the view
+  // enumerates there: never the process's value of a process-only name.
+  const viaProcessEnv = (await inside(env, () => nodeSeen(workerFile, { env: process.env }))) as Record<string, string | null>;
+  expect([viaProcessEnv.WL_PO_TEST_HIDDEN, viaProcessEnv.WL_PO_TEST_OWN === "process-own"]).toEqual([null, false]);
+  // The constructor that the prototype, and so every instance, names is
+  // the wrapper for the web Worker, and Bun's own for worker_threads.
+  expect([bunWorker.prototype.constructor === W, nodeWorker.prototype.constructor === nodeWorker]).toEqual([true, true]);
   const viaPrototype = await inside(env, async () => {
     const web = await new Promise((resolve, reject) => {
       const w = new (bunWorker.prototype.constructor as typeof Worker)(url);
@@ -186,10 +193,10 @@ test("a worker that an invocation starts without env gets the invocation's view,
     });
     return [web, node];
   });
-  expect(viaPrototype).toEqual([view, view]);
+  expect(viaPrototype).toEqual([view, copied]);
   const web = inside(env, () => new W(url));
   expect(web instanceof bunWorker).toBe(true);
   web.terminate();
-  // Outside every invocation the constructors pass their arguments on.
+  // Outside every invocation the wrapper passes its arguments on.
   expect(await webSeen(url, { env: { WL_PO_TEST_GIVEN: "given" } })).toEqual(given);
 });

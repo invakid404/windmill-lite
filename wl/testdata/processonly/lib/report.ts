@@ -65,8 +65,9 @@ if (parentPort) parentPort.postMessage(o); else postMessage(o);
 `;
 
 /** What each way of starting a child process or a worker, without an
- * environment of its own, gives it. Each child has exited, and each worker
- * ended, before it returns. */
+ * environment of its own, gives it, and what a worker_threads Worker given
+ * process.env gets. Each child has exited, and each worker ended, before
+ * it returns. */
 async function started() {
   const id = process.env.WM_JOB_ID ?? "job";
   const child = join(process.cwd(), `child-${id}.cjs`);
@@ -85,9 +86,9 @@ async function started() {
       w.onmessage = (e) => (resolve(e.data), w.terminate());
       w.onerror = reject;
     });
-  const nodeWorker = (W: unknown) =>
+  const nodeWorker = (W: unknown, options?: object) =>
     new Promise((resolve, reject) => {
-      const w = new (W as typeof NodeWorker)(worker);
+      const w = new (W as typeof NodeWorker)(worker, options);
       w.once("message", (m) => (resolve(m), w.terminate()));
       w.once("error", reject);
     });
@@ -119,6 +120,7 @@ async function started() {
     bunShell: text(await Bun.$`${bun} ${child}`.text()),
     webWorker: values(await webWorker(Worker)),
     nodeWorker: values(await nodeWorker(NodeWorker)),
+    nodeWorkerProcessEnv: values(await nodeWorker(NodeWorker, { env: process.env })),
     // Through each constructor that an instance's prototype names.
     webWorkerPrototype: values(await webWorker(Worker.prototype.constructor)),
     nodeWorkerPrototype: values(await nodeWorker(NodeWorker.prototype.constructor)),

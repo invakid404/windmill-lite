@@ -274,11 +274,35 @@ func TestPluginProcessOnlyEnv(t *testing.T) {
 					}
 				}
 			}
-			for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "nodeWorker", "webWorkerPrototype", "nodeWorkerPrototype", "earlyWebWorker", "earlyNodeWorker"} {
+			for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "webWorkerPrototype", "earlyWebWorker"} {
 				if m, ok := rep.Started[p]; !ok {
 					t.Errorf("nothing that %s started", p)
 				} else {
 					view(t, "started by "+p, m, own)
+				}
+			}
+			// A worker_threads Worker, which the runtime does not wrap: none
+			// of the three without an environment, and the ordinary entry,
+			// as without process-only entries; given process.env, none of
+			// the process's values.
+			for _, p := range []string{"nodeWorker", "nodeWorkerPrototype", "earlyNodeWorker", "nodeWorkerProcessEnv"} {
+				m, ok := rep.Started[p]
+				if !ok {
+					t.Errorf("nothing that %s started", p)
+					continue
+				}
+				given := p == "nodeWorkerProcessEnv"
+				for _, n := range []string{"BASE_INTERNAL_URL", "WM_TOKEN", "WM_WORKSPACE"} {
+					switch g := m[n]; {
+					case g == nil:
+					case g == sha256Text(configured), g == sha256Text(processWorkspace), g == sha256Text(standIn.URL):
+						t.Errorf("started by %s: %s shows the process's value", p, n)
+					case !given || n == "BASE_INTERNAL_URL":
+						t.Errorf("started by %s: %s shows a value, want none", p, n)
+					}
+				}
+				if !given && m["WL_TEST_PLAIN"] != sha256Text(plain) {
+					t.Errorf("started by %s: WL_TEST_PLAIN shows %v, want the ordinary entry's value", p, m["WL_TEST_PLAIN"])
 				}
 			}
 			var warnings []struct{ Code, Message string }
