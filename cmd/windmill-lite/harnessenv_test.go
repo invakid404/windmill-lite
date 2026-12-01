@@ -125,6 +125,15 @@ func TestPluginHarnessEnvSecrets(t *testing.T) {
 		{"a base variable", `harness_env["PATH"]`, map[string]any{"PATH": map[string]any{"value": inline}}},
 		{"a reserved variable by reference", `harness_env["WM_WORKSPACE"]`, map[string]any{"WM_WORKSPACE": map[string]any{"value_env": ref, "is_secret": true}}},
 		{"an unknown field", `unknown field "secret"`, map[string]any{"WL_TEST_PLAIN": map[string]any{"value": inline, "secret": true}}},
+		{"a process_only given as a string", `harness_env["WM_TOKEN"].process_only: not true or false`, map[string]any{"WM_TOKEN": map[string]any{"value_env": ref, "is_secret": true, "process_only": "true"}}},
+		{"a process_only given as a number", `harness_env["WM_TOKEN"].process_only: not true or false`, map[string]any{"WM_TOKEN": map[string]any{"value_env": ref, "is_secret": true, "process_only": 1}}},
+		{"a null process_only", `harness_env["WM_TOKEN"].process_only: not true or false`, map[string]any{"WM_TOKEN": map[string]any{"value_env": ref, "is_secret": true, "process_only": nil}}},
+		{"the facade's origin, process-only", `harness_env["BASE_URL"]: the engine gives steps, and the processes of a fresh runtime, the platform facade's origin as BASE_URL`, map[string]any{"BASE_URL": map[string]any{"value": inline, "process_only": true}}},
+		{"a base variable, process-only", `harness_env["PATH"]: the base environment sets it`, map[string]any{"PATH": map[string]any{"value": inline, "process_only": true}}},
+		{"a malformed name, process-only", `harness_env["A=B"]: a name holds`, map[string]any{"A=B": map[string]any{"value": inline, "process_only": true}}},
+		{"a secret written in the file, process-only", `harness_env["WM_TOKEN"].value: a secret is never written in the file`, map[string]any{"WM_TOKEN": map[string]any{"value": inline, "is_secret": true, "process_only": true}}},
+		{"a reserved variable, not process-only", `harness_env["WM_TOKEN"]: WM_ variables are the job's reserved variables`, map[string]any{"WM_TOKEN": map[string]any{"value_env": ref, "is_secret": true, "process_only": false}}},
+		{"the stock client's base URL, not process-only", `harness_env["BASE_INTERNAL_URL"]: the engine gives steps the platform facade's origin as BASE_URL, and the stock client would prefer BASE_INTERNAL_URL to it`, map[string]any{"BASE_INTERNAL_URL": map[string]any{"value": inline}}},
 	} {
 		bad := pluginConfigOf(t, bun, out)
 		bad["harness_env"] = c.env

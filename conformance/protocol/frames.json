@@ -622,6 +622,30 @@
       "payload": "{\"t\":\"welcome\",\"proto\":1,\"engine\":\"0.0.0\",\"bundle\":\"sha256:00ff\",\"config\":{\"module_state\":\"warm\",\"heartbeat_ms\":1000,\"max_message\":536870912,\"facade\":\"http://127.0.0.1:40123\"}}"
     },
     {
+      "case": "welcome-config-process-only-env",
+      "title": "a welcome that names process-only environment variables lists them, in their order, after the foreign Windmill origins, in any module state; a welcome without them has no such field (welcome-config)",
+      "message": {
+        "t": "welcome",
+        "proto": 1,
+        "engine": "0.0.0",
+        "bundle": "sha256:00ff",
+        "config": {
+          "process_only_env": [
+            "BASE_INTERNAL_URL",
+            "WM_TOKEN",
+            "WM_WORKSPACE"
+          ],
+          "foreign_windmill_origins": [
+            "https://windmill.example.com"
+          ],
+          "module_state": "fresh",
+          "heartbeat_ms": 1000,
+          "max_message": 536870912
+        }
+      },
+      "payload": "{\"t\":\"welcome\",\"proto\":1,\"engine\":\"0.0.0\",\"bundle\":\"sha256:00ff\",\"config\":{\"module_state\":\"fresh\",\"heartbeat_ms\":1000,\"max_message\":536870912,\"foreign_windmill_origins\":[\"https://windmill.example.com\"],\"process_only_env\":[\"BASE_INTERNAL_URL\",\"WM_TOKEN\",\"WM_WORKSPACE\"]}}"
+    },
+    {
       "case": "platform",
       "title": "an intercepted fetch to the facade, attributed to its invocation; header names are data, sorted; the body's bytes travel as padded base64",
       "message": {

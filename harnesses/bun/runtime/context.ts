@@ -433,13 +433,19 @@ export function installStepAPI() {
 /** ABSENT: the current invocation deleted the variable. */
 const ABSENT = Symbol("absent");
 
+/** The names of the process's variables that belong to it alone, which
+ * the welcome named (hideProcessOnly). */
+const processOnly = new Set<string>();
+
 /** The current invocation's say on variable k: its value, ABSENT, or
- * undefined when it has none and the process environment answers. */
+ * undefined when it has none and the process environment answers. A
+ * process-only variable that the invocation has no value of its own for is
+ * ABSENT. */
 function ownVar(k: string | symbol): string | typeof ABSENT | undefined {
   const c = invocations.getStore();
   if (c === undefined || typeof k !== "string") return undefined;
   if (Object.hasOwn(c.env, k)) return c.env[k];
-  return c.unset?.has(k) ? ABSENT : undefined;
+  return c.unset?.has(k) || processOnly.has(k) ? ABSENT : undefined;
 }
 
 /** A read through the view: the invocation's value, else the process's. */
@@ -543,6 +549,7 @@ export function installEnvView() {
       const c = invocations.getStore();
       if (c) {
         for (const k of c.unset ?? []) keys.delete(k);
+        for (const k of processOnly) keys.delete(k);
         for (const k of Object.keys(c.env)) keys.add(k);
       }
       return [...keys];
@@ -616,6 +623,75 @@ function writeOwn(k: string | symbol, value: string): boolean {
   } finally {
     Object.setPrototypeOf(real, envTrap);
   }
+}
+
+/** Hides each of names, the process's variables that belong to it alone
+ * (the welcome's process_only_env), from every invocation that has no value
+ * of its own for it, on every path of the view (installEnvView): a read
+ * answers undefined, a test of its presence false, and an enumeration, a
+ * spread of process.env and the environment of a child process or a worker
+ * that the invocation starts without one (envSnapshot) leave it out. A
+ * value that the invocation has, from its invoke frame or its own write,
+ * reads as usual, and its delete makes it absent, as for any variable.
+ * Outside every invocation nothing changes: each one is claimed (shadow),
+ * so code there reads, writes and deletes the process's value, as for any
+ * claimed variable. The runtime calls it on the welcome, before any
+ * invocation. The first names also install the Worker wrappers
+ * (installWorkers); with none, the Worker constructors stay Bun's own. */
+export function hideProcessOnly(names: readonly string[]) {
+  if (names.length === 0) return;
+  shadow(Object.fromEntries(names.map((k) => [k, ""])));
+  for (const k of names) processOnly.add(k);
+  installWorkers();
+}
+
+let workersInstalled = false;
+
+/** Wraps the web Worker and node:worker_threads' Worker so that a worker
+ * that an invocation starts without an env option gets the invocation's
+ * view (envSnapshot), as a child process does (installChildProcesses). One
+ * started with env keeps it, and one started outside every invocation is
+ * unchanged. On Bun 1.4.3 a web Worker started without env gets the
+ * environment the process started with, process-only variables included,
+ * and a worker_threads one gets only the variables that the original
+ * object holds, which no claimed variable is.
+ *
+ * Each wrapper is a Proxy of the constructor that changes only the
+ * arguments of a call inside an invocation, so instanceof, the prototype,
+ * the static members and subclasses keep working. The global Worker is
+ * replaced, and so is the Worker of the node:worker_threads module object,
+ * which require() and a default import return. Bun 1.4.3 fixes the named
+ * exports of a built-in module when an ES module first imports them, so a
+ * named or namespace import keeps Bun's own worker_threads Worker when the
+ * plugin or a host-provided module imported one before the welcome. Such a
+ * Worker started without env still gets no process-only variable. */
+function installWorkers() {
+  if (workersInstalled) return;
+  workersInstalled = true;
+  const wrap = (base: unknown): unknown => {
+    if (typeof base !== "function") return base;
+    const proxy: unknown = new Proxy(base, {
+      construct(target, args, newTarget) {
+        return Reflect.construct(target, workerArgs(args), newTarget === proxy ? target : newTarget);
+      },
+    });
+    return proxy;
+  };
+  const g = globalThis as { Worker?: unknown };
+  g.Worker = wrap(g.Worker);
+  const wt = require("node:worker_threads") as { Worker?: unknown };
+  wt.Worker = wrap(wt.Worker);
+}
+
+/** The arguments of a Worker constructor, inside an invocation, with its
+ * options, the second argument, given the invocation's view as env when
+ * they have none. */
+function workerArgs(args: unknown[]): unknown[] {
+  if (invocations.getStore() === undefined) return args;
+  const o = args[1];
+  if (o === undefined || o === null) return [args[0], { env: envSnapshot() }, ...args.slice(2)];
+  if (typeof o === "object" && (o as { env?: unknown }).env === undefined) return [args[0], { ...o, env: envSnapshot() }, ...args.slice(2)];
+  return args;
 }
 
 /** Claims each variable of env for the view: each one the original object

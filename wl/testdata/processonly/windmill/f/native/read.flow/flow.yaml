@@ -1,0 +1,8 @@
+summary: one step
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/native/read
+        input_transforms: {}

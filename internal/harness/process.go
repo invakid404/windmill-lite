@@ -64,8 +64,17 @@ type ProcessConfig struct {
 	// ExtraEnv are NAME=value entries that the process starts with after
 	// Env and before BASE_URL: a host's settings and secrets for its
 	// harness processes (wl's Options.HarnessEnv), each one that CheckEnv
-	// accepts. nil adds none.
+	// accepts, or CheckProcessOnlyEnv for a name of ProcessOnlyEnv. nil
+	// adds none.
 	ExtraEnv []string
+	// ProcessOnlyEnv are the names, sorted, of the entries of ExtraEnv that
+	// belong to the process alone (wl's EnvValue.ProcessOnly). The welcome
+	// names them in every module state, and the harness hides each one from
+	// every invocation that has no value of its own for it, while code
+	// outside every invocation reads the process's value
+	// (WelcomeConfig.ProcessOnlyEnv). nil names none, and the welcome then
+	// has no such field. The values travel only in ExtraEnv.
+	ProcessOnlyEnv []string
 	// Secrets are the values of the secret entries of ExtraEnv. The engine
 	// masks them (NewSecrets) in the text that it takes from the process
 	// and passes on as text of its own: the process's output lines, which
@@ -251,7 +260,8 @@ var baseEnvNames = []string{"PATH", "HOME", "TZ", "FORCE_COLOR", "DO_NOT_TRACK",
 // CheckEnv returns nil when a harness process may start with the
 // environment entry name=value (ProcessConfig.ExtraEnv), and otherwise an
 // error that says why, which names neither the entry nor its value: the
-// caller names the entry, and the value may be a secret. It refuses:
+// caller names the entry, and the value may be a secret. A process-only
+// entry is checked by CheckProcessOnlyEnv instead. It refuses:
 //
 //   - a name that is empty or holds "=" or a NUL byte, and a value that
 //     holds a NUL byte, which no process environment can carry;
@@ -267,6 +277,25 @@ var baseEnvNames = []string{"PATH", "HOME", "TZ", "FORCE_COLOR", "DO_NOT_TRACK",
 // [WA-2]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-2
 // [WA-4]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-4
 func CheckEnv(name, value string) error {
+	return checkEnv(name, value, false)
+}
+
+// CheckProcessOnlyEnv is CheckEnv for an entry that belongs to the harness
+// process alone (ProcessConfig.ProcessOnlyEnv), which the harness hides
+// from every invocation that has no value of its own for it. It also
+// accepts BASE_INTERNAL_URL and a name that starts with WM_: code outside
+// every invocation, such as a host-provided module's copy of a platform
+// client that the bundle loads at the process's start, reads them, while
+// each invocation reads its own WM_ variables and no BASE_INTERNAL_URL. It
+// still refuses BASE_URL, the platform facade's origin, which steps and
+// the processes of a fresh runtime read from the process, a name of the
+// base environment, and every name and value that CheckEnv refuses as
+// malformed, with CheckEnv's texts.
+func CheckProcessOnlyEnv(name, value string) error {
+	return checkEnv(name, value, true)
+}
+
+func checkEnv(name, value string, processOnly bool) error {
 	switch {
 	case name == "":
 		return errors.New("an empty name")
@@ -274,6 +303,10 @@ func CheckEnv(name, value string) error {
 		return errors.New(`a name holds "=" or a NUL byte`)
 	case strings.ContainsRune(value, 0):
 		return errors.New("the value holds a NUL byte")
+	case processOnly && name == "BASE_URL":
+		return errors.New("the engine gives steps, and the processes of a fresh runtime, the platform facade's origin as BASE_URL")
+	case processOnly && (strings.HasPrefix(name, "WM_") || name == "BASE_INTERNAL_URL"):
+		return nil
 	case strings.HasPrefix(name, "WM_"):
 		return errors.New("WM_ variables are the job's reserved variables, which the engine sets for each invocation")
 	case name == "BASE_URL" || name == "BASE_INTERNAL_URL":
@@ -778,6 +811,8 @@ func (p *Process) handshake(ctx context.Context, timeout time.Duration) error {
 		MaxMessage:  p.maxMessage,
 		// A fresh process's fetch view applies them too.
 		ForeignWindmillOrigins: p.cfg.ForeignWindmillOrigins,
+		// Every module state: each process's invocations hide them.
+		ProcessOnlyEnv: p.cfg.ProcessOnlyEnv,
 	}
 	if p.cfg.ModuleState != engine.ModuleStateFresh {
 		// Only a warm or host-mode process intercepts; a fresh one is

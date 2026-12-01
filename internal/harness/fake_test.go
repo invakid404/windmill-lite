@@ -149,7 +149,7 @@ func fakeHarness(mode string) int {
 	hello := Hello{Proto: ProtocolVersion, Harness: HarnessInfo{"fake", "0"}, Runtime: "fake-1", Bundle: "sha256:fake", PID: pid}
 	if mode == "fresh-unread-pong" || mode == "fresh-hang" || mode == "fresh-log-exit" || mode == "fresh-drip-exit" ||
 		mode == "fresh-slow-exit" || mode == "fresh-no-exit" || mode == "fresh-no-exit-child" || mode == "fresh-term-after-end" ||
-		mode == "fresh-exit-at-once" || mode == "fresh-no-exit-stray" {
+		mode == "fresh-exit-at-once" || mode == "fresh-no-exit-stray" || mode == "welcome-fresh" {
 		hello.Caps.Fresh = true
 	}
 	if mode == "plugin" {
@@ -183,6 +183,29 @@ func fakeHarness(mode string) int {
 	w := recv().(Welcome)
 	if w.Reject != nil {
 		return 2
+	}
+	if mode == "welcome" || mode == "welcome-fresh" {
+		// Writes the welcome as the engine encoded it, and the values that
+		// this process's environment holds for the names in
+		// WL_FAKE_WELCOME_NAMES, to the file WL_FAKE_WELCOME, then answers
+		// as the default does.
+		payload, err := Encode(w)
+		if err != nil {
+			return 73
+		}
+		env := map[string]*string{}
+		for _, n := range strings.Fields(os.Getenv("WL_FAKE_WELCOME_NAMES")) {
+			if v, ok := os.LookupEnv(n); ok {
+				env[n] = &v
+			} else {
+				env[n] = nil
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"welcome": string(payload), "env": env})
+		file := os.Getenv("WL_FAKE_WELCOME")
+		if os.WriteFile(file+".tmp", b, 0o600) != nil || os.Rename(file+".tmp", file) != nil {
+			return 74
+		}
 	}
 	heartbeat := time.Duration(w.Config.HeartbeatMS) * time.Millisecond
 	switch mode {

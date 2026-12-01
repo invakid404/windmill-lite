@@ -49,6 +49,7 @@ import {
   current,
   exitProcess,
   foreignOrigins,
+  hideProcessOnly,
   installChildProcesses,
   installEnvView,
   installExit,
@@ -553,6 +554,11 @@ export class Runtime {
     this.foreign = foreignOrigins(c.foreign_windmill_origins ?? [], (i) =>
       this.diag(`windmill-lite harness: foreign_windmill_origins[${i}] is not a URL that this runtime's URL parser reads, so no request can go to it; it is left out`),
     );
+    // In every module state, before any invocation: each invocation's
+    // view hides them, while code outside every invocation, such as the
+    // host-provided modules' copies and the plugin, which loaded before
+    // the hello, reads the process's values.
+    hideProcessOnly(c.process_only_env ?? []);
     this.sender.maxMessage = c.max_message;
     this.assembler.maxMessage = c.max_message;
     this.startHeartbeat(c.heartbeat_ms);

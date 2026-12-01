@@ -115,6 +115,26 @@ test("an empty or null foreign_windmill_origins decodes to the ordinary welcome"
   }
 });
 
+// A welcome whose process_only_env is an empty list, or null, decodes to the
+// welcome without it, as in Go, so the runtime hides nothing; one that is not
+// a list of strings is refused. The canonical form of each is the shared
+// case's welcome without the list.
+test("an empty or null process_only_env decodes to the welcome without it, and a wrong one is refused", () => {
+  const named = cases.find((c) => c.case === "welcome-config-process-only-env")!;
+  const withList = (list: string) => named.payload!.replace(/"process_only_env":\[[^\]]*\]/, `"process_only_env":${list}`);
+  const without = decode(enc.encode(named.payload!.replace(/,"process_only_env":\[[^\]]*\]/, "")));
+  expect(Object.hasOwn(without.config, "process_only_env")).toBe(false);
+  for (const list of ["[]", "null"]) {
+    const got = decode(enc.encode(withList(list)));
+    expect(Object.hasOwn(got.config, "process_only_env")).toBe(false);
+    expect(got).toEqual(without);
+    expect(encodeText(outgoing(got))).toBe(encodeText(outgoing(without)));
+  }
+  for (const list of ['"WM_TOKEN"', '["WM_TOKEN",1]', "{}"]) {
+    expect(() => decode(enc.encode(withList(list)))).toThrow(ProtocolError);
+  }
+});
+
 // Outside foreign_windmill_origins, a null field of a protocol object keeps
 // the codec's rules: a null facade is kept when decoded, and the encoder
 // refuses it.

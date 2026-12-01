@@ -136,6 +136,17 @@ type WelcomeConfig struct {
 	// there (ADR 0007, async dispatch). Encoded only when not empty; an
 	// empty or null list decodes as none.
 	ForeignWindmillOrigins []string
+	// ProcessOnlyEnv are the names of the process's environment variables
+	// that belong to it alone ("WM_TOKEN"), sorted, or none
+	// (ProcessConfig.ProcessOnlyEnv). In every module state the harness
+	// hides each one from every invocation that has no value of its own for
+	// it: a read, a test of its presence, an enumeration, and the
+	// environment of a child process or a worker that the invocation starts
+	// without one of its own. Code outside every invocation reads the
+	// process's value. A harness that cannot hide them from its invocations
+	// must end instead of serving. Encoded only when not empty; an empty or
+	// null list decodes as none. The values never travel on the wire.
+	ProcessOnlyEnv []string
 }
 
 // Reject says why the engine refused a harness. Code is one of the
@@ -662,6 +673,9 @@ func (m Welcome) appendPayload(b []byte) ([]byte, error) {
 			if len(c.ForeignWindmillOrigins) > 0 {
 				e.strings("foreign_windmill_origins", c.ForeignWindmillOrigins)
 			}
+			if len(c.ProcessOnlyEnv) > 0 {
+				e.strings("process_only_env", c.ProcessOnlyEnv)
+			}
 		})
 	} else {
 		r := m.Reject
@@ -1098,6 +1112,11 @@ func Decode(payload []byte) (Message, error) {
 				if cd.present("foreign_windmill_origins") {
 					if o := cd.strings("foreign_windmill_origins"); len(o) > 0 {
 						wm.Config.ForeignWindmillOrigins = o
+					}
+				}
+				if cd.present("process_only_env") {
+					if n := cd.strings("process_only_env"); len(n) > 0 {
+						wm.Config.ProcessOnlyEnv = n
 					}
 				}
 			}

@@ -209,6 +209,12 @@ type Options struct {
 	// variables, never from the process environment. The engine masks the
 	// value of a Secret entry in the text it passes on (EnvValue).
 	//
+	// A ProcessOnly entry is the process's alone: code outside every
+	// invocation reads it, such as a host plugin and a host-provided
+	// module's copy as they load, and every invocation's view of the
+	// environment hides it, unless the invocation has a value of its own
+	// for the name (EnvValue).
+	//
 	// Open refuses, naming the entry and never a value: a name that starts
 	// with WM_ (the reserved variables, set for each invocation); BASE_URL
 	// and BASE_INTERNAL_URL (the platform facade's origin); a name of the
@@ -217,9 +223,10 @@ type Options struct {
 	// which takes its values from the engine's own environment; an empty
 	// name, a name with "=" or a NUL byte, and a value with a NUL byte; an
 	// entry with both Value and ValueEnv, and one whose ValueEnv is not
-	// set. A fresh runtime's processes take them too. Host mode, which
-	// spawns no harness process, refuses them. Empty, the default, adds
-	// none.
+	// set. A ProcessOnly entry may have a name that starts with WM_, and
+	// BASE_INTERNAL_URL; the rest holds for it. A fresh runtime's processes
+	// take them too. Host mode, which spawns no harness process, refuses
+	// them, a ProcessOnly entry too. Empty, the default, adds none.
 	HarnessEnv map[string]EnvValue
 	// Host, when set, opens the runtime in host mode (ADR 0004 host mode,
 	// ADR 0009): its steps run in the host process that started it, which
@@ -246,10 +253,28 @@ type Options struct {
 // output and platform calls, and the trace and records that hooks get. A host's result cache
 // (Options.Results) stores no step result that holds one. Steps and hooks
 // get their inputs and answers as written.
+//
+// ProcessOnly makes the variable the harness process's alone. Code outside
+// every invocation reads it: a host plugin, a host-provided module's copy
+// that the bundle registers when the process starts, and what either runs
+// outside a run's steps, such as a plugin's hooks. Each invocation's view
+// of the environment hides it, on every path that the view covers: a read,
+// a test of its presence, an enumeration, and the environment of a child
+// process or a worker that the invocation starts without one of its own. A
+// name that the invocation sets itself, such as the engine's WM_TOKEN and
+// WM_WORKSPACE for every invocation, reads as the invocation's value. Code
+// that runs outside every invocation can still read it, and so can a step
+// that reads the process's environment by another way than the view, such
+// as /proc/self/environ on Linux. Such an entry may also be named
+// BASE_INTERNAL_URL or start with WM_ (Options.HarnessEnv): a host-provided
+// module that wraps a platform client reads its load-time configuration
+// from them, and reaches the real platform, while each step's own client
+// keeps the platform facade.
 type EnvValue struct {
-	Value    string
-	ValueEnv string
-	Secret   bool
+	Value       string
+	ValueEnv    string
+	Secret      bool
+	ProcessOnly bool
 }
 
 // lookupEnv reads a variable of the engine's environment for a ValueEnv
@@ -257,10 +282,11 @@ type EnvValue struct {
 var lookupEnv = os.LookupEnv
 
 // harnessEnv returns the entries of env as NAME=value, sorted by name, with
-// the values of the secret entries, or the error that refuses one. Each
-// variable that a ValueEnv names is read once, however many entries name
-// it, so they all get one value. The error names the entry, never a value.
-func harnessEnv(env map[string]EnvValue) (entries, secrets []string, err error) {
+// the values of the secret entries and the names of the process-only ones,
+// sorted, or the error that refuses one. Each variable that a ValueEnv
+// names is read once, however many entries name it, so they all get one
+// value. The error names the entry, never a value.
+func harnessEnv(env map[string]EnvValue) (entries, secrets, processOnly []string, err error) {
 	// A refusal masks the secret values known when it comes: every literal
 	// one, and each that a reference gave before it.
 	// A reference that a secret entry names is a secret however an entry
@@ -286,12 +312,12 @@ func harnessEnv(env map[string]EnvValue) (entries, secrets []string, err error) 
 		value := v.Value
 		if v.ValueEnv != "" {
 			if v.Value != "" {
-				return nil, nil, fmt.Errorf("wl: Options.HarnessEnv[%q]: Value and ValueEnv are exclusive", name)
+				return nil, nil, nil, fmt.Errorf("wl: Options.HarnessEnv[%q]: Value and ValueEnv are exclusive", name)
 			}
 			var ok bool
 			if value, ok = read[v.ValueEnv]; !ok {
 				if value, ok = lookupEnv(v.ValueEnv); !ok {
-					return nil, nil, fmt.Errorf("wl: Options.HarnessEnv[%q].ValueEnv: the environment variable %q is not set", name, v.ValueEnv)
+					return nil, nil, nil, fmt.Errorf("wl: Options.HarnessEnv[%q].ValueEnv: the environment variable %q is not set", name, v.ValueEnv)
 				}
 				read[v.ValueEnv] = value
 				if secretRefs[v.ValueEnv] {
@@ -299,15 +325,22 @@ func harnessEnv(env map[string]EnvValue) (entries, secrets []string, err error) 
 				}
 			}
 		}
-		if err := harness.CheckEnv(name, value); err != nil {
-			return nil, nil, fmt.Errorf("wl: Options.HarnessEnv[%q]: %w", name, err)
+		check := harness.CheckEnv
+		if v.ProcessOnly {
+			check = harness.CheckProcessOnlyEnv
+		}
+		if err := check(name, value); err != nil {
+			return nil, nil, nil, fmt.Errorf("wl: Options.HarnessEnv[%q]: %w", name, err)
 		}
 		entries = append(entries, name+"="+value)
 		if v.Secret {
 			secrets = append(secrets, value)
 		}
+		if v.ProcessOnly {
+			processOnly = append(processOnly, name)
+		}
 	}
-	return entries, secrets, nil
+	return entries, secrets, processOnly, nil
 }
 
 // RuntimeLimits are the limits that a runtime's runs share (ADR 0004
@@ -555,11 +588,14 @@ type Runtime struct {
 	// them (foreignOrigins).
 	foreign []string
 	// harnessEnv is Options.HarnessEnv as its processes' NAME=value
-	// entries (harnessEnv), nil for none, and harnessSecrets the values of
-	// its secret entries, which secrets masks (nil for none).
-	harnessEnv     []string
-	harnessSecrets []string
-	secrets        *harness.Secrets
+	// entries (harnessEnv), nil for none, harnessSecrets the values of its
+	// secret entries, which secrets masks (nil for none), and
+	// harnessProcessOnly the names of its process-only entries, sorted,
+	// which every welcome names (nil for none).
+	harnessEnv         []string
+	harnessSecrets     []string
+	harnessProcessOnly []string
+	secrets            *harness.Secrets
 	// memoryStore says that the runtime's resource store keeps its entries
 	// in memory, which its runs' traces list as D24.
 	memoryStore bool
@@ -695,7 +731,7 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	}
 	// Its refusal masks the secret values known when it comes; every later
 	// error is masked by the deferred masking above.
-	if rt.harnessEnv, rt.harnessSecrets, err = harnessEnv(opts.HarnessEnv); err != nil {
+	if rt.harnessEnv, rt.harnessSecrets, rt.harnessProcessOnly, err = harnessEnv(opts.HarnessEnv); err != nil {
 		return nil, err
 	}
 	rt.secrets = harness.NewSecrets(rt.harnessSecrets)
@@ -940,7 +976,7 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 	cfg.Key = harness.Key{Class: string(ir.ClassBun), Runtime: harness.PinnedBun, Deps: rt.digest, ModuleState: rt.state}
 	cfg.Process = harness.ProcessConfig{
 		Path: path, Args: args, WorkRoot: work, Kind: string(ir.ClassBun), Runtime: harness.PinnedBun,
-		Bundle: rt.digest, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, Secrets: rt.harnessSecrets,
+		Bundle: rt.digest, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, ProcessOnlyEnv: rt.harnessProcessOnly, Secrets: rt.harnessSecrets,
 		Diagnostics: opts.Diagnostics, Facade: rt.PlatformOrigin(), Platform: rt.fac.Platform(),
 		ForeignWindmillOrigins: rt.foreign,
 	}
