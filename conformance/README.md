@@ -229,6 +229,34 @@ configuration of the
 [equivalence contract](../docs/design/0001-equivalence-contract.md#1-the-reference-configuration)
 requires.
 
+### File names that Go refuses
+
+A fixture directory that holds a path that Go refuses in a module zip needs
+a `go.mod` of its own. The module proxy refuses a whole version of
+`github.com/invakid404/windmill-lite` when one file of its zip has such a
+path, and `go get` and `go install` then fail at that version. A directory
+with a `go.mod` is a module of its own, and Go leaves it out of the
+repository's module zip before it checks the names.
+
+Go refuses, for example, a path element that is a reserved name on Windows,
+such as `nul`, `con` or `aux`, in any case and also before a dot, as in
+`nul.json`. The full rules are Go's
+[file path and size constraints](https://go.dev/ref/mod#zip-path-size-constraints).
+
+| Directory | Why it keeps its names |
+|---|---|
+| `flows/oracle/nul` | Its recordings, flow paths and run names are the ones that the oracle recorded, so they stay as recorded |
+
+Such a `go.mod` holds a `module` line under this repository's path and the
+`go` line of the repository's `go.mod`, and no Go code. The fixture loads
+and runs as any other, because the conformance tools read its files, not a
+Go module.
+
+`TestModuleZip` in [wl](../wl/README.md#tests) applies Go's checks to the
+files that Git lists, and fails on a path that Go refuses or a size over
+the zip's limits. When it fails on a new fixture, rename the fixture's
+files, or give its directory a `go.mod` and a row in the table above.
+
 ### How a run's expectation is written
 
 - **Written first, then recorded.** A run's `expect` is written from the

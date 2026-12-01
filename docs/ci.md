@@ -626,6 +626,13 @@ the test fails instead.
 | `WL_WINDMILL_CLIENT` | A directory whose `node_modules` holds `windmill-client@1.862.0` | The test that concurrent invocations each see their own `WM_*` environment variables, the test that the [platform facade](../internal/platform/facade/README.md) attributes each call to its step, and the test of the client with shared code in `cmd/wltest` |
 | `WL_NODE` | A Node executable. CI uses Node 24.22.1, the Node of Windmill `v1.862.0`'s image | The step suite's runs of each CommonJS codebase bundle on Node, where Windmill runs it. Without it, the step suite runs on Bun only |
 
+`TestModuleZip` of [wl](../wl/README.md#tests) needs Git, and a Git work
+tree whose top is the repository root. It lists the module's files with
+`git ls-files`: the tracked files, and the untracked ones that Git does not
+ignore. Without Git or that work tree, as in a Jujutsu workspace with no
+Git work tree, it skips, unless `CI` is set, as GitHub Actions sets it:
+then it fails.
+
 To run the tests, from the repository root, in one shell:
 
 1. Point `WL_BUN` at the Bun 1.4.3 executable:
