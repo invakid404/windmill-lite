@@ -990,6 +990,10 @@ defines the frames, and
   ([packaging ADR](../../docs/design/0010-packaging.md)). A copy that does
   not load fails the start with exit code 4. In host mode, the host
   registers its own instances.
+- **Groups of copies.** A copy that esbuild builds imports its module from
+  its group's module, `scripts/bun/provided/groups/<n>.mjs`, by a relative
+  path. So the copies of a group share one instance of each package that
+  they import.
 - **Order.** `main.ts` makes the runtime before it registers the copies,
   so every process-wide hook, the process scope included, is in place
   when they load.

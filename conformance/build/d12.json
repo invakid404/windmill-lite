@@ -1104,8 +1104,8 @@
       "spec": "D12",
       "variant": "lazy-import-cycle-outside",
       "provenance": "policy",
-      "title": "host-provided modules outside the folder are ordered by their load-time imports too, and a lazy import that runs before its module registers fails the same way",
-      "note": "esbuild builds both copies. b's copy, registered first, is built again once a's copy gives a's export names, with a's late shim.",
+      "title": "host-provided modules outside the folder are ordered by their load-time imports too, and a lazy import of a module of the same group that runs before that module registers loads it, as in host mode",
+      "note": "esbuild builds both modules in one group (one codebase entry), in which b's import() of a reaches a directly: it loads a while b registers, before a registers, as the host's one module graph does, and a and b load once each. Between groups the same import goes through a late shim and fails until a registers (lazy-import-cycle-groups).",
       "given": {
         "folder": {
           "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
@@ -1141,12 +1141,13 @@
             {
               "entry": "f/cb/s",
               "result": [
-                "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)",
+                "ab",
                 "ab",
                 "ab"
               ]
             }
-          ]
+          ],
+          "host": true
         }
       }
     },
@@ -1288,8 +1289,8 @@
       "spec": "D12",
       "variant": "lazy-import-no-exports-outside",
       "provenance": "policy",
-      "title": "outside the folder too, an import() of a module without exports fails before the module registers, on every attempt, and works after",
-      "note": "As lazy-import-no-exports, with esbuild building both copies.",
+      "title": "outside the folder, an import() of a module without exports of the same group loads it before it registers, once, as in host mode",
+      "note": "As lazy-import-no-exports, with esbuild building both modules in one group: x's import() of k reaches k directly, so the first attempt, while x registers, loads k, and k loads once. Between groups the import goes through a late shim and fails until k registers (lazy-import-no-exports-groups).",
       "given": {
         "folder": {
           "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
@@ -1317,13 +1318,14 @@
               "entry": "f/cb/s",
               "result": [
                 [
-                  "host-provided module not registered: ../lib/k.ts (a listed module registered before it imports it lazily, and used it before its registration)",
-                  "host-provided module not registered: ../lib/k.ts (a listed module registered before it imports it lazily, and used it before its registration)"
+                  "1",
+                  "1"
                 ],
                 1
               ]
             }
-          ]
+          ],
+          "host": true
         }
       }
     },
@@ -1449,7 +1451,8 @@
                 "c:ab"
               ]
             }
-          ]
+          ],
+          "host": true
         }
       }
     },
@@ -1457,7 +1460,7 @@
       "spec": "D12",
       "variant": "lazy-read-while-a-module-loads-outside",
       "provenance": "policy",
-      "title": "outside the folder too, a module whose loading awaits a lazy read before its registration fails to load on every import, never with undefined exports",
+      "title": "outside the folder, a module of a group whose loading awaits a lazy read of a module of the same group loads that module, before it registers",
       "given": {
         "folder": {
           "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
@@ -1486,6 +1489,177 @@
               "entry": "f/cb/s",
               "result": [
                 [
+                  "ab",
+                  "ab"
+                ],
+                "ab"
+              ]
+            }
+          ]
+        }
+      },
+      "note": "a and b are in one group, whose module also holds c, which b imports; c's import() of a reaches a directly, so b's top-level reads load c and a while b registers. This case runs on the copies only: in host mode Bun never finishes loading b, whose top-level await waits for a, which imports b. Between groups the read goes through a late shim and fails on every attempt (lazy-read-while-a-module-loads-groups)."
+    },
+    {
+      "spec": "D12",
+      "variant": "order-groups",
+      "provenance": "policy",
+      "title": "a host-provided module that imports one of another group, built with other settings, comes after it and reaches it through its shim",
+      "note": "The two codebase entries' settings differ, so esbuild builds ../lib and ../lib2 in two groups. a imports b while it loads: b registers first, a's group reaches b through b's shim, and b loads once.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nimport { b, loads } from \"../../../lib2/b.ts\";\nexport function main() { return [a(), b(), loads()]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { b } from \"../lib2/b.ts\";\nexport const a = () => \"a sees \" + b();\n",
+          "../lib2/b.ts": "globalThis.wlGroupLoads = (globalThis.wlGroupLoads ?? 0) + 1;\nexport const b = () => \"b\";\nexport const loads = () => globalThis.wlGroupLoads;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib2/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib2/b.ts",
+          "outside/1/lib/a.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib2/b.ts",
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "a sees b",
+                "b",
+                1
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "lazy-import-cycle-groups",
+      "provenance": "policy",
+      "title": "between groups, a lazy import of a module registered later goes through its late shim, and fails until that module registers",
+      "note": "As lazy-import-cycle-outside, with a and b in two groups: b's import() of a goes through a's late shim, so it fails while b registers, and works once a has registered.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nimport { early, later } from \"../../../lib2/b.ts\";\nexport async function main() { return [early, a(), await later()]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { b } from '../lib2/b.ts';\nexport function a() { return 'a' + b(); }\n",
+          "../lib2/b.ts": "export function b() { return 'b'; }\nexport async function later() { const { a } = await import('../lib/a.ts'); return a(); }\nexport const early = await later().then(String, (e) => e.message);\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib2/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib2/b.ts",
+          "outside/1/lib/a.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib2/b.ts",
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)",
+                "ab",
+                "ab"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "lazy-import-no-exports-groups",
+      "provenance": "policy",
+      "title": "between groups, an import() of a module without exports fails before the module registers, on every attempt, and works after",
+      "note": "As lazy-import-no-exports-outside, with x and k in two groups: x's import() of k goes through k's late shim.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import { before, load } from \"../../../lib/x.ts\";\nexport async function main() { return [before, await load()]; }\n"
+        },
+        "outside": {
+          "../lib/x.ts": "export async function load() { await import(\"../lib2/k.ts\"); return globalThis.wlNoExportsLoads ?? 0; }\nconst early = () => load().then(String, (e) => e.message);\nexport const before = [await early(), await early()];\n",
+          "../lib2/k.ts": "import \"../lib/x.ts\";\nglobalThis.wlNoExportsLoads = (globalThis.wlNoExportsLoads ?? 0) + 1;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/x.ts, ../lib2/k.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib/x.ts",
+          "outside/1/lib2/k.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/x.ts",
+            "outside/1/lib2/k.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                [
+                  "host-provided module not registered: ../lib2/k.ts (a listed module registered before it imports it lazily, and used it before its registration)",
+                  "host-provided module not registered: ../lib2/k.ts (a listed module registered before it imports it lazily, and used it before its registration)"
+                ],
+                1
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "lazy-read-while-a-module-loads-groups",
+      "provenance": "policy",
+      "title": "between groups, a module whose loading awaits a lazy read of a module registered later fails to load, on every import, never with undefined exports",
+      "note": "As lazy-read-while-a-module-loads-outside, with a in one group and b and c in another: c's import() of a goes through a's late shim, and c keeps the failure.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import { early, later } from \"../../../lib2/b.ts\";\nexport async function main() { return [early, await later().then(String, (e) => e.message)]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { b } from '../lib2/b.ts';\nexport function a() { return 'a' + b(); }\n",
+          "../lib2/b.ts": "export function b() { return 'b'; }\nexport async function later() { return (await import('./c.ts')).value; }\nconst read = () => later().then(String, (e) => e.message);\nexport const early = [await read(), await read()];\n",
+          "../lib2/c.ts": "async function viaA() { const { a } = await import('../lib/a.ts'); return a(); }\nexport const value = await viaA();\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib2/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib2/b.ts",
+          "outside/1/lib/a.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib2/b.ts",
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                [
                   "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)",
                   "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)"
                 ],
@@ -1494,6 +1668,34 @@
             }
           ]
         }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "top-level-import-cycle-groups",
+      "provenance": "policy",
+      "title": "host-provided modules of two groups whose cycle closes through a top-level import() cannot be ordered",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import { p } from \"../../../lib/p.ts\";\nexport function main() { return p(); }\n"
+        },
+        "outside": {
+          "../lib/p.ts": "import { q } from \"../lib2/q.ts\";\nexport const p = () => \"p\" + q();\n",
+          "../lib2/q.ts": "const loaded = await import(\"../lib/p.ts\");\nexport const q = () => typeof loaded;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/p.ts, ../lib2/q.ts]\n"
+      },
+      "expect": {
+        "build_problems": [
+          {
+            "item": "host modules",
+            "kind": "host_module_cycle",
+            "contains": [
+              "outside/1/lib/p.ts → outside/1/lib2/q.ts → outside/1/lib/p.ts"
+            ]
+          }
+        ]
       }
     },
     {
@@ -1563,7 +1765,8 @@
                 "ab"
               ]
             }
-          ]
+          ],
+          "host": true
         }
       }
     },
@@ -1997,7 +2200,8 @@
                 "inside"
               ]
             }
-          ]
+          ],
+          "host": true
         }
       }
     },
@@ -2478,6 +2682,268 @@
               "result": "number"
             }
           ]
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-shared-package",
+      "provenance": "policy",
+      "title": "two host-provided modules of one group that import one package share one instance of it, as in host mode",
+      "note": "esbuild builds the copies of one group (here one codebase entry) in one build, which holds the package once, so a process that registers the copies holds one instance of it, as the host's one module graph does.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { viaA } from \"../../../lib/a.ts\";\nimport { viaB } from \"../../../lib/b.ts\";\nexport function main() { return [viaA() === viaB(), typeof viaA().id]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { state } from \"fixture-state\";\nexport const viaA = () => state;\n",
+          "../lib/b.ts": "import { state } from \"fixture-state\";\nexport const viaB = () => state;\n",
+          "../node_modules/fixture-state/package.json": "{\"name\":\"fixture-state\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-state/index.js": "export const state = { id: Math.random() };\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib/a.ts",
+          "outside/1/lib/b.ts"
+        ],
+        "entries": {
+          "f/cb/s": {
+            "host_modules": [
+              "../lib/a.ts",
+              "../lib/b.ts"
+            ],
+            "bundle_not_contains": [
+              "Math.random"
+            ]
+          }
+        },
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib/b.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                true,
+                "number"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-shared-class",
+      "provenance": "policy",
+      "title": "an instance of a package's class that one host-provided module makes passes instanceof in another of its group",
+      "note": "a and b import one instance of the package, so the class that a constructs with is the one b tests against.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { make } from \"../../../lib/a.ts\";\nimport { isThing } from \"../../../lib/b.ts\";\nexport function main() { return isThing(make()); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { Thing } from \"fixture-class\";\nexport const make = () => new Thing();\n",
+          "../lib/b.ts": "import { Thing } from \"fixture-class\";\nexport const isThing = (x: unknown) => x instanceof Thing;\n",
+          "../node_modules/fixture-class/package.json": "{\"name\":\"fixture-class\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-class/index.js": "export class Thing {}\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib/b.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": true
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-shared-configuration",
+      "provenance": "policy",
+      "title": "a package that one host-provided module configures, from the host plugin's load, is configured for another of its group",
+      "note": "The plugin, which reaches a through its shim, configures the package through a when it loads, as a host's start-up code does; b, of the same group, reads the configuration of the same instance in a step.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { read } from \"../../../lib/b.ts\";\nexport function main() { return read(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { configure } from \"fixture-config\";\nexport function setup(c: string) { configure(c); }\n",
+          "../lib/b.ts": "import { current } from \"fixture-config\";\nexport function read() { return current(); }\n",
+          "../lib/plugin.ts": "import { setup } from \"./a.ts\";\nsetup(\"set by the plugin\");\nexport const plugin = {};\nexport default plugin;\nexport const loaded = () => true;\n",
+          "../node_modules/fixture-config/package.json": "{\"name\":\"fixture-config\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-config/index.js": "let config = null;\nexport function configure(c) { config = c; }\nexport function current() { return config; }\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib/b.ts]\nplugin: ../lib/plugin.ts\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib/b.ts"
+          ],
+          "calls": [
+            {
+              "plugin": true,
+              "export": "loaded",
+              "result": true
+            },
+            {
+              "entry": "f/cb/s",
+              "result": "set by the plugin"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-load-effects-once",
+      "provenance": "policy",
+      "title": "the load effects of a package that three host-provided modules of one group import run once in a process, as in host mode",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { viaA } from \"../../../lib/a.ts\";\nimport { viaB } from \"../../../lib/b.ts\";\nimport { viaC } from \"../../../lib/c.ts\";\nexport function main() { return [viaA(), viaB(), viaC()]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { loads } from \"fixture-count\";\nexport const viaA = loads;\n",
+          "../lib/b.ts": "import { loads } from \"fixture-count\";\nexport const viaB = loads;\n",
+          "../lib/c.ts": "import { loads } from \"fixture-count\";\nexport const viaC = loads;\n",
+          "../node_modules/fixture-count/package.json": "{\"name\":\"fixture-count\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-count/index.js": "globalThis.wlFixtureLoads = (globalThis.wlFixtureLoads ?? 0) + 1;\nexport const loads = () => globalThis.wlFixtureLoads;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib/b.ts, ../lib/c.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib/b.ts",
+            "outside/1/lib/c.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                1,
+                1,
+                1
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-load-order",
+      "provenance": "policy",
+      "title": "a host-provided module's imports load in their order, a file of its own before a package that its group shares, as in host mode",
+      "note": "a imports a file only it imports, which sets a global, and then a package that b imports too, which reads the global as it loads. The package reads the global that a's file set, as in host mode. (A build of the group with code splitting would put the shared package in a chunk of its own, which a's copy would evaluate before a's own file.)",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nimport { b } from \"../../../lib/b.ts\";\nexport function main() { return [a(), b()]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import \"./setflag.ts\";\nimport { seen } from \"fixture-reads\";\nexport const a = () => seen;\n",
+          "../lib/b.ts": "import { seen } from \"fixture-reads\";\nexport const b = () => seen;\n",
+          "../lib/setflag.ts": "globalThis.wlFlag = \"set by a\";\n",
+          "../node_modules/fixture-reads/package.json": "{\"name\":\"fixture-reads\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-reads/index.js": "export const seen = globalThis.wlFlag ?? \"unset\";\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib/a.ts",
+          "outside/1/lib/b.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib/b.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "set by a",
+                "set by a"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-shared-dependency-two-modules",
+      "provenance": "policy",
+      "deviation": "D12",
+      "title": "a codebase script that imports directly a package that two host-provided modules of a group import keeps its own instance, while the two share one",
+      "note": "The step's bundle inlines the package, so its instance differs from the one the copies of the group share (ADR 0010), and it is warned about once per listed module.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/main.ts": "import { lib } from \"fixture-lib\";\nimport { viaA } from \"../../../lib/a.ts\";\nimport { viaB } from \"../../../lib/b.ts\";\nexport function main() { return [lib.id === viaA().id, lib.id === viaB().id, viaA().id === viaB().id]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { lib } from \"fixture-lib\";\nexport const viaA = () => lib;\n",
+          "../lib/b.ts": "import { lib } from \"fixture-lib\";\nexport const viaB = () => lib;\n",
+          "../node_modules/fixture-lib/package.json": "{\"name\":\"fixture-lib\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-lib/index.js": "export const lib = { id: Math.random() };\n"
+        },
+        "contract": "roots:\n  - script: f/cb/main\nhost_modules: [../lib/a.ts, ../lib/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_shared_dependency",
+          "host_module_shared_dependency"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib/b.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/main",
+              "result": [
+                false,
+                false,
+                true
+              ]
+            }
+          ],
+          "host": true
         }
       }
     },

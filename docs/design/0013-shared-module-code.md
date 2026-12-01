@@ -714,6 +714,11 @@ instance of every module it imports, as on Windmill.
      too, so it stays one instance shared by the host and every step.
    - A host that wants one instance of a package for its steps lists a
      module that holds it, as today.
+   - The bundled copies of listed modules that esbuild builds with the same
+     settings share one instance of each package that they import, as the
+     host's own module graph does
+     ([packaging](0010-packaging.md#host-provided-modules), item 3). That
+     instance never reaches a step's own imports of the package.
    - Host-provided packages (option b) are not added: they would share
      state between steps, which shared code avoids.
 9. **Not the default.** A bundle built without the flag runs as today. A

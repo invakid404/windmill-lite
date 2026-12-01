@@ -868,7 +868,7 @@ func (cfg *CodebaseConfig) buildClosure(g *codebaseGroup, files map[string]strin
 			support = strings.ReplaceAll(sup, EnvBinding, binding)
 			o.Inject = append([]string{envSpecifier}, o.Inject...)
 		}
-		o.Plugins = []api.Plugin{entry, cfg.plugin(support, binding, shims, "", nil)}
+		o.Plugins = []api.Plugin{entry, cfg.plugin(support, binding, shims, nil, nil)}
 		r := api.Build(o)
 		if len(r.Errors) > 0 {
 			// A module with top-level await fails a CommonJS build, and so

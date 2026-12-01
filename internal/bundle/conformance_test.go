@@ -121,6 +121,13 @@ type buildCase struct {
 			// contains; empty means every module registers.
 			RegisterError string     `json:"register_error"`
 			Calls         []callWant `json:"calls"`
+			// Host runs the registration and the calls of a Folder case a
+			// second time, as in host mode: each listed module of Register
+			// is registered from its source in the folder, which Bun
+			// imports as one module graph, as a host registers its own
+			// instances, in place of the bundle's copy. The expectations
+			// are the same.
+			Host bool `json:"host"`
 		} `json:"run"`
 	} `json:"expect"`
 }
@@ -584,7 +591,11 @@ func checkShared(t *testing.T, cfg Config, res *Result, w *sharedWant) {
 }
 
 type callWant struct {
-	Entry  string          `json:"entry"`
+	Entry string `json:"entry"`
+	// Plugin calls the export of the bundle's host plugin, the module the
+	// manifest names, in place of a script's (a Folder case): importing
+	// it runs its load as a harness's start does.
+	Plugin bool            `json:"plugin"`
 	Export string          `json:"export"`
 	Args   []any           `json:"args"`
 	Result json.RawMessage `json:"result"`
@@ -733,24 +744,45 @@ func runFolderCase(t *testing.T, bun, helper string, c buildCase) {
 		for _, h := range res.Manifest.HostModules {
 			keys[h.ID] = h.Key
 		}
-		var register [][2]string
-		if r.Register != nil {
-			register = [][2]string{}
-			for _, id := range r.Register {
-				register = append(register, [2]string{keys[id], filepath.Join(cfg.Out, "scripts", "bun", "provided", id+".mjs")})
-			}
-		}
 		var calls []call
 		for _, cl := range r.Calls {
 			exp := cl.Export
 			if exp == "" {
 				exp = "main"
 			}
-			calls = append(calls, call{Module: builtModule(t, cfg.Out, cl.Entry), Export: exp, Args: cl.Args})
+			mod := ""
+			switch {
+			case cl.Plugin && res.Manifest.Plugin == nil:
+				t.Fatal("a call of the plugin, and the bundle has none")
+			case cl.Plugin:
+				mod = filepath.Join(cfg.Out, filepath.FromSlash(res.Manifest.Plugin.File))
+			default:
+				mod = builtModule(t, cfg.Out, cl.Entry)
+			}
+			calls = append(calls, call{Module: mod, Export: exp, Args: cl.Args})
 		}
-		regErr, got := runModulesRegistering(t, bun, r.Env, register, calls)
-		checkRegistration(t, regErr, r.RegisterError)
-		checkCalls(t, got, r.Calls)
+		// The bundle's copies, as a harness registers them; and, for a
+		// case that runs in host mode too, each module's source.
+		run := func(t *testing.T, host bool) {
+			var register [][2]string
+			if r.Register != nil {
+				register = [][2]string{}
+				for _, id := range r.Register {
+					file := filepath.Join(cfg.Out, "scripts", "bun", "provided", id+".mjs")
+					if host {
+						file = filepath.Join(cfg.Folder, filepath.FromSlash(keys[id]))
+					}
+					register = append(register, [2]string{keys[id], file})
+				}
+			}
+			regErr, got := runModulesRegistering(t, bun, r.Env, register, calls)
+			checkRegistration(t, regErr, r.RegisterError)
+			checkCalls(t, got, r.Calls)
+		}
+		run(t, false)
+		if r.Host {
+			t.Run("host", func(t *testing.T) { run(t, true) })
+		}
 	}
 }
 

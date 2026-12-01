@@ -138,7 +138,7 @@ type codebasePluginResult struct {
 // bundled with the settings of its codebases entry as a codebase script is
 // (CLIOptions: external, inject, define, loader and banner, and the
 // tsconfig.json that esbuild finds), in ES module format and with the env
-// rewrite, as a host-provided module's copy is (esbuildRewritten). Every
+// rewrite (esbuildRewritten), as a host-provided module is. Every
 // import of a listed module, hosts, resolves to its shim, one that the
 // entry's external rules catch included (listedPastExternals), so in each
 // process the plugin, the steps and a host share each module's instance. A
