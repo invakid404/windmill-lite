@@ -494,7 +494,9 @@ It is not a sandbox. These still read a process-only value:
   module that it imports at run time from a file outside the bundle;
 - a child process that such code starts, and a web `Worker` that it starts
   without `env`. A `worker_threads` `Worker` started there without `env`
-  gets no process-only variable;
+  gets no process-only variable, since the welcome has claimed them by
+  then; one that the plugin or a host-provided module starts as it loads,
+  before the welcome, gets them;
 - a read that bypasses the view, such as of `/proc/self/environ` on Linux,
   or of `/proc/<pid>/environ` by another process of the same user.
 

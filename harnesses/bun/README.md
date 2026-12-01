@@ -1346,8 +1346,12 @@ What can still read a process-only variable:
   - a module that a step imports at run time from a file outside the
     bundle, such as a package that the build keeps external;
 - a child process that such code starts, and a web `Worker` that it starts
-  without `env`. A `worker_threads` `Worker` started there without `env`
-  gets no process-only variable;
+  without `env`;
+- a `worker_threads` `Worker` that the plugin or a host-provided module
+  starts without `env` as it loads, before the welcome has claimed the
+  names. One started without `env` outside every invocation after the
+  welcome gets none, since it copies only the variables that no invocation
+  has claimed;
 - a read of the process's environment that bypasses the view: on Linux,
   `/proc/self/environ` from a step, and `/proc/<pid>/environ` of the
   harness from another process of the same user;
