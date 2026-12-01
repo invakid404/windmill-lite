@@ -1,6 +1,6 @@
 {
   "finding": "D12",
-  "note": "Host-provided modules (ADR 0010, deviation D12): imports of a listed module resolve to its generated shim, which takes the exports from the process-wide registry, so every script in a process shares one instance. Each run registers the bundled copies from scripts/bun/provided/, as a harness does when no host registers its own.",
+  "note": "Host-provided modules (ADR 0010, deviation D12): imports of a listed module resolve to its generated shim, which takes the exports from the process-wide registry, so every script in a process shares one instance. Each run registers the bundled copies from scripts/bun/provided/, as a harness does when no host registers its own. A run marked host runs again with each listed module's source registered in its copy's place, as a host registers its own instances, and gives the same results.",
   "cases": [
     {
       "spec": "D12",
