@@ -250,9 +250,13 @@ such as `nul`, `con` or `aux`, in any case and also before a dot, as in
 | `flows/oracle/nul` | Its recordings, flow paths and run names are the ones that the oracle recorded, so they stay as recorded |
 
 Such a `go.mod` holds a `module` line under this repository's path and the
-`go` line of the repository's `go.mod`, and no Go code. The fixture loads
-and runs as any other, because the conformance tools read its files, not a
-Go module.
+`go` line of the repository's `go.mod`, and no Go code. The module path is
+not the directory's: Go checks a module path as it checks a file path, so
+`flows/oracle/nul`'s module ends in `nul-fixture`, not `nul`. Go's tools
+then find no package in it, and CI's test planner, which lists the
+packages of every `go.mod`, plans nothing for it. The fixture loads and
+runs as any other, because the conformance tools read its files, not a Go
+module.
 
 `TestModuleZip` in [wl](../wl/README.md#tests) applies Go's checks to the
 files that Git lists, and fails on a path that Go refuses or a size over
