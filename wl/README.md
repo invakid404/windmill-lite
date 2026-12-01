@@ -172,6 +172,7 @@ The zero value of each field is its default.
 | `ForeignWindmillOrigins` | The origins of real [Windmill](../docs/glossary.md#windmill) instances that steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own [job](../docs/glossary.md#job) ids ([Job ids on a real Windmill](#job-ids-on-a-real-windmill)). | None | When steps dispatch jobs on a real Windmill |
 | `ResultPollsForAllJobs` | A step's result polls (`getResultMaybe` and `getResult`, which `waitJob` uses) answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that steps dispatched ([internal/platform/facade](../internal/platform/facade/README.md#dispatch-and-results)) | Off | When steps poll the result of another job of their run |
 | `HarnessEnv` | Environment variables, by name, that every harness process starts with beside its base environment: settings and secrets that steps and a host plugin read as process variables. Each `EnvValue` holds a `Value`, or `ValueEnv`, the name of a variable of the engine's own environment. `Secret` marks a secret, and `ProcessOnly` hides the variable from every step ([The harness environment](#the-harness-environment)). | None | When steps or a host plugin read settings or secrets from their environment |
+| `HarnessHelloTimeout` | How long the engine waits for the hello of each harness process that it spawns, from the process's start. A harness says hello once it has loaded the bundle's copies of its host-provided modules and the host plugin. A process that misses it is killed, and its start fails with an error that names this setting ([The hello bound](#the-hello-bound)). | `DefaultHarnessHelloTimeout`, 10 s | When the bundle's host-provided modules or host plugin take seconds to load |
 | `Host` | Opens the runtime in [host mode](#host-mode) | Nil | Only for host mode |
 
 A `Variable` holds its `Value`, and `Secret` marks a secret. With
@@ -595,6 +596,33 @@ runtime and host mode refuse both.
 - **When its process ends.** A step in flight there fails as a process
   that dies fails it. The run's next step or host-plugin call latches the
   run with `ErrPinnedProcessLost`, and the step does not start.
+
+### The hello bound
+
+`Options.HarnessHelloTimeout` bounds how long the engine waits for the
+hello of a harness process that it spawns, from the process's start. Zero
+means `DefaultHarnessHelloTimeout`, 10 s.
+
+- **What it covers.** Before its hello, the Bun harness extracts the
+  bundle's assets, and loads the bundle's copies of its host-provided
+  modules and the host plugin. A bundle with many large host-provided
+  modules can take longer than 10 s to load on a busy machine, and then no
+  process starts.
+- **Where it applies.** It bounds every process that the runtime spawns:
+  the pool's, a `fresh` runtime's process for each step, and each
+  replacement, after a recycle trigger or a failure.
+- **When it trips.** The engine kills the process, whose start fails with
+  `harness sent no hello within <bound>; Options.HarnessHelloTimeout raises
+  this bound`, then the process's last lines of output. `Open` fails when
+  it starts processes: a warm start, or the first process of a runtime with
+  a host plugin. Otherwise the run whose step needed the process fails, and
+  the step does not start.
+- **Its values.** `Open` refuses a negative bound. Host mode spawns no
+  harness process, so it refuses any bound but zero.
+- **When to raise it.** A start that fails this way, with no error in the
+  process's last lines of output, was still loading. Set the bound above
+  the time that the load takes on that machine under its usual load. A
+  longer bound only delays the failure of a process that never says hello.
 
 ### Job ids on a real Windmill
 
@@ -1076,7 +1104,7 @@ This section is for contributors who change `wl`.
 | File | Contents |
 |---|---|
 | `foreign.go` | The check of `Options.ForeignWindmillOrigins`, and the one form of each origin that the welcome carries |
-| `wl.go` | `Options`, `PoolOptions`, `RecycleTriggers`, `Resource`, `Variable`, `ResultCache`, `ResourceStore`, `MemoryResourceStore`, `NewMemoryResourceStore`, `Runtime`, `Open`, `BuildInfo`, `PlatformOrigin`, `Processes`, `ProcessHealth`, `Close`, `Version`, and `ErrUnsupported`, `ErrEngineVersion`, `ErrClosed` |
+| `wl.go` | `Options`, `PoolOptions`, `RecycleTriggers`, `DefaultHarnessHelloTimeout`, `Resource`, `Variable`, `ResultCache`, `ResourceStore`, `MemoryResourceStore`, `NewMemoryResourceStore`, `Runtime`, `Open`, `BuildInfo`, `PlatformOrigin`, `Processes`, `ProcessHealth`, `Close`, `Version`, and `ErrUnsupported`, `ErrEngineVersion`, `ErrClosed` |
 | `run.go` | `RunOptions`, `RunPlatform`, `Result`, `Run`; the causes of a canceled run; the clock and jitter types; `ErrPreWriteDeadline`, `ErrRunInFlight`; the trace types, which alias the engine's; the executor that collects each run's platform calls |
 | `hooks.go` | `Hooks` and the types of their callbacks, `Selector`, `Site`, `FatalError` and the selector and provider errors; selector matching, and the adapter to the engine's hook interface |
 | `host.go` | `Host`, `Runtime.Done`, `Host.Refuse`, `HandshakeError` and the reject codes: host mode, its handshake, and the runs that it serves |
@@ -1250,6 +1278,7 @@ build helper's dependencies, and skip without them unless
 | `rundatalate_test.go` | Run data after `Run` returns, while a plugin hook that outlived the plugin timeout holds the run's settlement. A later run of the same `ID`, with data or without, reads its own, and the earlier run's hook and `onRunSettled` read theirs (`TestRunDataReusedID`). A buffer reused once `Run` returns does not reach a new process (`TestRunDataOwnsBuffer`). | Yes |
 | `store_test.go` | `Options.ResourceStore` on real steps (`TestResourceStoreOnBun`): two runtimes that share a memory store, one with its own, a failing store's warning, and `D24` in the trace; a run id in flight refused (`TestRunIDInFlight`). Without Bun: `Close` releasing its own store while readers use it (`TestCloseReleasesItsOwnStore`), and a late answer kept from a later run of the same id (`TestLateAnswerAcrossIDReuse`) | Yes, but for the last two |
 | `pool_test.go` | `Options.Pool`. Without Bun: `Open`'s refusals in `fresh` and host mode (`TestPoolOptionsRefusedFresh`) and of `MaxLive` below `Max` (`TestPoolMaxLiveBelowMax`), and the cap's entry in the trace. On real steps: a second process for a step beside a CPU-bound one and under `Cap`, the module and RSS triggers (`TestWlPoolOptions`), and the warm start (`TestWarmStart`). A step reads a plugin's resource under `Cap: 1` (`TestPoolCapLeavesPluginCalls`) and while its process leaves (`TestPoolRecyclingProcessServesPluginCalls`); zero settings call the diagnostics writer as before (`TestDiagnosticsZeroSettings`) | Yes, but for the refusals and the trace |
+| `hellotimeout_test.go` | `Options.HarnessHelloTimeout` on a bundle whose host-provided module waits 1.5 s at its top level, in `warm` and `fresh` (`TestHarnessHelloTimeout`). A shorter bound fails the warm start in `Open`, and a fresh run before its step starts, with the error that names the setting. A longer one lets the run succeed. Without Bun: the default, and the refusals of a negative bound and of a bound in host mode (`TestHarnessHelloTimeoutSettings`) | Yes, but for the settings |
 | `pin_test.go` | A pinned run whose process is killed between two steps latches `ErrPinnedProcessLost`, and one whose process dies in its last step fails with no latch (`TestPinnedRunProcessLost`). A later run that takes an unsettled pinned run's id is routed as its own, while the earlier run's late calls keep to its process (`TestPinnedRunIDReuse`). Runs that steps dispatch take the runtime's total and pinning (`TestDispatchedRunsTakeRuntimeSettings`) | Yes |
 | `pinown_test.go` | The routing choice of each run. An unpinned run's late calls after a pinned run took its id (`TestUnpinnedRunLateCallsAfterIDReuse`), and a hook's context passed to another runtime's run (`TestPinOfAnotherRuntime`). A dispatched run keeps its pin when a Run with its id is refused and its process trips a trigger (`TestDispatchedRunKeepsItsPin`) | Yes |
 | `limits_test.go` | `RunOptions.Limits`: arguments refused before the run, measured as given, `D15`, `ErrRunMemoryLimit` in a flow and a script job, a negative limit (`TestRunLimits`) | Yes |

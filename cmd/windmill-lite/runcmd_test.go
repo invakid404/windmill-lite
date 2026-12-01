@@ -169,6 +169,19 @@ func TestRunCommand(t *testing.T) {
 			}
 		}
 	}
+	// -harness-hello-timeout reaches every harness process that the run
+	// spawns: no Bun says hello within 1 ms, so the run's step does not
+	// start, in either module state, and the error names the setting.
+	for _, mode := range []string{"warm", "fresh"} {
+		stdout.Reset()
+		stderr.Reset()
+		code := run([]string{"run", "f/t/greet", "--bundle", b, "--args", "@" + args, "-bun", bun, "-harness-runtime", runtime,
+			"-module-state", mode, "-variables", vars, "-harness-hello-timeout", "1ms"}, &stdout, &stderr)
+		const want = "harness sent no hello within 1ms; Options.HarnessHelloTimeout raises this bound"
+		if code != 1 || !strings.Contains(stdout.String()+stderr.String(), want) {
+			t.Errorf("%s: -harness-hello-timeout 1ms: exit code %d, stdout %s, stderr %s; want 1 and %q", mode, code, stdout.String(), stderr.String(), want)
+		}
+	}
 	// Without the harness runtime the bundle was built for, nothing runs.
 	stdout.Reset()
 	stderr.Reset()
@@ -179,7 +192,8 @@ func TestRunCommand(t *testing.T) {
 }
 
 func TestRunCommandUsage(t *testing.T) {
-	for _, args := range [][]string{{"run"}, {"run", "f/t/a"}, {"run", "f/t/a", "f/t/b", "--bundle", "b"}, {"run", "f/t/a", "--bundle", "b", "-nope"}} {
+	for _, args := range [][]string{{"run"}, {"run", "f/t/a"}, {"run", "f/t/a", "f/t/b", "--bundle", "b"}, {"run", "f/t/a", "--bundle", "b", "-nope"},
+		{"run", "f/t/a", "--bundle", "b", "-harness-hello-timeout", "-1s"}, {"run", "f/t/a", "--bundle", "b", "-harness-hello-timeout", "soon"}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(args, &stdout, &stderr); code != 2 {
 			t.Errorf("run(%q) exit code = %d, want 2 (%s)", args, code, stderr.String())

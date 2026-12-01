@@ -902,6 +902,14 @@ With `--process-only`, which the engine passes to a process that has
 process-only variables, the hello offers the `process_only` capability
 ([Process-only variables](#process-only-variables)).
 
+Before its hello, the harness extracts the bundle's assets, and loads the
+bundle's copies of its host-provided modules and the host plugin. The
+engine waits for the hello for 10 s from the process's start, unless the
+host sets another bound (`HarnessHelloTimeout` in
+[wl](../../wl/README.md#the-hello-bound)). It kills a harness whose hello
+does not come in time, so a bundle whose modules take longer to load needs
+a longer bound.
+
 The engine starts the harness with the base environment of a Bun job
 ([internal/harness](../../internal/harness/README.md#the-base-environment))
 and the host's own variables (`HarnessEnv` in
