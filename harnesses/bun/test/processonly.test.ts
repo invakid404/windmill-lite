@@ -162,6 +162,23 @@ test("a worker that an invocation starts without env gets the invocation's view,
     await nodeSeen(workerFile, { env: { WL_PO_TEST_GIVEN: "given" } }),
   ]);
   expect(got).toEqual([view, view, view, view, given, given]);
+  // The constructor that the prototype, and so every instance, names is the
+  // wrapper too.
+  expect([bunWorker.prototype.constructor === W, nodeWorker.prototype.constructor === N]).toEqual([true, true]);
+  const viaPrototype = await inside(env, async () => {
+    const web = await new Promise((resolve, reject) => {
+      const w = new (bunWorker.prototype.constructor as typeof Worker)(url);
+      w.onmessage = (e) => (resolve(e.data), w.terminate());
+      w.onerror = reject;
+    });
+    const node = await new Promise((resolve, reject) => {
+      const w = new nodeWorker.prototype.constructor(workerFile);
+      w.once("message", (m: unknown) => (resolve(m), w.terminate()));
+      w.once("error", reject);
+    });
+    return [web, node];
+  });
+  expect(viaPrototype).toEqual([view, view]);
   const web = inside(env, () => new W(url));
   expect(web instanceof bunWorker).toBe(true);
   web.terminate();

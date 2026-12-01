@@ -57,6 +57,7 @@ import {
   installLogs,
   installProcessHandlers,
   installProcessScope,
+  installWorkers,
   installStepAPI,
   installTimers,
   pluginRun,
@@ -165,7 +166,9 @@ export type Options = {
    * this process with process-only variables (--process-only), which it
    * names in the welcome and the runtime hides from every invocation
    * (hideProcessOnly). The engine refuses such a process's hello without
-   * it; without the flag the hello is as it was. */
+   * it; without the flag the hello is as it was. The Worker wrappers
+   * (installWorkers) are then installed when the runtime is made, before
+   * any module of the bundle loads. */
   processOnly?: boolean;
   /** Writes one frame, all of it, before it returns or throws: the side
    * channel on which a host announces its steps' child groups (child
@@ -391,6 +394,9 @@ export class Runtime {
     installTimers();
     installLogs();
     installChildProcesses();
+    // Before any module of the bundle loads, so that every reference to a
+    // Worker constructor that one keeps is the wrapper.
+    if (opts.processOnly) installWorkers();
     const nativeFetch = installFetch(
       () => this.facade,
       (c, signal) => this.platformCall(c, signal),

@@ -53,12 +53,13 @@ func TestCheckProcessOnlyEnv(t *testing.T) {
 }
 
 // TestWelcomeNamesProcessOnlyEnv checks the welcome of a spawned process,
-// in a warm and in a fresh process: with ProcessConfig.ProcessOnlyEnv it
-// names them, in their order, after the other fields, while the process's
-// environment holds every entry of ExtraEnv with its value; the welcome
-// holds no value. Without ProcessOnlyEnv the welcome is byte for byte the
-// one with the names and without the field, so a process whose entries are
-// all ordinary gets today's welcome.
+// in a warm and in a fresh process, as the bytes that the process received:
+// with ProcessConfig.ProcessOnlyEnv it names them, in their order, as the
+// last field of config, while the process's environment holds every entry
+// of ExtraEnv with its value; the welcome holds no value. Without
+// ProcessOnlyEnv the welcome is byte for byte the one with the names and
+// without the field, so a process whose entries are all ordinary gets
+// today's welcome, with no field and no empty list.
 func TestWelcomeNamesProcessOnlyEnv(t *testing.T) {
 	const configured = "synthetic-process-only-value-9e4a"
 	extra := []string{"BASE_INTERNAL_URL=http://127.0.0.1:9", "WL_TEST_PLAIN=plain", "WM_TOKEN=" + configured}

@@ -126,11 +126,15 @@ func fakeHarness(mode string) int {
 			os.Exit(71)
 		}
 	}
+	// received is the payload of the last frame that recv read, as the
+	// engine sent it.
+	var received []byte
 	recv := func() Message {
 		p, err := readFrame(nc, MaxFrame)
 		if err != nil {
 			os.Exit(0)
 		}
+		received = p
 		m, err := Decode(p)
 		if err != nil {
 			panic(err)
@@ -188,14 +192,11 @@ func fakeHarness(mode string) int {
 		return 2
 	}
 	if mode == "welcome" || mode == "welcome-fresh" {
-		// Writes the welcome as the engine encoded it, and the values that
-		// this process's environment holds for the names in
-		// WL_FAKE_WELCOME_NAMES, to the file WL_FAKE_WELCOME, then answers
-		// as the default does.
-		payload, err := Encode(w)
-		if err != nil {
-			return 73
-		}
+		// Writes the welcome's payload, byte for byte as the engine sent it
+		// (one frame), and the values that this process's environment holds
+		// for the names in WL_FAKE_WELCOME_NAMES, to the file
+		// WL_FAKE_WELCOME, then answers as the default does.
+		payload := received
 		env := map[string]*string{}
 		for _, n := range strings.Fields(os.Getenv("WL_FAKE_WELCOME_NAMES")) {
 			if v, ok := os.LookupEnv(n); ok {

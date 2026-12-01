@@ -24,7 +24,9 @@ function fail(message: string): never {
   exitProcess(EXIT_STARTUP);
 }
 
-const USAGE = "usage: main.ts --bundle <dir> [--plugin <module>] [--umask <octal>] [--process-only]";
+// The refusal's text predates --process-only, which is optional and which
+// only the engine passes, so the text stays as it was.
+const USAGE = "usage: main.ts --bundle <dir> [--plugin <module>] [--umask <octal>]";
 const args = process.argv.slice(2);
 const umaskAt = args.indexOf("--umask");
 if (umaskAt >= 0) {

@@ -637,7 +637,8 @@ function writeOwn(k: string | symbol, value: string): boolean {
  * so code there reads, writes and deletes the process's value, as for any
  * claimed variable. The runtime calls it on the welcome, before any
  * invocation. The first names also install the Worker wrappers
- * (installWorkers); with none, the Worker constructors stay Bun's own. */
+ * (installWorkers), when the runtime has not installed them already; with
+ * none, the Worker constructors stay Bun's own. */
 export function hideProcessOnly(names: readonly string[]) {
   if (names.length === 0) return;
   shadow(Object.fromEntries(names.map((k) => [k, ""])));
@@ -656,16 +657,21 @@ let workersInstalled = false;
  * and a worker_threads one gets only the variables that the original
  * object holds, which no claimed variable is.
  *
+ * The runtime installs them when it is made with processOnly (the engine
+ * passed --process-only), before any module of the bundle loads: Bun 1.4.3
+ * fixes the named exports of a built-in module when an ES module first
+ * imports them, and a host-provided module or the plugin can keep a Worker
+ * constructor from its load. Without process-only variables nothing
+ * installs them, and both constructors stay Bun's own.
+ *
  * Each wrapper is a Proxy of the constructor that changes only the
  * arguments of a call inside an invocation, so instanceof, the prototype,
  * the static members and subclasses keep working. The global Worker is
  * replaced, and so is the Worker of the node:worker_threads module object,
- * which require() and a default import return. Bun 1.4.3 fixes the named
- * exports of a built-in module when an ES module first imports them, so a
- * named or namespace import keeps Bun's own worker_threads Worker when the
- * plugin or a host-provided module imported one before the welcome. Such a
- * Worker started without env still gets no process-only variable. */
-function installWorkers() {
+ * which require() and every import then return. The prototype's
+ * constructor, which every instance's constructor is, becomes the wrapper
+ * too, so that it leads to no unwrapped constructor. */
+export function installWorkers() {
   if (workersInstalled) return;
   workersInstalled = true;
   const wrap = (base: unknown): unknown => {
@@ -675,6 +681,9 @@ function installWorkers() {
         return Reflect.construct(target, workerArgs(args), newTarget === proxy ? target : newTarget);
       },
     });
+    const prototype = (base as { prototype?: object }).prototype;
+    const own = prototype ? Object.getOwnPropertyDescriptor(prototype, "constructor") : undefined;
+    if (prototype && own?.value === base && own.configurable) Object.defineProperty(prototype, "constructor", { ...own, value: proxy });
     return proxy;
   };
   const g = globalThis as { Worker?: unknown };

@@ -12,7 +12,7 @@ import nodeProcess from "node:process";
 import { pathToFileURL } from "node:url";
 import { Worker as NodeWorker } from "node:worker_threads";
 import * as wmill from "windmill-client";
-import { dispatch } from "@lib/platform";
+import { dispatch, earlyWorkers } from "@lib/platform";
 
 /** The variables that report() reads. */
 export const NAMES = ["BASE_INTERNAL_URL", "WM_TOKEN", "WM_WORKSPACE", "WL_TEST_PLAIN"];
@@ -78,6 +78,19 @@ async function started() {
   const values = (o: unknown) => pick((n) => (o as Seen)[n]);
   const callback = (start: (done: (e: unknown, out: unknown) => void) => void) =>
     new Promise((resolve, reject) => start((e, out) => (e ? reject(e) : resolve(out))));
+  const early = await earlyWorkers(worker);
+  const webWorker = (W: unknown) =>
+    new Promise((resolve, reject) => {
+      const w = new (W as typeof Worker)(pathToFileURL(worker).href);
+      w.onmessage = (e) => (resolve(e.data), w.terminate());
+      w.onerror = reject;
+    });
+  const nodeWorker = (W: unknown) =>
+    new Promise((resolve, reject) => {
+      const w = new (W as typeof NodeWorker)(worker);
+      w.once("message", (m) => (resolve(m), w.terminate()));
+      w.once("error", reject);
+    });
   const out = (c: cp.ChildProcess) =>
     new Promise((resolve, reject) => {
       let s = "";
@@ -104,20 +117,15 @@ async function started() {
     bunSpawn: text(await new Response(Bun.spawn([bun, child], { stdout: "pipe" }).stdout).text()),
     bunSpawnSync: text(Bun.spawnSync([bun, child]).stdout),
     bunShell: text(await Bun.$`${bun} ${child}`.text()),
-    webWorker: values(
-      await new Promise((resolve, reject) => {
-        const w = new Worker(pathToFileURL(worker).href);
-        w.onmessage = (e) => (resolve(e.data), w.terminate());
-        w.onerror = reject;
-      }),
-    ),
-    nodeWorker: values(
-      await new Promise((resolve, reject) => {
-        const w = new NodeWorker(worker);
-        w.once("message", (m) => (resolve(m), w.terminate()));
-        w.once("error", reject);
-      }),
-    ),
+    webWorker: values(await webWorker(Worker)),
+    nodeWorker: values(await nodeWorker(NodeWorker)),
+    // Through each constructor that an instance's prototype names.
+    webWorkerPrototype: values(await webWorker(Worker.prototype.constructor)),
+    nodeWorkerPrototype: values(await nodeWorker(NodeWorker.prototype.constructor)),
+    // Through the constructors that the host-provided module kept when it
+    // loaded, at the process's start.
+    earlyWebWorker: values(early.web),
+    earlyNodeWorker: values(early.node),
   };
 }
 

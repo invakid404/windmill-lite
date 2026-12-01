@@ -274,7 +274,7 @@ func TestPluginProcessOnlyEnv(t *testing.T) {
 					}
 				}
 			}
-			for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "nodeWorker"} {
+			for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "nodeWorker", "webWorkerPrototype", "nodeWorkerPrototype", "earlyWebWorker", "earlyNodeWorker"} {
 				if m, ok := rep.Started[p]; !ok {
 					t.Errorf("nothing that %s started", p)
 				} else {

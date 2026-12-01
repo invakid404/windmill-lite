@@ -40,6 +40,7 @@ const processOnlyRoots = `roots:
   - flow: f/app/lazy
   - flow: f/app/timer
   - flow: f/native/read
+  - flow: f/native/readts
   - flow: f/bun/read
 host_modules: [../lib/platform.ts]
 `
@@ -279,7 +280,7 @@ func (c processOnlySetup) checkReport(t *testing.T, facade string, rep reportSee
 			}
 		}
 	}
-	for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "nodeWorker"} {
+	for _, p := range []string{"execFileSync", "execSync", "spawnSync", "execFile", "exec", "spawn", "fork", "bunSpawn", "bunSpawnSync", "bunShell", "webWorker", "nodeWorker", "webWorkerPrototype", "nodeWorkerPrototype", "earlyWebWorker", "earlyNodeWorker"} {
 		m, ok := rep.Started[p]
 		if !ok {
 			t.Errorf("the report has nothing that %s started", p)
@@ -421,20 +422,23 @@ func TestHarnessEnvProcessOnly(t *testing.T) {
 		}
 		return res
 	}
+	// native runs the native steps, the //native one and the nativets one.
 	native := func(t *testing.T, rt *Runtime) {
-		var got map[string]*string
-		run(t, rt, "f/native/read", &got)
-		if standIn.take() != nil {
-			t.Error("a native step's run reached the stand-in")
-		}
-		facade := rt.PlatformOrigin()
-		for n, want := range map[string]*string{"BASE_INTERNAL_URL": &facade, "BASE_URL": &facade, "WM_WORKSPACE": &c.workspace, "WL_TEST_PLAIN": nil} {
-			if g := got[n]; (g == nil) != (want == nil) || g != nil && *g != *want {
-				t.Errorf("the native step's %s: %s, want %s", n, shown(g), shown(want))
+		for _, flow := range []string{"f/native/read", "f/native/readts"} {
+			var got map[string]*string
+			run(t, rt, flow, &got)
+			if standIn.take() != nil {
+				t.Errorf("%s: a native step's run reached the stand-in", flow)
 			}
-		}
-		if g := got["WM_TOKEN"]; g == nil || *g == sha256Hex(configured) {
-			t.Errorf("the native step's WM_TOKEN is none or the configured token, not its invocation's")
+			facade := rt.PlatformOrigin()
+			for n, want := range map[string]*string{"BASE_INTERNAL_URL": &facade, "BASE_URL": &facade, "WM_WORKSPACE": &c.workspace, "WL_TEST_PLAIN": nil} {
+				if g := got[n]; (g == nil) != (want == nil) || g != nil && *g != *want {
+					t.Errorf("%s: the native step's %s: %s, want %s", flow, n, shown(g), shown(want))
+				}
+			}
+			if g := got["WM_TOKEN"]; g == nil || *g == sha256Hex(configured) {
+				t.Errorf("%s: the native step's WM_TOKEN is none or the configured token, not its invocation's", flow)
+			}
 		}
 	}
 
@@ -521,9 +525,20 @@ func TestHarnessEnvProcessOnly(t *testing.T) {
 				c.checkClient(t, facade, got, true)
 			})
 			t.Run("e: a timer set at load", func(t *testing.T) {
-				var pid int
-				run(t, rt, "f/app/timer", &pid)
-				file := filepath.Join(timers, fmt.Sprintf("timer-%d.json", pid))
+				var step struct {
+					PID        int
+					Job, Token *string
+				}
+				run(t, rt, "f/app/timer", &step)
+				// The run has returned, so its invocation has settled: only
+				// now may the step's interval read the environment.
+				file := filepath.Join(timers, fmt.Sprintf("timer-%d.json", step.PID))
+				if _, err := os.Stat(file); err == nil {
+					t.Fatal("the timer wrote before its gate opened")
+				}
+				if err := os.WriteFile(filepath.Join(timers, fmt.Sprintf("gate-%d", step.PID)), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
 				deadline := time.Now().Add(30 * time.Second)
 				var b []byte
 				for {
@@ -534,7 +549,7 @@ func TestHarnessEnvProcessOnly(t *testing.T) {
 					time.Sleep(20 * time.Millisecond)
 				}
 				var got struct {
-					Internal, Workspace, Token *string
+					Internal, Workspace, Job, Token *string
 					clientSeen
 				}
 				if err := json.Unmarshal(b, &got); err != nil {
@@ -543,11 +558,18 @@ func TestHarnessEnvProcessOnly(t *testing.T) {
 				if standIn.take() != nil {
 					t.Error("the timer's client reached the stand-in")
 				}
-				if got.Internal != nil || got.Workspace == nil || *got.Workspace != c.workspace || got.Token == nil || *got.Token == sha256Hex(configured) {
-					t.Errorf("the timer read BASE_INTERNAL_URL %s, WM_WORKSPACE %s, the configured token %t; want none, the loading invocation's, false",
-						shown(got.Internal), shown(got.Workspace), got.Token != nil && *got.Token == sha256Hex(configured))
+				if step.Job == nil || step.Token == nil || *step.Token == sha256Hex(configured) {
+					t.Fatalf("the step's own WM_JOB_ID %s, WM_TOKEN the configured one %t", shown(step.Job), step.Token != nil && *step.Token == sha256Hex(configured))
+				}
+				// The loading invocation's own values, after it settled.
+				if got.Internal != nil || got.Workspace == nil || *got.Workspace != c.workspace || got.Job == nil || *got.Job != *step.Job || got.Token == nil || *got.Token != *step.Token {
+					t.Errorf("the timer read BASE_INTERNAL_URL %s, WM_WORKSPACE %s, WM_JOB_ID %s, the loading invocation's token %t; want none and the loading invocation's values",
+						shown(got.Internal), shown(got.Workspace), shown(got.Job), got.Token != nil && *got.Token == *step.Token)
 				}
 				c.checkClient(t, facade, got.clientSeen, false)
+				if got.Client.Token == nil || *got.Client.Token != *step.Token {
+					t.Error("the timer's client did not take the loading invocation's token")
+				}
 			})
 		})
 	})
