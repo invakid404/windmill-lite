@@ -120,8 +120,10 @@ and the plugin file, so a case that breaks its format fails there.
 A flow [fixture](../docs/glossary.md#fixture) is a directory: `fixture.yaml`,
 a `windmill/` sync tree, an optional `setup.yaml`, one `runs/<name>.yaml` per
 run, and `recorded/<name>.json` once the oracle has run it
-([OR-15](../docs/semantics/oracle.md#or-15)). A run gives its `expect`, its
-`claims`, both, or neither, when windmill-lite is compared with its
+([OR-15](../docs/semantics/oracle.md#or-15)). A fixture whose paths Go
+refuses also holds a `go.mod`
+([File names that Go refuses](#file-names-that-go-refuses)). A run gives
+its `expect`, its `claims`, both, or neither, when windmill-lite is compared with its
 recording alone, as `client-api/job-reads-ended`'s run `ended` is.
 
 The format, field by field,
