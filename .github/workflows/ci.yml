@@ -250,7 +250,7 @@ jobs:
         run: echo "WL_BUN=$BUN" >> "$GITHUB_ENV"
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
 
@@ -335,7 +335,7 @@ jobs:
         # Node, as Windmill runs it, and on the Bun harness. Node 24.22.1 is
         # the Node of Windmill 1.862.0's image (WR-50), which pins it
         # exactly since Windmill 1.848.3.
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
 
@@ -512,7 +512,7 @@ jobs:
         # windmill-lite/bun/testing, on the node on the PATH: Node 22, the
         # oldest major the entry supports. It replaces Node 24 on the PATH
         # for the steps after this one only; WL_NODE keeps naming Node 24.
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
 
@@ -844,7 +844,7 @@ jobs:
         run: echo "WL_BUN=$BUN" >> "$GITHUB_ENV"
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
 
@@ -929,7 +929,7 @@ jobs:
         # Node, as Windmill runs it, and on the Bun harness. Node 24.22.1 is
         # the Node of Windmill 1.862.0's image (WR-50), which pins it
         # exactly since Windmill 1.848.3.
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
 
@@ -1082,7 +1082,7 @@ jobs:
         # windmill-lite/bun/testing, on the node on the PATH: Node 22, the
         # oldest major the entry supports. It replaces Node 24 on the PATH
         # for the steps after this one only; WL_NODE keeps naming Node 24.
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.23.5
 
@@ -1419,7 +1419,7 @@ jobs:
         run: echo "WL_BUN=$BUN" >> "$GITHUB_ENV"
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
 
