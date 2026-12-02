@@ -238,13 +238,15 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 	cc := &CodebaseConfig{Folder: cfg.Folder, HostModules: all}
 	mods := make([]HostModule, 0, len(cfg.Modules))
 	graphs := map[string]*importGraph{}
-	// The files of each module's own bundle, by real path: those that it
-	// bundles from their source, not the other listed modules' files, which
-	// load as placeholders there.
+	// The files of each module's own bundle, by their names in its
+	// metafile: those that it bundles from their source, not the other
+	// listed modules' files, which load as placeholders there. A listed
+	// file that esbuild names otherwise (through a symbolic link) counts
+	// as bundled, the reading that builds more modules alone.
 	listedFiles := map[string]bool{}
 	for _, m := range all {
 		if m.Package == "" {
-			listedFiles[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.File)))] = true
+			listedFiles[path.Clean(m.File)] = true
 		}
 	}
 	bundleFiles := map[string]map[string]bool{}
@@ -260,14 +262,10 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 		if err := json.Unmarshal(out.metafile, &mf); err != nil {
 			return nil, fmt.Errorf("bundle: esbuild's metafile: %w", err)
 		}
-		own := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.Key)))
 		bundleFiles[m.ID] = map[string]bool{}
 		for n := range mf.Inputs {
-			if !fileInput(n) {
-				continue
-			}
-			if r := realPath(cc.inputFile(n)); r == own || !listedFiles[r] {
-				bundleFiles[m.ID][r] = true
+			if fileInput(n) && (n == path.Clean(m.Key) || !listedFiles[n]) {
+				bundleFiles[m.ID][n] = true
 			}
 		}
 		res.HostModules[m.ID].HostModules = nonNilStrings(used)
@@ -486,19 +484,19 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 		var unshared []EsbuildHostModule
 		var reasons []string
 		selfLate := map[string]string{} // ID → why
-		lates := lateOf(g)
-		for _, li := range slices.SortedFunc(maps.Keys(lates), func(a, b lateImport) int {
-			return strings.Compare(a.file+"\x00"+a.spec, b.file+"\x00"+b.spec)
-		}) {
-			key := lates[li]
-			id := ids[key]
-			if g.byID[id] != nil && bundleFiles[id][li.file] && selfLate[id] == "" {
-				rel, err := filepath.Rel(cfg.Folder, li.file)
-				if err != nil {
-					rel = li.file
+		for _, m := range g.members {
+			gr := graphs[m.ID]
+			if gr == nil {
+				continue
+			}
+			for _, im := range gr.Imports {
+				if im.Kind != "dynamic-import" || !fileInput(im.From) || !slices.Contains(late[m.ID], im.Host) {
+					continue
 				}
-				selfLate[id] = fmt.Sprintf("%s imports itself with an import() in %s, which a module registered before it in its group imports too, lazily, so in the group's module that import() would go through its late shim",
-					key, filepath.ToSlash(rel))
+				if id := ids[im.Host]; g.byID[id] != nil && bundleFiles[id][im.From] && selfLate[id] == "" {
+					selfLate[id] = fmt.Sprintf("%s imports itself with an import() in %s, which a module registered before it in its group imports too, lazily, so in the group's module that import() would go through its late shim",
+						im.Host, im.From)
+				}
 			}
 		}
 		if len(selfLate) > 0 {
@@ -532,7 +530,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 				failed = true
 				break
 			}
-			stuck, why, err := cc.asyncCycles(shared, o.metafile, o.text)
+			stuck, why, err := cc.asyncCycles(shared, o)
 			if err != nil {
 				return nil, err
 			}
@@ -964,10 +962,23 @@ func (cfg *CodebaseConfig) groupModule(g *hostGroup, shims map[string]string, ex
 				"unsupported: a group of host-provided modules with %d output files (%s); only a single module is supported", len(r.OutputFiles), strings.Join(names, ", "))})
 		}
 		var meta struct {
-			Inputs map[string]json.RawMessage `json:"inputs"`
+			Inputs  map[string]json.RawMessage `json:"inputs"`
+			Outputs map[string]struct {
+				Inputs map[string]struct {
+					BytesInOutput int `json:"bytesInOutput"`
+				} `json:"inputs"`
+			} `json:"outputs"`
 		}
 		if err := json.Unmarshal([]byte(r.Metafile), &meta); err != nil {
 			return nil, all(Problem{"internal", "esbuild's metafile: " + err.Error()})
+		}
+		emitted := map[string]bool{}
+		for _, o := range meta.Outputs {
+			for n, in := range o.Inputs {
+				if in.BytesInOutput > 0 {
+					emitted[n] = true
+				}
+			}
 		}
 		inputs, err := cfg.inputTexts(meta.Inputs)
 		if err != nil {
@@ -980,7 +991,7 @@ func (cfg *CodebaseConfig) groupModule(g *hostGroup, shims map[string]string, ex
 		if err != nil {
 			return nil, all(Problem{"internal", err.Error()})
 		}
-		return &esbuildOutput{text: r.OutputFiles[0].Contents, metafile: mf}, nil
+		return &esbuildOutput{text: r.OutputFiles[0].Contents, metafile: mf, emitted: emitted}, nil
 	}
 	return nil, all(Problem{ProblemBundleFailed, fmt.Sprintf("every candidate name for %s occurs in the bundle's sources", EnvBinding)})
 }

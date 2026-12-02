@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -64,9 +65,38 @@ func TestAsyncInits(t *testing.T) {
 			t.Errorf("the wrapper %q names no input of the metafile %q", n, slices.Sorted(maps.Keys(mf.Inputs)))
 		}
 	}
-	// A wrapper that asyncInits does not match makes it give up.
-	if _, ok := asyncInits([]byte("var init_x = __esm({ async [\"x\"]() {} });\n")); ok {
-		t.Error("asyncInits read a wrapper of another form")
+	// It fails closed on the form: a call of the helper that it does not
+	// match, a second definition of a helper, and a name that two wrappers
+	// give.
+	def := "var __esm = (fn, res, err) => function __init() {};\n"
+	for what, text := range map[string]string{
+		"a wrapper of another form": def + "var init_x = __esm({ async [\"x\"]() {} });\n",
+		"two helpers":               def + "var __esm2 = (fn, res, err) => function __init() {};\n",
+		"a name twice":              def + "var init_x = __esm({\n  \"x.ts\"() {}\n});\nvar init_y = __esm({\n  async \"x.ts\"() {}\n});\n",
+	} {
+		if _, ok := asyncInits([]byte(text)); ok {
+			t.Errorf("asyncInits read %s", what)
+		}
+	}
+	// A module that refers to a global __esm makes esbuild name its helper
+	// __esm2; the wrappers are read under that name.
+	files["lib/global.ts"] = "export const g = typeof __esm;\n"
+	root = writeFolder(t, files)
+	r = api.Build(api.BuildOptions{
+		Stdin:         &api.StdinOptions{Contents: entry.String() + "export const mg = () => import(\"./lib/global.ts\");\n", ResolveDir: root, Loader: api.LoaderJS},
+		AbsWorkingDir: root, Bundle: true, Platform: api.PlatformNode, Format: api.FormatESModule, Target: api.ESNext,
+		Outdir: "/", Write: false, Metafile: true, LogLevel: api.LogLevelSilent,
+	})
+	if len(r.Errors) > 0 {
+		t.Fatal(esbuildMessages(r.Errors))
+	}
+	if !bytes.Contains(r.OutputFiles[0].Contents, []byte("var __esm2 = (fn, res")) {
+		t.Fatalf("esbuild no longer renames its helper:\n%s", r.OutputFiles[0].Contents)
+	}
+	got, ok = asyncInits(r.OutputFiles[0].Contents)
+	want["lib/global.ts"] = false
+	if !ok || !maps.Equal(got, want) {
+		t.Errorf("with the helper renamed: asyncInits = %v, %v; want %v", got, ok, want)
 	}
 	for in, want := range map[string]string{`a\"b`: `a"b`, `\x41\u0042\u{43}`: "ABC", `c\\d`: `c\d`, `\'`: "'"} {
 		if got, err := jsUnquote(in); err != nil || got != want {

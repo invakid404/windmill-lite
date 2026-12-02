@@ -3275,6 +3275,82 @@
     },
     {
       "spec": "D12",
+      "variant": "codebase-outside-await-cycle-helper-in-cycle",
+      "provenance": "policy",
+      "title": "a file of the cycle that refers to a global __esm, which renames esbuild's wrapper helper, still lets the build see the cycle wait for itself",
+      "note": "As codebase-outside-await-cycle, with y reading typeof __esm. esbuild then names its helper __esm2; the build reads the wrappers by the helper that the output defines, and an ES module of the cycle without a wrapper would count as async.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\n",
+          "../lib/x.ts": "import './slow.ts';\nimport { y } from './y.ts';\nexport const x = 'x';\nexport const xy = () => x + y;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\nexport const y = typeof __esm === 'undefined' ? 'y' : 'Y';\nexport const yx = () => y + x;\n",
+          "../lib/slow.ts": "await Promise.resolve();\nexport const slow = true;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xy"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-await-cycle-helper-outside",
+      "provenance": "policy",
+      "title": "a file outside the cycle that refers to a global __esm still lets the build see the cycle wait for itself",
+      "note": "As codebase-outside-await-cycle-helper-in-cycle, with a, outside the cycle, reading typeof __esm.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\nexport const helper = typeof __esm;\n",
+          "../lib/x.ts": "import './slow.ts';\nimport { y } from './y.ts';\nexport const x = 'x';\nexport const xy = () => x + y;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\nexport const y = 'y';\nexport const yx = () => y + x;\n",
+          "../lib/slow.ts": "await Promise.resolve();\nexport const slow = true;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xy"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
       "variant": "codebase-outside-await-cycle-entry",
       "provenance": "policy",
       "title": "a host-provided module that awaits a file at its top level and is imported back by another of its files is built as a bundle of its own, which loads",

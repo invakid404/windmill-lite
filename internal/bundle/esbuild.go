@@ -809,6 +809,9 @@ type esbuildOutput struct {
 	// list.
 	exports  []string
 	commonJS bool
+	// emitted are the inputs that hold bytes of the output, by their names
+	// in the metafile (a group's module only).
+	emitted map[string]bool
 }
 
 // esbuild runs one build of a codebase script: the CLI's options plus,

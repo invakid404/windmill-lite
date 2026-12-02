@@ -1,10 +1,10 @@
 package bundle
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -76,27 +76,38 @@ func readCycleGraph(folder string, metafile json.RawMessage) (*cycleGraph, error
 		return nil, fmt.Errorf("bundle: esbuild's metafile: %w", err)
 	}
 	g := &cycleGraph{inputs: mf.Inputs, nodes: slices.Sorted(maps.Keys(mf.Inputs)), edges: map[string][]string{}, static: map[string][]string{}}
-	byReal := map[string]string{}        // real path → input, of the inputs that are files
 	inNamespace := map[string][]string{} // path in its namespace → inputs of a plugin's namespace
 	for _, n := range g.nodes {
 		if namespaced(n) {
 			_, p, _ := strings.Cut(n, ":")
 			inNamespace[p] = append(inNamespace[p], n)
-			continue
-		}
-		if fileInput(n) {
-			full := n
-			if !filepath.IsAbs(full) {
-				full = filepath.Join(folder, filepath.FromSlash(n))
-			}
-			byReal[realPath(full)] = n
 		}
 	}
+	// The inputs by real path, made only when an absolute path names no
+	// input by its path relative to folder.
+	var byReal map[string]string
 	input := func(p string) (string, bool) {
 		if _, ok := mf.Inputs[p]; ok {
 			return p, true
 		}
 		if filepath.IsAbs(p) {
+			if rel, err := filepath.Rel(folder, p); err == nil {
+				if n := filepath.ToSlash(rel); hasInput(mf.Inputs, n) {
+					return n, true
+				}
+			}
+			if byReal == nil {
+				byReal = map[string]string{}
+				for _, n := range g.nodes {
+					if fileInput(n) {
+						full := n
+						if !filepath.IsAbs(full) {
+							full = filepath.Join(folder, filepath.FromSlash(n))
+						}
+						byReal[realPath(full)] = n
+					}
+				}
+			}
 			if n, ok := byReal[realPath(p)]; ok {
 				return n, true
 			}
@@ -134,8 +145,8 @@ func readCycleGraph(folder string, metafile json.RawMessage) (*cycleGraph, error
 // When no module of g reaches one, but the build has one, every module of
 // g is returned. A listed module that is not one of g's loads as its shim,
 // and its wrapper says so. Only a build with a cycle reads text.
-func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, text []byte) (stuck map[string]bool, why string, err error) {
-	gr, err := readCycleGraph(cfg.Folder, metafile)
+func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, out *esbuildOutput) (stuck map[string]bool, why string, err error) {
+	gr, err := readCycleGraph(cfg.Folder, out.metafile)
 	if err != nil {
 		return nil, "", err
 	}
@@ -153,9 +164,18 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, t
 	if len(cycles) == 0 {
 		return nil, "", nil
 	}
-	async, ok := asyncInits(text)
+	// Which files are async, from the wrappers of the emitted module. It
+	// fails closed: a wrapper that names no input, or an ES module that a
+	// cycle reaches, which the output holds and which has no wrapper, is
+	// doubt, which counts every file of a cycle as async.
+	async, ok := asyncInits(out.text)
 	for n := range async {
 		if _, known := gr.inputs[n]; !known {
+			ok = false
+		}
+	}
+	for _, n := range closure(slices.Sorted(maps.Keys(cycle)), edges) {
+		if _, wrapped := async[n]; !wrapped && n != "<stdin>" && out.emitted[n] && gr.inputs[n].Format != "cjs" {
 			ok = false
 		}
 	}
@@ -199,16 +219,27 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, t
 		why = fmt.Sprintf("the files %s import each other, and esbuild loads %s asynchronously, since it awaits at its top level, so their group's module would wait for itself while it loads",
 			strings.Join(shown, ", "), waits)
 	}
-	// The input of each module's own file.
-	byReal := map[string]string{}
-	for _, n := range nodes {
-		if fileInput(n) {
-			byReal[realPath(cfg.inputFile(n))] = n
+	// The input of each module's own file: its key, or the input of its
+	// real path.
+	var byReal map[string]string
+	inputOf := func(key string) (string, bool) {
+		if hasInput(gr.inputs, path.Clean(key)) {
+			return path.Clean(key), true
 		}
+		if byReal == nil {
+			byReal = map[string]string{}
+			for _, n := range nodes {
+				if fileInput(n) {
+					byReal[realPath(cfg.inputFile(n))] = n
+				}
+			}
+		}
+		n, ok := byReal[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(key)))]
+		return n, ok
 	}
 	stuck = map[string]bool{}
 	for _, m := range g.members {
-		start, ok := byReal[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.Key)))]
+		start, ok := inputOf(m.Key)
 		if !ok || slices.ContainsFunc(closure([]string{start}, edges), func(n string) bool { return bad[n] }) {
 			stuck[m.ID] = true
 		}
@@ -221,27 +252,47 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, t
 	return stuck, why, nil
 }
 
-// esmWrapper matches the start of a module that esbuild 0.28.2 wraps in a
-// function evaluated once (its __esm helper), in its unminified output:
+// esmHelper matches the definition of esbuild 0.28.2's helper that wraps a
+// module in a function evaluated once, in its unminified output:
 //
-//	var init_x = __esm({
-//	  async "../lib/x.ts"() {
+//	var __esm = (fn, res, err) => function __init() {
 //
-// The method's name is the module's name in the metafile, a string in
-// double or single quotes, or an identifier; async marks a function that
-// esbuild made async, for a top-level await in the module or in what it
-// imports statically.
-var esmWrapper = regexp.MustCompile(`__esm\(\{\s*(async\s+)?(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|([A-Za-z_$][A-Za-z0-9_$]*))\s*\(\)\s*\{`)
+// esbuild names it __esm, or __esm2 and so on when a module of the build
+// refers to a global __esm.
+var esmHelper = regexp.MustCompile(`(?m)^var (__esm[0-9]*) = \(fn, res\b`)
+
+// esmName is the name of a wrapped module: a string in double or single
+// quotes, or an identifier.
+const esmName = `(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|([A-Za-z_$][A-Za-z0-9_$]*))`
 
 // asyncInits reads the module that esbuild emitted, text, and returns, by
 // the metafile's name of each module that esbuild wrapped, whether it made
-// the module's function async. ok is false when it cannot read them all:
-// the text holds a wrapper (`__esm({`) that esbuildWrapper does not match,
-// or a name that does not decode. TestAsyncInits pins the form.
+// the module's function async: for a top-level await in the module, dead
+// code included, or in what it imports statically. A wrapper reads
+//
+//	var init_x = <helper>({
+//	  async "../lib/x.ts"() {
+//
+// where <helper> is the name that the one definition of the helper
+// (esmHelper) gives. ok is false when it cannot read them all: more than
+// one definition, a call of the helper that the form does not match, a
+// name that does not decode, or a name that two wrappers give. A text
+// without a definition wraps no module. TestAsyncInits pins the form.
 func asyncInits(text []byte) (async map[string]bool, ok bool) {
 	async = map[string]bool{}
-	matches := esmWrapper.FindAllSubmatch(text, -1)
-	if len(matches) != bytes.Count(text, []byte("__esm({")) {
+	defs := esmHelper.FindAllSubmatch(text, -1)
+	switch len(defs) {
+	case 0:
+		return async, true
+	case 1:
+	default:
+		return async, false
+	}
+	helper := regexp.QuoteMeta(string(defs[0][1]))
+	wrapper := regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])` + helper + `\(\{\s*(async\s+)?` + esmName + `\s*\(\)\s*\{`)
+	calls := regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])` + helper + `\(`)
+	matches := wrapper.FindAllSubmatch(text, -1)
+	if len(matches) != len(calls.FindAllIndex(text, -1)) {
 		return async, false
 	}
 	for _, m := range matches {
@@ -255,9 +306,18 @@ func asyncInits(text []byte) (async map[string]bool, ok bool) {
 				name = n
 			}
 		}
+		if _, twice := async[name]; twice {
+			return async, false
+		}
 		async[name] = m[1] != nil
 	}
 	return async, true
+}
+
+// hasInput reports whether inputs names n.
+func hasInput(inputs map[string]cycleInput, n string) bool {
+	_, ok := inputs[n]
+	return ok
 }
 
 // jsUnquote decodes the body of a JavaScript string literal: the escapes

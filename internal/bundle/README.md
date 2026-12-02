@@ -847,14 +847,21 @@ The build has these steps:
      which of them are async (`asyncInits`: the wrappers that it marks
      async). A cycle with an async file is the shape. Only a build with a
      cycle reads the emitted module.
+   - `asyncInits` finds the wrapper helper by its one definition, which
+     esbuild names `__esm`, or `__esm2` and on when a module refers to a
+     global `__esm`, and reads every call of it.
+   - Doubt counts every file of a cycle as async: a second definition, a
+     call of another form, a name that does not decode, that two wrappers
+     give or that is no input. So is an ES module that a cycle reaches,
+     which the output holds (its bytes in the metafile's outputs) without
+     a wrapper.
    - The graph counts an import by the input that its path names, an
      external one included: esbuild records an inject file's import with
      its absolute path, or a plugin module's without its namespace, marked
      external. An import that names no input adds no edge.
    - A file is async as the build loaded it: an await in dead code that
      esbuild keeps makes it async, and a listed module that is not of the
-     group loads as its shim, which is not. Wrappers that the build cannot
-     read make every file of a cycle async.
+     group loads as its shim, which is not.
    - A file whose name holds a colon is a file: only the build's own
      plugin namespaces (`namespaced`) mark a module that is not one.
    - The modules that reach such a cycle are built each as a bundle of its
@@ -1247,7 +1254,8 @@ finding with a case file is a case, or is listed in `deferred.json`.
 - **Top-level await in a cycle.** A module whose files import each other
   through a file that awaits at its top level is built as a bundle of its
   own, with a warning, and loads. The await may be in dead code, or in an
-  inject file, or in a file whose name holds a colon.
+  inject file, or in a file whose name holds a colon, and a module may
+  refer to a global `__esm`.
 - **Sharing stays** for the rest of such a module's group, for modules
   that import an awaiting file without a cycle, and for a cycle that
   reaches only a listed module of another group that awaits.
@@ -1294,7 +1302,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's, else the first entry's. A deeper carve-out wins over a shallower catch-all, in either order, also at the filesystem root's child against the root. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
 | `outside_test.go` | `TestBuildOutsideHostModuleSymlink` | Two listed modules whose keys name one file, the second through a symbolic link. The registry holds one instance under both keys, which the step reads from it, with the copies registered and with the sources, as in host mode | `WL_BUN` |
 | `outside_test.go` | `TestGroupCopyRegistration` | The harness runtime's `registerHostModules` on a bundle with a group's module, and a module that a cycle through top-level await keeps out of it. Each registry entry is shaped as a namespace object, and reads a binding that the module reassigns | `WL_BUN` |
-| `asynccycle_test.go` | `TestAsyncInits`, `TestComponents` | The form of esbuild 0.28.2's wrapped modules that the check reads, and which it marks async: dead-code awaits, a static import of an async module, names with a colon or a quote. The cycles | |
+| `asynccycle_test.go` | `TestAsyncInits`, `TestComponents` | The form of esbuild 0.28.2's wrapped modules that the check reads, and which it marks async: dead-code awaits, a static import of an async module, names with a colon or a quote. Its helper renamed for a module that refers to a global `__esm`. Doubt on a second helper, a wrapper of another form, a name twice. The cycles | |
 | `asynccycle_test.go` | `TestReadCycleGraph` | How esbuild 0.28.2 records each import of a group's module: an inject file's and the env rewrite's support module's, external, by absolute path or without the namespace. Also a late shim and its CommonJS module, a `require()` of an ES module, and an elided TypeScript import, which adds no edge | |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |

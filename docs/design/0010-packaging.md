@@ -418,8 +418,20 @@ the host was a compiled Bun executable.
      code, such as `if (false)`, which esbuild keeps in an ES module, makes
      a file async, as does an inject file that awaits. A listed module of
      another group, or of the Bun build, loads as its shim, which is not
-     async. An emitted module whose wrappers the build cannot read counts
-     every file of a cycle as async.
+     async.
+   - **It fails closed on the output's form.** It finds esbuild's wrapper
+     helper by its one definition, whatever esbuild names it (`__esm`, or
+     `__esm2` when a module refers to a global `__esm`), and reads every
+     call of it. A second definition, a call that it cannot read, a name
+     that two wrappers give, or an ES module that the output holds and a
+     cycle reaches but that has no wrapper is doubt. Doubt counts every
+     file of a cycle as async.
+   - **Where it falls back in practice.** The common shape is a module
+     whose files import each other and reach one that awaits while it
+     loads, such as a database module whose top level awaits its
+     connection, imported by models that import each other. There sharing
+     would help most, but those modules are built alone, as before groups,
+     and the build warns.
    - **An inject file's import** of every module counts as an edge:
      esbuild records it with the file's absolute path, marked external.
    - **The modules that reach such a cycle** are each built as a bundle of
@@ -437,6 +449,12 @@ the host was a compiled Bun executable.
      effects again. Each instance costs its code and heap again in every
      harness process, and the time to register it before the harness says
      hello ([benchmarks](../benchmarks.md#host-provided-modules-at-start-up)).
+   - **What one instance changes.** A package that refuses to be set up
+     twice now fails where two copies of a group each set it up, at the
+     second copy's load: for example a client whose initialisation throws
+     when an app of that name exists. Copies built one by one each held an
+     instance of their own, so each set up its own. Host mode, with one
+     module graph, fails the same way.
    - **Steps are unchanged.** A step's bundle still inlines its own
      packages and reaches listed modules only through their shims. So a
      step never shares a package instance with a copy, and
