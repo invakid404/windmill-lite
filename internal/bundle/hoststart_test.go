@@ -70,6 +70,9 @@ func BenchmarkHostModuleStart(b *testing.B) {
 			if err != nil {
 				b.Fatalf("Build: %v", err)
 			}
+			if len(res.Warnings) > 0 {
+				b.Fatalf("the modules share no group: %q", res.Warnings)
+			}
 			var provided int64
 			err = filepath.WalkDir(filepath.Join(out, "scripts", "bun", "provided"), func(p string, d os.DirEntry, err error) error {
 				if err != nil || d.IsDir() {

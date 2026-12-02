@@ -345,7 +345,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 			byKey[m.Key] = m
 		}
 	}
-	warnings := slices.Concat(bres.Warnings, cres.Warnings)
+	warnings := slices.Concat(bres.Warnings, ores.Warnings, cres.Warnings)
 	for _, e := range codebase {
 		if meta := cres.Scripts[e.ID]; meta != nil {
 			warnings = append(warnings, sharedDependencies(e.ID, meta, byKey, listed)...)

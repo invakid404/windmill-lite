@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -296,18 +297,22 @@ func TestLoaderFor(t *testing.T) {
 
 // TestBuildOutsideHostModuleSymlink checks two host-provided modules whose
 // keys name one file, the second through a symbolic link: esbuild builds
-// them as one module of their group, so both keys register its one
-// instance, and a step that imports it through either key reads that
-// instance, as a host's module graph, which follows the link, holds one.
+// them as one module of their group, so the registry holds one instance
+// under both keys, as a host's module graph, which follows the link, does.
+// The step reads the registry itself, since its imports of both files
+// resolve to one shim whatever the registry holds.
 func TestBuildOutsideHostModuleSymlink(t *testing.T) {
 	bun := bunPath(t)
 	dir := writeFolder(t, map[string]string{
 		"lib/real.ts": "export const state = { id: Math.random() };\n",
 		"windmill/wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" +
 			"  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
-		"windmill/f/cb/s.ts": "import { state as a } from \"../../../lib/real.ts\";\n" +
-			"import { state as b } from \"../../../lib/alias.ts\";\n" +
-			"export function main() { return [a === b, typeof a.id]; }\n",
+		"windmill/f/cb/s.ts": "import { state } from \"../../../lib/real.ts\";\n" +
+			"export function main() {\n" +
+			"  const reg = globalThis[Symbol.for(\"windmill-lite.hostModules\")];\n" +
+			"  const a = reg.get(\"../lib/real.ts\"), b = reg.get(\"../lib/alias.ts\");\n" +
+			"  return [a.state === b.state, a.state === state, typeof a.state.id];\n" +
+			"}\n",
 	})
 	if err := os.Symlink("real.ts", filepath.Join(dir, "lib", "alias.ts")); err != nil {
 		t.Skipf("no symbolic link: %v", err)
@@ -337,8 +342,74 @@ func TestBuildOutsideHostModuleSymlink(t *testing.T) {
 		register [][2]string
 	}{{"copies", register}, {"host", host}} {
 		got := runModules(t, bun, nil, r.register, []call{{Module: step, Export: "main"}})
-		if got[0].Error != nil || !jsonEqual(t, got[0].Result, json.RawMessage(`[true, "number"]`)) {
-			t.Errorf("%s: %s (error %v), want [true, \"number\"]", r.name, got[0].Result, got[0].Error)
+		if got[0].Error != nil || !jsonEqual(t, got[0].Result, json.RawMessage(`[true, true, "number"]`)) {
+			t.Errorf("%s: %s (error %v), want [true, true, \"number\"]", r.name, got[0].Result, got[0].Error)
+		}
+	}
+}
+
+// groupDriver registers a bundle's copies with the harness runtime's own
+// registerHostModules, from the bundle's manifest, and describes what the
+// registry holds for key: its shape, its names, and a binding that the
+// module reassigns, read before and after.
+const groupDriver = `import { readFileSync } from "node:fs";
+import { HOST_MODULES, registerHostModules } from %s;
+export async function check(bundle: string, key: string) {
+  await registerHostModules(bundle, JSON.parse(readFileSync(bundle + "/manifest.json", "utf8")));
+  const e = (globalThis as any)[HOST_MODULES].get(key);
+  const before = e.mode;
+  e.configure("set");
+  const own = await import(import.meta.url);
+  return [Object.prototype.toString.call(e), Object.getPrototypeOf(e) === Object.getPrototypeOf(own), Object.isExtensible(e), Object.keys(e), before, e.mode];
+}
+`
+
+// TestGroupCopyRegistration registers the copies of a group that esbuild
+// built with the harness runtime's registerHostModules, on the bundle's
+// manifest: the registry holds a view of each module shaped as its
+// namespace would be (the prototype of Bun's namespace objects, the tag,
+// sorted names, closed), whose reads follow a binding that the module
+// reassigns. The module that a cycle through top-level await keeps out of
+// the group is a bundle of its own, registered by its namespace, with the
+// same shape.
+func TestGroupCopyRegistration(t *testing.T) {
+	bun := bunPath(t)
+	reassign := "let mode = 'unset';\nexport function configure(m: string) { mode = m; }\nexport const zeta = 1;\nexport { mode };\n"
+	dir := writeFolder(t, map[string]string{
+		"lib/a.ts": reassign,
+		"lib/b.ts": "import './c.ts';\n" + reassign,
+		"lib/c.ts": "import './d.ts';\nexport const c = 1;\n",
+		"lib/d.ts": "await Promise.resolve();\nimport './c.ts';\nexport const d = 1;\n",
+		"windmill/wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" +
+			"  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+		"windmill/f/cb/s.ts": "import { mode } from \"../../../lib/a.ts\";\nexport function main() { return mode; }\n",
+	})
+	cfg := Config{
+		Folder:         filepath.Join(dir, "windmill"),
+		Contract:       []byte("roots:\n  - {script: f/cb/s}\nhost_modules: [../lib/a.ts, ../lib/b.ts]\n"),
+		EngineVersion:  fixtureEngine,
+		Bun:            bun,
+		Helper:         repoPath(t, "harnesses/bun/build/main.ts"),
+		HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
+		Out:            filepath.Join(t.TempDir(), "bundle"),
+		Work:           t.TempDir(),
+	}
+	res := build(t, cfg)
+	if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], WarningHostModulesUnshared+": ") || !strings.Contains(res.Warnings[0], "../lib/b.ts") {
+		t.Fatalf("warnings %q, want one %s naming ../lib/b.ts", res.Warnings, WarningHostModulesUnshared)
+	}
+	if _, ok := res.Manifest.Files["scripts/bun/provided/groups/0.mjs"]; !ok {
+		t.Errorf("the bundle has no group module: %q", sortedKeys(res.Manifest.Files))
+	}
+	driver := filepath.Join(t.TempDir(), "driver.ts")
+	if err := os.WriteFile(driver, []byte(fmt.Sprintf(groupDriver, jsonString(repoPath(t, "harnesses/bun/runtime/runtime.ts")))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"../lib/a.ts", "../lib/b.ts"} {
+		got := runModules(t, bun, nil, nil, []call{{Module: driver, Export: "check", Args: []any{cfg.Out, key}}})
+		want := `["[object Module]", true, false, ["configure", "mode", "zeta"], "unset", "set"]`
+		if got[0].Error != nil || !jsonEqual(t, got[0].Result, json.RawMessage(want)) {
+			t.Errorf("%s: %s (error %v), want %s", key, got[0].Result, deref(got[0].Error), want)
 		}
 	}
 }

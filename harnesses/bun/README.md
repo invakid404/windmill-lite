@@ -1002,12 +1002,12 @@ defines the frames, and
   its group's module, `scripts/bun/provided/groups/<n>.mjs`, by a relative
   path. So the copies of a group share one instance of each package that
   they import.
-- **What the registry holds.** Such a copy exports the object that holds
-  its module's exports as `windmill-lite.exports` (`COPY_EXPORTS`), and
-  `registerHostModules` registers that object in place of the copy's
-  namespace. Its properties read the module's bindings, so a binding that
-  the module reassigns later reads its new value. Another copy is
-  registered by its namespace.
+- **What the registry holds.** Such a copy exports a view of its module's
+  exports as `windmill-lite.exports` (`COPY_EXPORTS`), and
+  `registerHostModules` registers that view in place of the copy's
+  namespace. The view is shaped as a namespace object, and reads the
+  module's bindings, so a binding that the module reassigns later reads
+  its new value. Another copy is registered by its namespace.
 - **Order.** `main.ts` makes the runtime before it registers the copies,
   so every process-wide hook, the process scope included, is in place
   when they load.

@@ -328,6 +328,13 @@ type Warning struct {
 // the process with different configuration (ADR 0010).
 const WarningSharedDependency = "host_module_shared_dependency"
 
+// WarningHostModulesUnshared: host-provided modules that esbuild builds
+// are each built as a bundle of their own, sharing no package with the
+// other modules of their group, because the group's module could not
+// finish loading: an import cycle among its files reaches a file that
+// uses top-level await (ADR 0010).
+const WarningHostModulesUnshared = "host_module_unshared"
+
 // WarningNativeImport: a native-boundary script imports a module the native
 // runtime cannot load, so the step fails when it runs (WR-40, D5).
 const WarningNativeImport = "native_import_unavailable"
