@@ -194,10 +194,9 @@ the host was a compiled Bun executable.
      registered, every `import()` of it rejects with
      `host-provided module not registered: <key> (…)`, and so does every
      read of its values. Once it is registered, both work.
-   - **Except within a group** of copies that esbuild builds (item 3):
-     there the importer reaches the module directly, as in host mode. An
-     `import()` that runs before the module registers loads it then, and
-     its registration later finds it loaded.
+   - **Within a group** of copies that esbuild builds (item 3) too, the
+     `import()` that the order sets aside goes through the late shim.
+     Every other import of the module there reaches it directly.
    - **The late shim's `then`:** an `import()` reads `then` on the
      namespace it resolves to, and the late shim answers it from the
      registry: the module's own `then`, or none. So an `import()` made only
@@ -358,21 +357,33 @@ the host was a compiled Bun executable.
      loads its module from the group's module. So a process that
      registers the copies holds one instance of each package and file
      among a group's copies, as the host's one module graph does.
+   - **What the registry holds.** A copy exports the object that the
+     group's module gives for its module, under the name
+     `windmill-lite.exports`, and the harness registers that object in
+     place of the copy's namespace. Its properties read the module's
+     bindings, as a namespace does. So a binding that the module exports
+     by name and reassigns later, which the build does not detect, reads
+     its new value in a step that loads after the reassignment.
+   - **Two keys for one file,** the second through a symbolic link, are
+     one module of the group, which both keys register, as a host's
+     module graph that follows the link holds one.
    - **Within a group,** modules import each other directly. The modules
      of other groups, and the copies that the Bun build makes, are
-     reached through their shims, in the order of item 1, with late shims
-     where it sets an import aside. So the order, the late shims and
-     `host_module_cycle` keep their meaning between groups.
+     reached through their shims, in the order of item 1.
+   - **An `import()` that the order sets aside,** within a group or
+     between groups, goes through the late shim of the module that it
+     imports, as in a copy built alone. Only that `import()` does: the
+     build matches it by its file and specifier, so another import of the
+     module, or an `export *` of it, keeps the module itself or its shim.
    - **The order** is decided as before, from a bundle of each module with
-     every other listed module left out. So a cycle of load-time imports
-     within a group is refused too.
+     every other listed module left out. So the order, the late shims and
+     `host_module_cycle` keep their meaning, within a group and between
+     groups.
    - **When a module loads.** esbuild wraps each module of the group's
      module in a function that evaluates it once, after its own imports,
-     in their order. A module loads when its copy registers it, or earlier
-     when a module of its group imports it.
-   - **An earlier load** comes only from an `import()` inside a function
-     that runs before the module's registration: it loads the module then,
-     as in host mode. A static import of it comes after it in the order.
+     in their order. Every module loads when its copy registers it: an
+     import of it comes from a module after it in the order, or is an
+     `import()` set aside, which goes through its late shim.
    - **Why one build.** A copy that is a bundle of its own inlines every
      package and file that it imports. Two such copies that import one
      package each hold an instance of it, with its own state, classes and
@@ -391,22 +402,24 @@ the host was a compiled Bun executable.
      plugin and the copies that the Bun build makes are built as before.
    - **Locations.** A stack trace, and `import.meta.url` in a module of a
      group, name the group's module, not the module's copy.
-   - **A load that fails stays failed.** esbuild's wrapper keeps the
-     error of a module whose evaluation threw, as an ES module does.
-   - So when an `import()` loads a module of a group before its
-     registration, and that module imports a module of another group that
-     is not registered yet, it fails to load, and its own registration
-     fails later too. With one copy per module, only the early `import()`
-     would fail.
-   - **A cycle through top-level `await`.** esbuild's wrapper does not wait
-     for a module that a cycle reaches again while that module is still
-     loading. So a group's module can finish loading where host mode never
-     does. Bun 1.4.3 never finishes loading two modules whose top-level
-     `await` waits for each other through an `import()` (D12 case
-     `lazy-read-while-a-module-loads-outside`).
+   - **Bindings read before they are set.** esbuild's bundle declares a
+     module's top-level `let` and `const` bindings with `var`, in a
+     group's module as in a copy built alone. So a cycle among the files of
+     a group that reads such a binding before its module has set it reads
+     `undefined`, where an ES module, as in host mode, throws a
+     `ReferenceError` (measured on esbuild 0.28.2 and Bun 1.4.3).
    - Rejected: one copy per module, each a bundle of its own, for the
      reasons above. A longer wait for the harness's hello shortens none of
      them.
+   - Rejected: an `import()` set aside within a group that loads its
+     module directly, as host mode does. Run while the modules register,
+     it would load the module before its copy registers it, and before the
+     modules of other groups that the module imports. The module would
+     then fail to load for good, its registration with it, and the
+     harness would not start where copies built one by one start.
+   - Rejected: a copy that re-exports its module's names. Each name would
+     hold the value it had when the copy loaded, so a binding that the
+     module reassigns later would read its old value from the registry.
    - Rejected: one build of the group with esbuild's code splitting, one
      entry point per module, and the shared code in chunks. esbuild
      evaluates a chunk that an entry imports before the entry's own

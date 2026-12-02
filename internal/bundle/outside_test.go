@@ -293,3 +293,52 @@ func TestLoaderFor(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildOutsideHostModuleSymlink checks two host-provided modules whose
+// keys name one file, the second through a symbolic link: esbuild builds
+// them as one module of their group, so both keys register its one
+// instance, and a step that imports it through either key reads that
+// instance, as a host's module graph, which follows the link, holds one.
+func TestBuildOutsideHostModuleSymlink(t *testing.T) {
+	bun := bunPath(t)
+	dir := writeFolder(t, map[string]string{
+		"lib/real.ts": "export const state = { id: Math.random() };\n",
+		"windmill/wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" +
+			"  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+		"windmill/f/cb/s.ts": "import { state as a } from \"../../../lib/real.ts\";\n" +
+			"import { state as b } from \"../../../lib/alias.ts\";\n" +
+			"export function main() { return [a === b, typeof a.id]; }\n",
+	})
+	if err := os.Symlink("real.ts", filepath.Join(dir, "lib", "alias.ts")); err != nil {
+		t.Skipf("no symbolic link: %v", err)
+	}
+	cfg := Config{
+		Folder:         filepath.Join(dir, "windmill"),
+		Contract:       []byte("roots:\n  - {script: f/cb/s}\nhost_modules: [../lib/real.ts, ../lib/alias.ts]\n"),
+		EngineVersion:  fixtureEngine,
+		Bun:            bun,
+		Helper:         repoPath(t, "harnesses/bun/build/main.ts"),
+		HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
+		Out:            filepath.Join(t.TempDir(), "bundle"),
+		Work:           t.TempDir(),
+	}
+	res := build(t, cfg)
+	var register, host [][2]string
+	for _, h := range res.Manifest.HostModules {
+		register = append(register, [2]string{h.Key, filepath.Join(cfg.Out, "scripts", "bun", "provided", filepath.FromSlash(h.ID)+".mjs")})
+		host = append(host, [2]string{h.Key, filepath.Join(cfg.Folder, filepath.FromSlash(h.Key))})
+	}
+	if len(register) != 2 {
+		t.Fatalf("manifest host modules %+v, want two", res.Manifest.HostModules)
+	}
+	step := filepath.Join(cfg.Out, "scripts", "bun", "f", "cb", "s.cjs")
+	for _, r := range []struct {
+		name     string
+		register [][2]string
+	}{{"copies", register}, {"host", host}} {
+		got := runModules(t, bun, nil, r.register, []call{{Module: step, Export: "main"}})
+		if got[0].Error != nil || !jsonEqual(t, got[0].Result, json.RawMessage(`[true, "number"]`)) {
+			t.Errorf("%s: %s (error %v), want [true, \"number\"]", r.name, got[0].Result, got[0].Error)
+		}
+	}
+}

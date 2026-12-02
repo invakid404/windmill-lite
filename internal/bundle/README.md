@@ -794,7 +794,12 @@ The build has these steps:
      CommonJS placeholder there, and a group is built again until the
      names that it took settle.
    - Only an `export *` of a module of another group changes them, and
-     that is a load-time import, which the order puts first.
+     that is a load-time import, which the order puts first. Each round
+     carries the names one step along a chain of such re-exports, so the
+     build allows a round per module, and fails with a problem on the
+     item `host modules` if they still change.
+   - Two keys whose files are one file, through a symbolic link, are one
+     entry point, and both get its names.
 5. **The group's module** (`groupModule`). A second build of each group,
    without code splitting, into `scripts/bun/provided/groups/<n>.mjs`,
    with the env rewrite under a binding that none of the group's inputs
@@ -804,14 +809,20 @@ The build has these steps:
    - esbuild holds each module of the group, and each package and file
      that they import, once. It wraps each in a function that evaluates it
      once, after its imports in their order.
-   - A module of another group that a module of the group imports lazily
-     and registers after resolves to its late shim (`LateShim`).
+   - Each `import()` that the order sets aside resolves to the late shim
+     (`LateShim`) of the module that it imports, whether that module is
+     of the group or not (`lateImportsPlugins`). The build matches it by
+     its file and specifier, from the import graphs of step 2, so every
+     other import of that module resolves as before.
 6. **The copies** (`GroupCopy`). Each module's copy,
    `scripts/bun/provided/<id>.mjs`, imports its loader from the group's
-   module by a relative path, awaits it, and exports the module's names.
-   A process that registers the copies therefore holds one instance of
-   each module, package and file of a group, as the host's one module
-   graph does.
+   module by a relative path, awaits it, and exports what it gives, the
+   object that holds the module's exports, as `windmill-lite.exports`
+   (`CopyExports`). A harness registers that object, whose properties
+   read the module's bindings, in place of the copy's namespace.
+   - A process that registers the copies therefore holds one instance of
+     each module, package and file of a group, as the host's one module
+     graph does, and no module loads before its copy registers it.
    - An error located in a module's own file is that module's problem; an
      error elsewhere is a problem of every module of the group.
    - Why the code that runs is not split into chunks, and what else was
@@ -962,12 +973,11 @@ re-exports each name from a CommonJS module whose getters read the
 registry on every read. Late shims are inlined into the copies, and no
 file of the bundle holds one alone.
 
-- **Within a group** of modules that esbuild builds there is no late
-  import: the importer reaches the module directly. An `import()` that
-  runs before the module registers loads it then, as in host mode.
-- **Between groups,** a group's module takes a module's late shim in
-  place of its shim for every import of it, when one module of the group
-  imports it late.
+- **In a group** of modules that esbuild builds, within it or between
+  groups, the group's module resolves each late `import()` to the late
+  shim, matched by its file and specifier. Every other import of the
+  module keeps the module itself, or its shim, so only that `import()`
+  sees the late shim's `then` export.
 
 - **Before and after registration.** Before the module registers, an
   `import()` of it and a read of its values throw
@@ -1188,7 +1198,12 @@ finding with a case file is a case, or is listed in `deferred.json`.
 - **Steps and other groups.** A step that imports the package directly
   keeps its own instance. Modules of two groups, from two codebase entries
   whose settings differ, keep the order, the late shims and the cycle
-  refusal between them.
+  refusal between them. A late `import()` run while a group registers
+  rejects without stopping the registration, and a chain of `export *`
+  that crosses between groups at every link gives every name.
+- **Reassigned exports.** A binding that a listed module exports by name
+  and reassigns later, from a step or from the host plugin's load, reads
+  its new value in a step that loads after, as in host mode.
 - **Host mode.** A case with `run.host` runs its registration and calls a
   second time with each listed module's source registered in place of
   its copy, as a host registers its own instances, with the same
@@ -1204,8 +1219,9 @@ finding with a case file is a case, or is listed in `deferred.json`.
   a module's load effects keeps the namespace that it gives, and a
   Bun-built copy's `import()` whose value goes unused resolves before the
   registration.
-- **Within a group** of modules that esbuild builds, such an import loads
-  the module, as in host mode.
+- **Within a group** of modules that esbuild builds too, such an import
+  goes through the late shim. Host mode, where it loads the module, gives
+  other results, so these cases do not run there.
 - **Shared code.** The shared-code cases (`given.shared_code`) check
   `expect.shared`: each script's record by a case-local closure label,
   what each closure names and contains, and text of each script's
@@ -1225,6 +1241,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestLoaderFor` | The loader picks: compound suffixes over shorter ones from either map, `default`, a name without a dot, the CLI's `.node` default. The `codebase-outside-compound-*` cases check them against esbuild's builds | |
 | `outside_test.go` | `TestBuildOutsideHostModuleSources` | A file of the folder that only an outside module's copy reads is a source, and a comment in it, which leaves the copy alone, changes the digest | `WL_BUN` |
 | `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's, else the first entry's. A deeper carve-out wins over a shallower catch-all, in either order, also at the filesystem root's child against the root. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
+| `outside_test.go` | `TestBuildOutsideHostModuleSymlink` | Two listed modules whose keys name one file, the second through a symbolic link: both register one instance, which a step reads through either key, with the copies registered and with the sources, as in host mode | `WL_BUN` |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |
 | `hoststart_test.go` | `BenchmarkHostModuleStart` | A harness spawned on a bundle of 1 to 40 listed modules outside the folder that each import one package of 200 modules: the time to its hello, its resident memory after it, and the size of the copies. Not run by CI | `WL_BUN` |

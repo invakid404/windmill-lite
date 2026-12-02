@@ -1915,12 +1915,19 @@ function idSegments(id: string): string[] {
  * (ADR 0010, D12). */
 export const HOST_MODULES = Symbol.for("windmill-lite.hostModules");
 
+/** The export under which a copy that esbuild builds gives the object that
+ * holds its module's exports, whose properties read the module's bindings
+ * (internal/bundle's CopyExports). The registry takes that object in place
+ * of the copy's namespace. */
+export const COPY_EXPORTS = "windmill-lite.exports";
+
 /** Registers the bundle's own copies of its host-provided modules, for a
  * harness the engine spawned: manifest.json lists them in registration
  * order (host_modules, a module after those it imports), and each copy is
- * scripts/bun/provided/<id>.mjs. They load before any step does, outside
- * every invocation. In host mode the host registers its own instances
- * instead (the host SDK). */
+ * scripts/bun/provided/<id>.mjs. The registry holds a copy's namespace, or
+ * the object it exports under COPY_EXPORTS when it has one. They load
+ * before any step does, outside every invocation. In host mode the host
+ * registers its own instances instead (the host SDK). */
 export async function registerHostModules(bundleDir: string, manifest: unknown) {
   const list = (manifest as { host_modules?: unknown } | null)?.host_modules;
   if (list === undefined || list === null) return;
@@ -1930,6 +1937,7 @@ export async function registerHostModules(bundleDir: string, manifest: unknown) 
   for (const h of list) {
     if (!h || typeof h.key !== "string" || typeof h.id !== "string") throw new Error(`manifest host_modules entry ${JSON.stringify(h)} needs a key and an id`);
     const path = join(bundleDir, "scripts", "bun", "provided", ...idSegments(h.id)) + ".mjs";
-    registry.set(h.key, await import(pathToFileURL(path).href));
+    const ns = (await import(pathToFileURL(path).href)) as Record<string, unknown>;
+    registry.set(h.key, (COPY_EXPORTS in ns ? ns[COPY_EXPORTS] : ns) as object);
   }
 }

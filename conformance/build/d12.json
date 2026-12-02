@@ -1104,8 +1104,8 @@
       "spec": "D12",
       "variant": "lazy-import-cycle-outside",
       "provenance": "policy",
-      "title": "host-provided modules outside the folder are ordered by their load-time imports too, and a lazy import of a module of the same group that runs before that module registers loads it, as in host mode",
-      "note": "esbuild builds both modules in one group (one codebase entry), in which b's import() of a reaches a directly: it loads a while b registers, before a registers, as the host's one module graph does, and a and b load once each. Between groups the same import goes through a late shim and fails until a registers (lazy-import-cycle-groups).",
+      "title": "host-provided modules outside the folder are ordered by their load-time imports too, and a lazy import that runs before its module registers fails the same way, within a group too",
+      "note": "esbuild builds both modules in one group. b's import() of a, which the order sets aside, goes through a's late shim, so that no module of the group loads before its copy registers it: it fails while b registers and works once a has. In host mode the import loads a, and the early read gives \"ab\".",
       "given": {
         "folder": {
           "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
@@ -1141,13 +1141,12 @@
             {
               "entry": "f/cb/s",
               "result": [
-                "ab",
+                "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)",
                 "ab",
                 "ab"
               ]
             }
-          ],
-          "host": true
+          ]
         }
       }
     },
@@ -1289,8 +1288,8 @@
       "spec": "D12",
       "variant": "lazy-import-no-exports-outside",
       "provenance": "policy",
-      "title": "outside the folder, an import() of a module without exports of the same group loads it before it registers, once, as in host mode",
-      "note": "As lazy-import-no-exports, with esbuild building both modules in one group: x's import() of k reaches k directly, so the first attempt, while x registers, loads k, and k loads once. Between groups the import goes through a late shim and fails until k registers (lazy-import-no-exports-groups).",
+      "title": "outside the folder too, an import() of a module without exports fails before the module registers, on every attempt, and works after, within a group too",
+      "note": "As lazy-import-no-exports, with esbuild building both modules in one group, in which x's import() of k, which the order sets aside, goes through k's late shim. In host mode both attempts load k.",
       "given": {
         "folder": {
           "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
@@ -1318,14 +1317,13 @@
               "entry": "f/cb/s",
               "result": [
                 [
-                  "1",
-                  "1"
+                  "host-provided module not registered: ../lib/k.ts (a listed module registered before it imports it lazily, and used it before its registration)",
+                  "host-provided module not registered: ../lib/k.ts (a listed module registered before it imports it lazily, and used it before its registration)"
                 ],
                 1
               ]
             }
-          ],
-          "host": true
+          ]
         }
       }
     },
@@ -1460,7 +1458,7 @@
       "spec": "D12",
       "variant": "lazy-read-while-a-module-loads-outside",
       "provenance": "policy",
-      "title": "outside the folder, a module of a group whose loading awaits a lazy read of a module of the same group loads that module, before it registers",
+      "title": "outside the folder too, a module whose loading awaits a lazy read before its registration fails to load on every import, never with undefined exports",
       "given": {
         "folder": {
           "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
@@ -1489,16 +1487,16 @@
               "entry": "f/cb/s",
               "result": [
                 [
-                  "ab",
-                  "ab"
+                  "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)",
+                  "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)"
                 ],
-                "ab"
+                "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)"
               ]
             }
           ]
         }
       },
-      "note": "a and b are in one group, whose module also holds c, which b imports; c's import() of a reaches a directly, so b's top-level reads load c and a while b registers. This case runs on the copies only: in host mode Bun never finishes loading b, whose top-level await waits for a, which imports b. Between groups the read goes through a late shim and fails on every attempt (lazy-read-while-a-module-loads-groups)."
+      "note": "a and b are in one group, whose module also holds c, which b imports. c's import() of a, which the order sets aside, goes through a's late shim, and c keeps the failure. In host mode Bun never finishes loading b, whose top-level await waits for a, which imports b."
     },
     {
       "spec": "D12",
@@ -1664,6 +1662,49 @@
                   "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)"
                 ],
                 "host-provided module not registered: ../lib/a.ts (a listed module registered before it imports it lazily, and used it before its registration)"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "lazy-import-early-groups",
+      "provenance": "policy",
+      "title": "an import() that the order sets aside, run while its module's group registers, fails without stopping the registration, even when the module it imports reaches another group",
+      "note": "a and b are in one group, c in another; b imports a and c while it loads, so the order is a, c, b, and a's import() of b, run while a registers, is set aside. It goes through b's late shim, so b does not load before c registers: the import rejects, and every copy registers. In host mode the import loads b, and both reads give \"abc\".",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import { pending } from \"../../../lib/a.ts\";\nimport { value } from \"../../../lib/b.ts\";\nexport async function main() { return [await pending, value]; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "export const a = 'a';\nfunction go() { return import('./b.ts').then((m) => m.value, (e) => 'rejected: ' + e.message); }\nexport const pending = go();\n",
+          "../lib/b.ts": "import { a } from './a.ts';\nimport { c } from '../lib2/c.ts';\nexport const value = a + 'b' + c;\n",
+          "../lib2/c.ts": "export const c = 'c';\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts, ../lib/b.ts, ../lib2/c.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib/a.ts",
+          "outside/1/lib2/c.ts",
+          "outside/1/lib/b.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts",
+            "outside/1/lib2/c.ts",
+            "outside/1/lib/b.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "rejected: host-provided module not registered: ../lib/b.ts (a listed module registered before it imports it lazily, and used it before its registration)",
+                "abc"
               ]
             }
           ]
@@ -2895,6 +2936,146 @@
               "result": [
                 "set by a",
                 "set by a"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-reassigned-export",
+      "provenance": "policy",
+      "title": "a binding that a host-provided module exports by name and reassigns later reads its new value in a step that loads after, as in host mode",
+      "note": "The build does not refuse an export of a let binding by name (undetected-reassignment). The registry holds the object that the copy's group module gives, whose reads follow the module's bindings, as the copy's namespace did when it was a bundle of its own: a step that loads after another step called configure reads the new value.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/set.ts": "import { configure } from \"../../../lib/a.ts\";\nexport function main() { configure('set by a step'); return 'set'; }\n",
+          "f/cb/read.ts": "import { mode } from \"../../../lib/a.ts\";\nexport function main() { return mode; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "let mode = 'unset';\nexport function configure(m: string) { mode = m; }\nexport { mode };\n"
+        },
+        "contract": "roots:\n  - script: f/cb/set\n  - script: f/cb/read\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/set",
+              "result": "set"
+            },
+            {
+              "entry": "f/cb/read",
+              "result": "set by a step"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-reassigned-export-plugin",
+      "provenance": "policy",
+      "title": "a binding that the host plugin's load reassigns through a host-provided module reads its new value in a step, as in host mode",
+      "note": "The plugin, which reaches a through its shim, calls configure when it loads, as a host's start-up code does; a step that loads after it reads the new value.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/read.ts": "import { mode } from \"../../../lib/a.ts\";\nexport function main() { return mode; }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "let mode = 'unset';\nexport function configure(m: string) { mode = m; }\nexport { mode };\n",
+          "../lib/plugin.ts": "import { configure } from \"./a.ts\";\nconfigure(\"set by the plugin\");\nexport const plugin = {};\nexport default plugin;\nexport const loaded = () => true;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/read\nhost_modules: [../lib/a.ts]\nplugin: ../lib/plugin.ts\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "plugin": true,
+              "export": "loaded",
+              "result": true
+            },
+            {
+              "entry": "f/cb/read",
+              "result": "set by the plugin"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "export-star-chain-groups",
+      "provenance": "policy",
+      "title": "a chain of export * re-exports that crosses between two groups at every link gives the last module every name",
+      "note": "Each module re-exports the one before it, in the other group. A group's build takes the names of the other group's modules, so the names settle one link at a time; the build runs as many rounds as the chain needs.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/cb/s.ts": "import * as m from \"../../../lib2/m8.ts\";\nexport function main() { return Object.keys(m).sort(); }\n"
+        },
+        "outside": {
+          "../lib/m1.ts": "export const v1 = 1;\n",
+          "../lib2/m2.ts": "export * from \"../lib/m1.ts\";\nexport const v2 = 2;\n",
+          "../lib/m3.ts": "export * from \"../lib2/m2.ts\";\nexport const v3 = 3;\n",
+          "../lib2/m4.ts": "export * from \"../lib/m3.ts\";\nexport const v4 = 4;\n",
+          "../lib/m5.ts": "export * from \"../lib2/m4.ts\";\nexport const v5 = 5;\n",
+          "../lib2/m6.ts": "export * from \"../lib/m5.ts\";\nexport const v6 = 6;\n",
+          "../lib/m7.ts": "export * from \"../lib2/m6.ts\";\nexport const v7 = 7;\n",
+          "../lib2/m8.ts": "export * from \"../lib/m7.ts\";\nexport const v8 = 8;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/m1.ts, ../lib2/m2.ts, ../lib/m3.ts, ../lib2/m4.ts, ../lib/m5.ts, ../lib2/m6.ts, ../lib/m7.ts, ../lib2/m8.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "host_module_order": [
+          "outside/1/lib/m1.ts",
+          "outside/1/lib2/m2.ts",
+          "outside/1/lib/m3.ts",
+          "outside/1/lib2/m4.ts",
+          "outside/1/lib/m5.ts",
+          "outside/1/lib2/m6.ts",
+          "outside/1/lib/m7.ts",
+          "outside/1/lib2/m8.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/m1.ts",
+            "outside/1/lib2/m2.ts",
+            "outside/1/lib/m3.ts",
+            "outside/1/lib2/m4.ts",
+            "outside/1/lib/m5.ts",
+            "outside/1/lib2/m6.ts",
+            "outside/1/lib/m7.ts",
+            "outside/1/lib2/m8.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "v1",
+                "v2",
+                "v3",
+                "v4",
+                "v5",
+                "v6",
+                "v7",
+                "v8"
               ]
             }
           ],
