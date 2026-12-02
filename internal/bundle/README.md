@@ -300,7 +300,10 @@ These are not inputs:
       or a file outside the folder, with the shims of every listed module.
 6. **Warnings.** It warns `host_module_shared_dependency` for each
    codebase script that imports a package directly that a listed module
-   it uses also imports, as `BuildBun` warns for Bun scripts.
+   it uses also imports, as `BuildBun` warns for Bun scripts. It warns
+   `host_module_unshared` for the listed modules that esbuild builds each
+   as a bundle of its own
+   ([Modules that esbuild builds](#modules-that-esbuild-builds), step 7).
 7. **Metadata checks.** It checks each script's metadata (the refusals
    below).
 8. **Writing.** It writes `ir.json` and `data/`, then the manifest, last.
@@ -1268,7 +1271,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `asynccycle_test.go` | `TestTopLevelAwait`, `TestComponents` | How esbuild tells a module that awaits at its top level, and the cycles that the check reads | |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |
-| `hoststart_test.go` | `BenchmarkHostModuleStart` | A harness spawned on a bundle of 1 to 40 listed modules outside the folder that each import one package of 200 modules: the time to its hello, its resident memory after it, and the size of the copies. Not run by CI | `WL_BUN` |
+| `hoststart_test.go` | `BenchmarkHostModuleStart` | A harness spawned on a bundle of 1 to 40 listed modules outside the folder that each import one package of 200 modules: the time to its hello, its resident memory after it, and the size of the copies. It fails if a module is built as a bundle of its own. Not run by CI | `WL_BUN` |
 | `hostmodules_test.go` | `TestHostModulesKeepLoadEffects` | One folder built without and with host-provided modules, each step run in a process of its own with every copy registered. The steps see the same load effects (`sideEffects: false` packages and directories, outside modules listed or not, a listed module's Bun copy, a Bun script with a lock), but for one difference: a listed module that a step imports without using | `WL_BUN` |
 | `plugin_test.go` | `TestBundleDigestCoversPlugin`, `TestVerifyRefusesPluginReference` | A host contract that names a plugin: the manifest records it, and `files` and `sources` hold its bundle's and its source's digests. Another plugin source changes the bundle digest, and `Verify` refuses a plugin changed after the build. `Verify` refuses a plugin entry outside `plugins/`, unlisted, or outside the bundle | `WL_BUN` |
 | `plugin_test.go` | `TestBuildPluginProblems` | Each refusal of a plugin, named, with its kind and reason. In the folder: no script, a file that is no script, a Deno or a `//native` script, a `//native` codebase script, and a Bun plugin that imports a listed codebase script. Outside it: a missing key, a directory, a file in no entry, a file named `deno.ts` or `fetch.ts`, and a `.ts` or `.mjs` file with a `//native` header. Also a codebase plugin of CommonJS source | `WL_BUN` |
