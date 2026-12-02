@@ -382,9 +382,28 @@ func takenNamespaces(inputs metaInputs, file string, ns func(file string) ([]str
 }
 
 // fileInput reports whether a metafile input is a file, not a module of a
-// plugin's namespace or a virtual input of esbuild's (<define:NAME>).
+// plugin's namespace (namespaced) or a virtual input of esbuild's, which it
+// names in angle brackets (<stdin>, <define:NAME>, <data:…> for a data
+// URL). A file's name may hold a colon.
 func fileInput(p string) bool {
-	return !strings.HasPrefix(p, "<") && (filepath.IsAbs(p) || !strings.Contains(p, ":"))
+	return !strings.HasPrefix(p, "<") && !namespaced(p)
+}
+
+// namespaced reports whether a metafile path names a module of one of the
+// build's own plugin namespaces, which esbuild names "<namespace>:<path>":
+// pluginNamespace, depNamespace, depCJSNamespace and supportNamespace.
+// Only those prefixes count, so a file whose name holds a colon is not
+// one.
+func namespaced(p string) bool {
+	ns, _, ok := strings.Cut(p, ":")
+	if !ok {
+		return false
+	}
+	switch ns {
+	case pluginNamespace, depNamespace, depCJSNamespace, supportNamespace:
+		return true
+	}
+	return false
 }
 
 // namespaceClash returns the ES module dependency whose namespace object

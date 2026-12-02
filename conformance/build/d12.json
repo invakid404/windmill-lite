@@ -3123,6 +3123,158 @@
     },
     {
       "spec": "D12",
+      "variant": "codebase-outside-await-cycle-dead-if",
+      "provenance": "policy",
+      "title": "an await in dead code at a module's top level still makes a cycle of a group's files wait for itself, so the module is built as a bundle of its own",
+      "note": "As codebase-outside-await-cycle, with slow's await inside if (false). esbuild keeps it in an ES module, so its wrapper is still async; the build reads that from esbuild's output, not from a parse of its own.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\n",
+          "../lib/x.ts": "import './slow.ts';\nimport { y } from './y.ts';\nexport const x = 'x';\nexport const xy = () => x + y;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\nexport const y = 'y';\nexport const yx = () => y + x;\n",
+          "../lib/slow.ts": "if (false) { await Promise.resolve(); }\nexport const slow = true;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xy"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-await-cycle-dead-and",
+      "provenance": "policy",
+      "title": "an await behind false && at a module's top level still makes the cycle wait for itself",
+      "note": "As codebase-outside-await-cycle-dead-if, with slow's await behind false &&.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\n",
+          "../lib/x.ts": "import './slow.ts';\nimport { y } from './y.ts';\nexport const x = 'x';\nexport const xy = () => x + y;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\nexport const y = 'y';\nexport const yx = () => y + x;\n",
+          "../lib/slow.ts": "export const slow = false && await Promise.resolve(true);\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xy"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-await-cycle-dead-env",
+      "provenance": "policy",
+      "title": "an await behind a comparison of two equal strings, as a package that replaced NODE_ENV holds, still makes the cycle wait for itself",
+      "note": "As codebase-outside-await-cycle-dead-if, with slow's await of an import() behind \"production\" !== \"production\", the shape of a prebuilt package.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\n",
+          "../lib/x.ts": "import './slow.ts';\nimport { y } from './y.ts';\nexport const x = 'x';\nexport const xy = () => x + y;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\nexport const y = 'y';\nexport const yx = () => y + x;\n",
+          "../lib/slow.ts": "if (\"production\" !== \"production\") { await import('./y.ts'); }\nexport const slow = true;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xy"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-await-cycle-colon",
+      "provenance": "policy",
+      "title": "a file whose name holds a colon and that awaits at its top level makes the cycle wait for itself too",
+      "note": "As codebase-outside-await-cycle, with slow in a file named sl:ow.ts, which is a file, not a module of a plugin's namespace.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\n",
+          "../lib/x.ts": "import './sl:ow.ts';\nimport { y } from './y.ts';\nexport const x = 'x';\nexport const xy = () => x + y;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\nexport const y = 'y';\nexport const yx = () => y + x;\n",
+          "../lib/sl:ow.ts": "await Promise.resolve();\nexport const slow = true;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xy"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
       "variant": "codebase-outside-await-cycle-entry",
       "provenance": "policy",
       "title": "a host-provided module that awaits a file at its top level and is imported back by another of its files is built as a bundle of its own, which loads",

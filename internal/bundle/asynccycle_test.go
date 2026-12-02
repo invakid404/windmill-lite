@@ -2,6 +2,8 @@ package bundle
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -9,23 +11,66 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 )
 
-// TestTopLevelAwait pins how esbuild 0.28.2 tells a module that awaits at
-// its top level: it refuses to emit it as CommonJS. An await inside a
-// function is not one, and an import() that is not awaited is not either.
-func TestTopLevelAwait(t *testing.T) {
-	for src, want := range map[string]bool{
-		"await Promise.resolve(); export const a = 1;":       true,
-		"export const a = await Promise.resolve(1);":         true,
-		"for await (const x of []) {} export {};":            true,
-		"if (true) { await 1; } export {};":                  true,
-		"const v = await import('./x'); export { v };":       true,
-		"async function f() { await 1 } export const a = f;": false,
-		"export const a = () => import('./x');":              false,
-		"export const a = 1;":                                false,
-		"const x = 1; module.exports = x;":                   false,
-	} {
-		if got := topLevelAwait(src, api.LoaderTS); got != want {
-			t.Errorf("topLevelAwait(%q) = %v, want %v", src, got, want)
+// TestAsyncInits pins the form of esbuild 0.28.2's wrapped modules that
+// asyncInits reads, on a real build shaped as a group's module (an entry
+// that reaches each module through an import()): which modules it makes
+// async. An await in dead code still makes its module async, as does a
+// static import of an async module; a name with a colon or a quote is read
+// as the metafile names the module. A future esbuild that prints wrappers
+// otherwise fails here, not in a harness that waits for itself.
+func TestAsyncInits(t *testing.T) {
+	files := map[string]string{
+		"lib/plain.ts":   "export const plain = 1;\n",
+		"lib/iffalse.ts": "if (false) { await Promise.resolve(); }\nexport const v = 1;\n",
+		"lib/and.ts":     "export const v = false && await 1;\n",
+		"lib/env.ts":     "if (\"production\" !== \"production\") { await import('./plain.ts'); }\nexport const v = 1;\n",
+		"lib/sl:ow.ts":   "export const v = await Promise.resolve(1);\n",
+		"lib/imports.ts": "import { v } from './sl:ow.ts';\nexport const w = v;\n",
+		"lib/f\"q.ts":    "export const q = 1;\n",
+		"lib/uses.ts":    "import { q } from './f\"q.ts';\nexport const u = q;\n",
+	}
+	root := writeFolder(t, files)
+	var entry strings.Builder
+	for i, f := range []string{"plain", "iffalse", "and", "env", "imports", "uses"} {
+		fmt.Fprintf(&entry, "export const m%d = () => import(\"./lib/%s.ts\");\n", i, f)
+	}
+	r := api.Build(api.BuildOptions{
+		Stdin:         &api.StdinOptions{Contents: entry.String(), ResolveDir: root, Loader: api.LoaderJS},
+		AbsWorkingDir: root, Bundle: true, Platform: api.PlatformNode, Format: api.FormatESModule, Target: api.ESNext,
+		Outdir: "/", Write: false, Metafile: true, LogLevel: api.LogLevelSilent,
+	})
+	if len(r.Errors) > 0 {
+		t.Fatal(esbuildMessages(r.Errors))
+	}
+	got, ok := asyncInits(r.OutputFiles[0].Contents)
+	if !ok {
+		t.Fatalf("asyncInits could not read the output:\n%s", r.OutputFiles[0].Contents)
+	}
+	want := map[string]bool{
+		"lib/plain.ts": false, "lib/iffalse.ts": true, "lib/and.ts": true, "lib/env.ts": true,
+		"lib/sl:ow.ts": true, "lib/imports.ts": true, "lib/f\"q.ts": false, "lib/uses.ts": false,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("asyncInits = %v, want %v\n%s", got, want, r.OutputFiles[0].Contents)
+	}
+	var mf struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	if err := json.Unmarshal([]byte(r.Metafile), &mf); err != nil {
+		t.Fatal(err)
+	}
+	for n := range got {
+		if _, ok := mf.Inputs[n]; !ok {
+			t.Errorf("the wrapper %q names no input of the metafile %q", n, slices.Sorted(maps.Keys(mf.Inputs)))
+		}
+	}
+	// A wrapper that asyncInits does not match makes it give up.
+	if _, ok := asyncInits([]byte("var init_x = __esm({ async [\"x\"]() {} });\n")); ok {
+		t.Error("asyncInits read a wrapper of another form")
+	}
+	for in, want := range map[string]string{`a\"b`: `a"b`, `\x41\u0042\u{43}`: "ABC", `c\\d`: `c\d`, `\'`: "'"} {
+		if got, err := jsUnquote(in); err != nil || got != want {
+			t.Errorf("jsUnquote(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
 }

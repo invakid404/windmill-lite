@@ -358,10 +358,11 @@ the host was a compiled Bun executable.
      registers the copies holds one instance of each package and file
      among a group's copies, as the host's one module graph does.
    - **What the registry holds.** A copy exports a view of its module's
-     exports, under the name `windmill-lite.exports`, and the harness
-     registers that view in place of the copy's namespace. The view is
-     shaped as the runtime's namespace objects are: their prototype, the
-     tag `Module`, the names sorted, closed to additions.
+     exports, under the name `windmill-lite.exports` and nothing else, and
+     the harness registers that view in place of the copy's namespace when
+     it is the copy's one export. The view is shaped as the runtime's
+     namespace objects are: their prototype, the tag `Module`, the names
+     sorted, closed to additions.
    - **The view reads the module's bindings,** as a namespace does. So a
      binding that the module exports by name and reassigns later, which
      the build does not detect, reads its new value in a step that loads
@@ -408,14 +409,19 @@ the host was a compiled Bun executable.
      other, the functions await each other, and the group's module never
      finishes loading. On esbuild 0.28.2 and Bun 1.4.3 that hung a harness
      whose one listed module a copy built alone loads.
-   - **The build finds that shape** in the metafile of the group's build: a
-     cycle of files, through any import (an `import()` or a `require()`
-     included), one of which reaches statically a file that awaits at its
-     top level. An inject file's import of every module counts: esbuild
-     records it with the file's absolute path, marked external.
-   - **A file awaits there** when esbuild refuses to emit what the build
-     loads for it as CommonJS. A listed module of another group, or of the
-     Bun build, loads as its shim, which does not await.
+   - **The build finds that shape** from the group's build itself. The
+     cycles of files come from its metafile, through any import (an
+     `import()` or a `require()` included). Which files are async comes
+     from the module that esbuild emitted, whose wrapper functions it marks
+     async. A cycle with an async file is the shape.
+   - **So the check follows what the build loaded.** An await in dead
+     code, such as `if (false)`, which esbuild keeps in an ES module, makes
+     a file async, as does an inject file that awaits. A listed module of
+     another group, or of the Bun build, loads as its shim, which is not
+     async. An emitted module whose wrappers the build cannot read counts
+     every file of a cycle as async.
+   - **An inject file's import** of every module counts as an edge:
+     esbuild records it with the file's absolute path, marked external.
    - **The modules that reach such a cycle** are each built as a bundle of
      their own, as a copy built alone is, and share no package with the
      rest of their group. The rest of the group is built again without

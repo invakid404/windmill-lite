@@ -257,12 +257,13 @@ if (spec.register !== null) {
   const reg = new Map();
   globalThis[Symbol.for("windmill-lite.hostModules")] = reg;
   try {
-    // As the harness registers a copy: the object a copy that esbuild
-    // builds exports under "windmill-lite.exports" (CopyExports), or its
-    // namespace.
+    // As the harness registers a copy: the view that a copy of a group's
+    // module exports as its one export, "windmill-lite.exports"
+    // (CopyExports), or its namespace.
     for (const [key, file] of spec.register) {
       const ns = await import(file);
-      reg.set(key, "windmill-lite.exports" in ns ? ns["windmill-lite.exports"] : ns);
+      const names = Object.keys(ns);
+      reg.set(key, names.length === 1 && names[0] === "windmill-lite.exports" ? ns["windmill-lite.exports"] : ns);
     }
   } catch (e) {
     registerError = String(e?.name) + ": " + String(e?.message);
@@ -274,7 +275,8 @@ for (const c of spec.calls ?? []) {
     // A copy that esbuild builds holds its module's exports under
     // "windmill-lite.exports" (CopyExports): a call of it calls the module's.
     const mod = await import(c.module);
-    const ns = "windmill-lite.exports" in mod ? mod["windmill-lite.exports"] : mod;
+    const names = Object.keys(mod);
+    const ns = names.length === 1 && names[0] === "windmill-lite.exports" ? mod["windmill-lite.exports"] : mod;
     const v = await ns[c.export](...(c.args ?? []));
     out.push({ result: v === undefined ? null : v });
   } catch (e) {

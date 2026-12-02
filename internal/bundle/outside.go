@@ -347,7 +347,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 				continue
 			}
 			for _, im := range gr.Imports {
-				if im.Kind != "dynamic-import" || strings.Contains(im.From, ":") || !slices.Contains(late[m.ID], im.Host) {
+				if im.Kind != "dynamic-import" || !fileInput(im.From) || !slices.Contains(late[m.ID], im.Host) {
 					continue
 				}
 				file := im.From
@@ -471,7 +471,6 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 		}
 		return out, nil, nil
 	}
-	scan := map[string]bool{} // what topLevelAwait said of each file's content
 	for _, g := range groups {
 		// The group's module, without the modules that it cannot hold as a
 		// bundle of their own holds them, which are built so; the rest reach
@@ -533,7 +532,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 				failed = true
 				break
 			}
-			stuck, why, err := cc.asyncCycles(shared, o.metafile, scan)
+			stuck, why, err := cc.asyncCycles(shared, o.metafile, o.text)
 			if err != nil {
 				return nil, err
 			}
@@ -1053,7 +1052,7 @@ func esbuildGraph(folder, entry string, metafile json.RawMessage, listed []Codeb
 				continue
 			}
 			key, ok := byPlugin[im.Path]
-			if !ok && !strings.Contains(im.Path, ":") {
+			if !ok && fileInput(im.Path) {
 				key, ok = byFile[real(im.Path)]
 			}
 			if !ok {
@@ -1085,7 +1084,7 @@ func lazyOfGraphs(ctx context.Context, bc *BunConfig, base *helperRequest, graph
 	for _, id := range slices.Sorted(maps.Keys(graphs)) {
 		seen := map[string]bool{}
 		for _, im := range graphs[id].Imports {
-			if im.Kind != "dynamic-import" || seen[im.From] || strings.Contains(im.From, ":") {
+			if im.Kind != "dynamic-import" || seen[im.From] || !fileInput(im.From) {
 				continue
 			}
 			seen[im.From] = true

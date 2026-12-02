@@ -75,7 +75,7 @@ func Shim(key string, exports []string) ([]byte, error) {
 // CopyExports is the export name under which the copy of a host-provided
 // module that esbuild builds in its group's module (GroupCopy) gives a
 // view of the module's exports. A harness registers that view, not the
-// copy's namespace, when the copy has it.
+// copy's namespace, when it is the copy's one export.
 const CopyExports = "windmill-lite.exports"
 
 // GroupCopy returns the copy of one host-provided module that esbuild

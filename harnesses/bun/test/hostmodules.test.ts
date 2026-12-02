@@ -17,7 +17,7 @@ function file(name: string, source: string) {
   writeFileSync(path, source);
 }
 
-test("a copy's namespace is registered, or the object that it exports under COPY_EXPORTS, whose reads follow the module", async () => {
+test("a copy's namespace is registered, or the view that it exports under COPY_EXPORTS as its one export, whose reads follow the module", async () => {
   // A copy that is the module itself, as the Bun build makes one.
   file("scripts/bun/provided/f/a/plain.mjs", `export const tag = "plain";\n`);
   // A copy that loads its module from a group's module, as esbuild's
@@ -32,6 +32,12 @@ test("a copy's namespace is registered, or the object that it exports under COPY
     "scripts/bun/provided/outside/1/lib/g.ts.mjs",
     `import { m0 as load } from "../../../groups/0.mjs";\nconst found = await load();\nexport { found as ${JSON.stringify(COPY_EXPORTS)} };\n`,
   );
+  // A copy whose module exports that name beside others, as a copy built
+  // alone can: it is registered by its namespace.
+  file(
+    "scripts/bun/provided/outside/1/lib/named.ts.mjs",
+    `const v = { tag: "named" };\nexport { v as ${JSON.stringify(COPY_EXPORTS)} };\nexport const other = 1;\n`,
+  );
   const registry = new Map<string, Record<string, unknown>>();
   (globalThis as Record<symbol, unknown>)[HOST_MODULES] = registry;
   try {
@@ -39,8 +45,12 @@ test("a copy's namespace is registered, or the object that it exports under COPY
       host_modules: [
         { key: "f/a/plain.ts", id: "f/a/plain" },
         { key: "../lib/g.ts", id: "outside/1/lib/g.ts" },
+        { key: "../lib/named.ts", id: "outside/1/lib/named.ts" },
       ],
     });
+    const named = registry.get("../lib/named.ts")!;
+    expect(named.other).toBe(1);
+    expect((named[COPY_EXPORTS] as { tag: string }).tag).toBe("named");
     expect(registry.get("f/a/plain.ts")?.tag).toBe("plain");
     const g = registry.get("../lib/g.ts")!;
     expect(COPY_EXPORTS in g).toBe(false);

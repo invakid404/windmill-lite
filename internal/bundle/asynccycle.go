@@ -2,17 +2,14 @@ package bundle
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-
-	"github.com/evanw/esbuild/pkg/api"
 )
 
 // A group's module (groupModule) reaches each of its modules through an
@@ -26,11 +23,14 @@ import (
 // which esbuild does not wrap, loads the same modules as one ES module
 // does, in order.
 //
-// asyncCycles finds that shape in the build's metafile and the modules of
-// the group that it would stop, which are then built as bundles of their
-// own. Its reading orders more than esbuild's: it counts an import() and a
-// require() in a cycle too, and a file that esbuild refuses to emit as
-// CommonJS for any reason as one that uses top-level await.
+// asyncCycles finds that shape, and the modules of the group that it would
+// stop, which are then built as bundles of their own. The cycles come from
+// the build's metafile; which files load asynchronously comes from the
+// module that esbuild emitted, whose wrapper functions say it (asyncInits),
+// so the check follows what the build loaded, dead code that awaits
+// included. Its reading orders more than esbuild's: it counts an import()
+// and a require() in a cycle too, and an emitted module that it cannot
+// read as making every file async.
 
 // cycleInput is an input of a metafile, as asyncCycles reads it.
 type cycleInput struct {
@@ -79,7 +79,8 @@ func readCycleGraph(folder string, metafile json.RawMessage) (*cycleGraph, error
 	byReal := map[string]string{}        // real path → input, of the inputs that are files
 	inNamespace := map[string][]string{} // path in its namespace → inputs of a plugin's namespace
 	for _, n := range g.nodes {
-		if ns, p, ok := strings.Cut(n, ":"); ok && !filepath.IsAbs(n) && !strings.HasPrefix(n, "<") && ns != "" {
+		if namespaced(n) {
+			_, p, _ := strings.Cut(n, ":")
 			inNamespace[p] = append(inNamespace[p], n)
 			continue
 		}
@@ -124,17 +125,16 @@ func readCycleGraph(folder string, metafile json.RawMessage) (*cycleGraph, error
 	return g, nil
 }
 
-// asyncCycles reads the metafile of g's module and returns, by ID, the
-// modules of g that reach, through any import, a cycle of files of which
-// one is async: it uses top-level await, or imports statically a file that
-// is async, an inject file included. why names one such cycle and the file
-// that uses top-level await. When no module of g reaches one, but the
-// build has one, every module of g is returned. Whether a file uses
-// top-level await is read from what the build loads for it: a listed
-// module that is not one of g's loads as its shim, which does not. scan
-// keeps what topLevelAwait said of each file's content, across the builds
-// of one call of BuildEsbuildHostModules.
-func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, scan map[string]bool) (stuck map[string]bool, why string, err error) {
+// asyncCycles reads the metafile of g's module and the module that esbuild
+// emitted, text, and returns, by ID, the modules of g that reach, through
+// any import, a cycle of files of which one is async: esbuild gave its
+// wrapper an async function (asyncInits), because it awaits at its top
+// level, in dead code too, or imports statically a file that does, an
+// inject file included. why names one such cycle and a file that awaits.
+// When no module of g reaches one, but the build has one, every module of
+// g is returned. A listed module that is not one of g's loads as its shim,
+// and its wrapper says so. Only a build with a cycle reads text.
+func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, text []byte) (stuck map[string]bool, why string, err error) {
 	gr, err := readCycleGraph(cfg.Folder, metafile)
 	if err != nil {
 		return nil, "", err
@@ -153,37 +153,16 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, s
 	if len(cycles) == 0 {
 		return nil, "", nil
 	}
-	// The files that load as a shim: the listed modules that are not g's.
-	shimmed := map[string]bool{}
-	for _, m := range cfg.HostModules {
-		if m.Package == "" && g.byKey(m.Key) == nil {
-			shimmed[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.File)))] = true
+	async, ok := asyncInits(text)
+	for n := range async {
+		if _, known := gr.inputs[n]; !known {
+			ok = false
 		}
-	}
-	// The files that use top-level await, among those that the cycles'
-	// files import statically, which alone can make them async.
-	tla := map[string]bool{}
-	for _, n := range closure(slices.Sorted(maps.Keys(cycle)), static) {
-		uses, err := cfg.usesTopLevelAwait(g.settings, n, gr.inputs[n], shimmed, scan)
-		if err != nil {
-			return nil, "", err
-		}
-		tla[n] = uses
-	}
-	from := map[string][]string{} // file → the files that import it statically
-	for p, ds := range static {
-		for _, d := range ds {
-			from[d] = append(from[d], p)
-		}
-	}
-	async := map[string]bool{}
-	for _, n := range closure(slices.Sorted(keysWhere(tla)), from) {
-		async[n] = true
 	}
 	bad := map[string]bool{} // the files of a cycle with an async file
 	first := -1
 	for i, c := range cycles {
-		if slices.ContainsFunc(c, func(n string) bool { return async[n] }) {
+		if !ok || slices.ContainsFunc(c, func(n string) bool { return async[n] }) {
 			for _, n := range c {
 				bad[n] = true
 			}
@@ -196,19 +175,30 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, s
 		return nil, "", nil
 	}
 	c := cycles[first]
-	waits := ""
-	for _, n := range closure(c, static) {
-		if tla[n] {
-			waits = n
-			break
-		}
-	}
 	shown := c
 	if len(shown) > 3 {
 		shown = append(slices.Clone(shown[:3]), "…")
 	}
-	why = fmt.Sprintf("the files %s import each other, and %s uses top-level await, so their group's module would wait for itself while it loads",
-		strings.Join(shown, ", "), waits)
+	if !ok {
+		why = fmt.Sprintf("the files %s import each other, and the build could not read which of its files esbuild loads asynchronously, so their group's module might wait for itself while it loads",
+			strings.Join(shown, ", "))
+	} else {
+		// The file whose own await makes the cycle async: one that the
+		// cycle reaches statically, async, and that imports no async file
+		// statically.
+		waits := ""
+		for _, n := range closure(c, static) {
+			if async[n] && !slices.ContainsFunc(static[n], func(d string) bool { return async[d] }) {
+				waits = n
+				break
+			}
+		}
+		if waits == "" {
+			waits = c[slices.IndexFunc(c, func(n string) bool { return async[n] })]
+		}
+		why = fmt.Sprintf("the files %s import each other, and esbuild loads %s asynchronously, since it awaits at its top level, so their group's module would wait for itself while it loads",
+			strings.Join(shown, ", "), waits)
+	}
 	// The input of each module's own file.
 	byReal := map[string]string{}
 	for _, n := range nodes {
@@ -231,60 +221,105 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, s
 	return stuck, why, nil
 }
 
-// usesTopLevelAwait reports whether the metafile input n, a file read with
-// the loader that the settings s give it, uses top-level await, by
-// topLevelAwait. A CommonJS file, a file of another loader, a module of a
-// plugin's namespace and a file in shimmed (real paths), which the build
-// loads as its shim, never does. scan keeps the answer by real path and
-// content, and a content that never spells await needs no parse.
-func (cfg *CodebaseConfig) usesTopLevelAwait(s *CodebaseSettings, n string, in cycleInput, shimmed, scan map[string]bool) (bool, error) {
-	if in.Format == "cjs" || !fileInput(n) {
-		return false, nil
-	}
-	real := realPath(cfg.inputFile(n))
-	if shimmed[real] {
-		return false, nil
-	}
-	name := s.loaderFor(n)
-	if name != "js" && name != "jsx" && name != "ts" && name != "tsx" {
-		return false, nil
-	}
-	b, err := os.ReadFile(cfg.inputFile(n))
-	if err != nil {
-		return false, err
-	}
-	if !bytes.Contains(b, []byte("await")) {
-		return false, nil
-	}
-	sum := sha256.Sum256(b)
-	key := name + "\x00" + real + "\x00" + hex.EncodeToString(sum[:])
-	if uses, ok := scan[key]; ok {
-		return uses, nil
-	}
-	uses := topLevelAwait(string(b), loaders[name])
-	scan[key] = uses
-	return uses, nil
-}
+// esmWrapper matches the start of a module that esbuild 0.28.2 wraps in a
+// function evaluated once (its __esm helper), in its unminified output:
+//
+//	var init_x = __esm({
+//	  async "../lib/x.ts"() {
+//
+// The method's name is the module's name in the metafile, a string in
+// double or single quotes, or an identifier; async marks a function that
+// esbuild made async, for a top-level await in the module or in what it
+// imports statically.
+var esmWrapper = regexp.MustCompile(`__esm\(\{\s*(async\s+)?(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|([A-Za-z_$][A-Za-z0-9_$]*))\s*\(\)\s*\{`)
 
-// topLevelAwait reports whether src, read with loader, awaits at its top
-// level: a top-level await, a top-level for await, or an await of an
-// import(). esbuild refuses to emit such a module as CommonJS. A source
-// that it refuses for any other reason counts as one too, the reading that
-// keeps a group's module from waiting for itself.
-func topLevelAwait(src string, loader api.Loader) bool {
-	r := api.Transform(src, api.TransformOptions{Loader: loader, Format: api.FormatCommonJS, LogLevel: api.LogLevelSilent})
-	return len(r.Errors) > 0
-}
-
-// keysWhere returns the keys of m whose value is true.
-func keysWhere(m map[string]bool) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k, v := range m {
-			if v && !yield(k) {
-				return
+// asyncInits reads the module that esbuild emitted, text, and returns, by
+// the metafile's name of each module that esbuild wrapped, whether it made
+// the module's function async. ok is false when it cannot read them all:
+// the text holds a wrapper (`__esm({`) that esbuildWrapper does not match,
+// or a name that does not decode. TestAsyncInits pins the form.
+func asyncInits(text []byte) (async map[string]bool, ok bool) {
+	async = map[string]bool{}
+	matches := esmWrapper.FindAllSubmatch(text, -1)
+	if len(matches) != bytes.Count(text, []byte("__esm({")) {
+		return async, false
+	}
+	for _, m := range matches {
+		name := string(m[4])
+		for _, quoted := range [][]byte{m[2], m[3]} {
+			if quoted != nil {
+				n, err := jsUnquote(string(quoted))
+				if err != nil {
+					return async, false
+				}
+				name = n
 			}
 		}
+		async[name] = m[1] != nil
 	}
+	return async, true
+}
+
+// jsUnquote decodes the body of a JavaScript string literal: the escapes
+// \b \f \n \r \t \v \0, \xHH, \uHHHH, \u{H…}, a line continuation, and
+// a backslash before any other character, which stands for that
+// character.
+func jsUnquote(s string) (string, error) {
+	if !strings.Contains(s, `\`) {
+		return s, nil
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		if i >= len(s) {
+			return "", fmt.Errorf("a trailing backslash")
+		}
+		switch c := s[i]; c {
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v')
+		case '0':
+			b.WriteByte(0)
+		case '\n':
+		case 'x', 'u':
+			var hex string
+			switch {
+			case c == 'x' && i+2 < len(s):
+				hex, i = s[i+1:i+3], i+2
+			case c == 'u' && i+1 < len(s) && s[i+1] == '{':
+				end := strings.IndexByte(s[i:], '}')
+				if end < 0 {
+					return "", fmt.Errorf("an unterminated escape")
+				}
+				hex, i = s[i+2:i+end], i+end
+			case c == 'u' && i+4 < len(s):
+				hex, i = s[i+1:i+5], i+4
+			default:
+				return "", fmt.Errorf("a short escape")
+			}
+			r, err := strconv.ParseUint(hex, 16, 32)
+			if err != nil || r > 0x10ffff {
+				return "", fmt.Errorf("an invalid escape %q", hex)
+			}
+			b.WriteRune(rune(r))
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), nil
 }
 
 // closure returns from and every node that edges lead to from them, in

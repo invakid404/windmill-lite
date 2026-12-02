@@ -1003,11 +1003,12 @@ defines the frames, and
   path. So the copies of a group share one instance of each package that
   they import.
 - **What the registry holds.** Such a copy exports a view of its module's
-  exports as `windmill-lite.exports` (`COPY_EXPORTS`), and
+  exports as `windmill-lite.exports` (`COPY_EXPORTS`), its one export, and
   `registerHostModules` registers that view in place of the copy's
   namespace. The view is shaped as a namespace object, and reads the
   module's bindings, so a binding that the module reassigns later reads
-  its new value. Another copy is registered by its namespace.
+  its new value. Any other copy, one with other exports beside that name
+  included, is registered by its namespace.
 - **Order.** `main.ts` makes the runtime before it registers the copies,
   so every process-wide hook, the process scope included, is in place
   when they load.
@@ -1794,7 +1795,7 @@ cd harnesses/bun && bun test
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` passes, and whether its `WL_REDIS_URL` is set and equals the expected URL. With the variable unset and set in the test, the URL reaches the engine's environment, never its arguments. |
 | `test/host.test.ts`, a plugin's `heldAge` | A bundle's host plugin whose `heldAge` is an accessor that throws connects, and the accessor never runs: host mode does not read it. |
 | `test/host.test.ts`, the collect trigger | Hosts that `test/heartbeatengine.ts` welcomes, mostly with a 10 ms heartbeat, with a stand-in for `Bun.gc`. The tests check the mark, the cooldown, the counters, failed collections and the `options` refusals. For the default policy, `"idle"`, they check its waits for runs, steps and the quiet period, and how `close()` and an engine exit clear its timer. They also check `"heartbeat"`, the recycle triggers left as they are, and when the heartbeat observer runs. |
-| `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the object that a copy exports as `windmill-lite.exports`, whose reads follow a binding that the module reassigns |
+| `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the view that a copy exports as `windmill-lite.exports` as its one export, whose reads follow a binding that the module reassigns. A copy that exports that name beside others is registered by its namespace |
 | `test/load.test.ts` | How a step module is evaluated: the caller's context at an ES module's top level, its static imports and a CommonJS module, after a top-level `await`, `import()`'s namespace, one evaluation, and a failure's own error |
 | `test/testing.test.ts` | The test entry against the runtime: timers by kind, the process scope and its control, sequential, nested and concurrent steps, a returned thenable, the invocation query, a throw, other async-context stores, and the step API |
 | `test/build.test.ts` | The build helper's scans and parse |

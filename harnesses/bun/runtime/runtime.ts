@@ -1915,17 +1915,18 @@ function idSegments(id: string): string[] {
  * (ADR 0010, D12). */
 export const HOST_MODULES = Symbol.for("windmill-lite.hostModules");
 
-/** The export under which a copy that esbuild builds gives the object that
- * holds its module's exports, whose properties read the module's bindings
- * (internal/bundle's CopyExports). The registry takes that object in place
- * of the copy's namespace. */
+/** The export under which a copy that esbuild builds in a group's module
+ * gives a view of its module's exports, whose properties read the
+ * module's bindings (internal/bundle's CopyExports). The registry takes
+ * that view in place of the copy's namespace when the copy exports it and
+ * nothing else, as such a copy does. */
 export const COPY_EXPORTS = "windmill-lite.exports";
 
 /** Registers the bundle's own copies of its host-provided modules, for a
  * harness the engine spawned: manifest.json lists them in registration
  * order (host_modules, a module after those it imports), and each copy is
  * scripts/bun/provided/<id>.mjs. The registry holds a copy's namespace, or
- * the object it exports under COPY_EXPORTS when it has one. They load
+ * the view it exports under COPY_EXPORTS when that is its one export. They load
  * before any step does, outside every invocation. In host mode the host
  * registers its own instances instead (the host SDK). */
 export async function registerHostModules(bundleDir: string, manifest: unknown) {
@@ -1938,6 +1939,7 @@ export async function registerHostModules(bundleDir: string, manifest: unknown) 
     if (!h || typeof h.key !== "string" || typeof h.id !== "string") throw new Error(`manifest host_modules entry ${JSON.stringify(h)} needs a key and an id`);
     const path = join(bundleDir, "scripts", "bun", "provided", ...idSegments(h.id)) + ".mjs";
     const ns = (await import(pathToFileURL(path).href)) as Record<string, unknown>;
-    registry.set(h.key, (COPY_EXPORTS in ns ? ns[COPY_EXPORTS] : ns) as object);
+    const names = Object.keys(ns);
+    registry.set(h.key, (names.length === 1 && names[0] === COPY_EXPORTS ? ns[COPY_EXPORTS] : ns) as object);
   }
 }
