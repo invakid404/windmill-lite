@@ -238,11 +238,37 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 	cc := &CodebaseConfig{Folder: cfg.Folder, HostModules: all}
 	mods := make([]HostModule, 0, len(cfg.Modules))
 	graphs := map[string]*importGraph{}
+	// The files of each module's own bundle, by real path: those that it
+	// bundles from their source, not the other listed modules' files, which
+	// load as placeholders there.
+	listedFiles := map[string]bool{}
+	for _, m := range all {
+		if m.Package == "" {
+			listedFiles[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.File)))] = true
+		}
+	}
+	bundleFiles := map[string]map[string]bool{}
 	for _, m := range cfg.Modules {
 		out, _, used, _, p := cc.esbuild(CodebaseScript{ID: m.ID, Path: m.Key, File: m.Key}, settings[m.ID], "", shims, nil)
 		if p != nil {
 			problems = append(problems, ItemProblem{item(m), *p})
 			continue
+		}
+		var mf struct {
+			Inputs map[string]json.RawMessage `json:"inputs"`
+		}
+		if err := json.Unmarshal(out.metafile, &mf); err != nil {
+			return nil, fmt.Errorf("bundle: esbuild's metafile: %w", err)
+		}
+		own := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.Key)))
+		bundleFiles[m.ID] = map[string]bool{}
+		for n := range mf.Inputs {
+			if !fileInput(n) {
+				continue
+			}
+			if r := realPath(cc.inputFile(n)); r == own || !listedFiles[r] {
+				bundleFiles[m.ID][r] = true
+			}
 		}
 		res.HostModules[m.ID].HostModules = nonNilStrings(used)
 		res.HostModules[m.ID].LoadHostModules = []string{}
@@ -445,14 +471,51 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 		}
 		return out, nil, nil
 	}
+	scan := map[string]bool{} // what topLevelAwait said of each file's content
 	for _, g := range groups {
-		// The group's module, without the modules whose code would keep it
-		// from loading (asyncCycles), which are built as bundles of their
-		// own; the rest reach them through their shims. The build is
-		// checked again until it keeps no such module.
+		// The group's module, without the modules that it cannot hold as a
+		// bundle of their own holds them, which are built so; the rest reach
+		// them through their shims.
+		//
+		// First, a module whose own bundle holds a file with an import() of
+		// it that the order sets aside for another module of the group. In
+		// its own bundle that import() is its import of itself, which loads
+		// it; in the group's module the file is one module, whose import()
+		// resolves to the late shim, which rejects before the module
+		// registers, even when the module itself runs it while it loads.
 		shared := g
 		var unshared []EsbuildHostModule
 		var reasons []string
+		selfLate := map[string]string{} // ID → why
+		lates := lateOf(g)
+		for _, li := range slices.SortedFunc(maps.Keys(lates), func(a, b lateImport) int {
+			return strings.Compare(a.file+"\x00"+a.spec, b.file+"\x00"+b.spec)
+		}) {
+			key := lates[li]
+			id := ids[key]
+			if g.byID[id] != nil && bundleFiles[id][li.file] && selfLate[id] == "" {
+				rel, err := filepath.Rel(cfg.Folder, li.file)
+				if err != nil {
+					rel = li.file
+				}
+				selfLate[id] = fmt.Sprintf("%s imports itself with an import() in %s, which a module registered before it in its group imports too, lazily, so in the group's module that import() would go through its late shim",
+					key, filepath.ToSlash(rel))
+			}
+		}
+		if len(selfLate) > 0 {
+			var keep []EsbuildHostModule
+			for _, m := range g.members {
+				if why, ok := selfLate[m.ID]; ok {
+					unshared = append(unshared, m)
+					reasons = append(reasons, why)
+				} else {
+					keep = append(keep, m)
+				}
+			}
+			shared = g.only(keep)
+		}
+		// Then, until the build keeps none, the modules that reach a cycle
+		// through top-level await (asyncCycles).
 		var out *esbuildOutput
 		failed := false
 		for len(shared.members) > 0 {
@@ -470,7 +533,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 				failed = true
 				break
 			}
-			stuck, why, err := cc.asyncCycles(shared, o.metafile)
+			stuck, why, err := cc.asyncCycles(shared, o.metafile, scan)
 			if err != nil {
 				return nil, err
 			}
@@ -570,6 +633,16 @@ func (g *hostGroup) only(members []EsbuildHostModule) *hostGroup {
 		h.byID[members[i].ID] = &members[i]
 	}
 	return h
+}
+
+// byKey returns the member of g whose key is key, or nil.
+func (g *hostGroup) byKey(key string) *EsbuildHostModule {
+	for i := range g.members {
+		if g.members[i].Key == key {
+			return &g.members[i]
+		}
+	}
+	return nil
 }
 
 // file is where the group's module goes below scripts/bun/provided/.

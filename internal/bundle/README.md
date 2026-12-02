@@ -817,6 +817,11 @@ The build has these steps:
      of the group or not (`lateImportsPlugins`). The build matches it by
      its file and specifier, from the import graphs of step 2, so every
      other import of that module resolves as before.
+   - A file holds that `import()` once for every module of the group that
+     bundles it. Where the imported module's own bundle holds the file
+     too, the `import()` is its import of itself there, so that module is
+     built as a bundle of its own (step 7), from step 2's files of each
+     bundle.
 6. **The copies** (`GroupCopy`). Each module's copy,
    `scripts/bun/provided/<id>.mjs`, imports the group's module by a
    relative path, awaits its loader, and exports a view of the module's
@@ -837,12 +842,22 @@ The build has these steps:
    module that awaits at its top level, and each module that imports it
    statically, an async function, which its importers await. A cycle of
    such functions never finishes. So the build reads the group's metafile
-   for a cycle of files, through any import, that reaches statically a
-   file that awaits at its top level (`topLevelAwait`: esbuild refuses to
-   emit it as CommonJS).
+   (`readCycleGraph`) for a cycle of files, through any import, that
+   reaches statically a file that awaits at its top level (`topLevelAwait`:
+   esbuild refuses to emit it as CommonJS).
+   - The graph counts an import by the input that its path names, an
+     external one included: esbuild records an inject file's import with
+     its absolute path, or a plugin module's without its namespace, marked
+     external. An import that names no input adds no edge.
+   - A file awaits as the build loads it: a listed module that is not of
+     the group loads as its shim, which does not. What the parse says of
+     each file's content is kept for the whole build, and a content that
+     never spells `await` needs none.
    - The modules that reach such a cycle are built each as a bundle of its
-     own, with every other listed module's shim, as before groups. The
-     rest of the group is built again without them, and checked again.
+     own, with every other listed module's shim, as before groups. So is a
+     module that imports itself through a file that another module imports
+     it from late (step 5). The rest of the group is built again without
+     them, and checked again.
    - The build warns `host_module_unshared`, naming the modules, one cycle
      and the file that awaits.
    - Why the code that runs is not split into chunks, and what else was
@@ -1226,9 +1241,14 @@ finding with a case file is a case, or is listed in `deferred.json`.
   its new value in a step that loads after, as in host mode. The registry
   holds a group's module shaped as a namespace object.
 - **Top-level await in a cycle.** A module whose files import each other
-  through a file that awaits at its top level is built as a bundle of its
-  own, with a warning, and loads. The rest of its group still shares its
-  packages, and so do modules that import such a file without a cycle.
+  through a file that awaits at its top level, an inject file included, is
+  built as a bundle of its own, with a warning, and loads. The rest of its
+  group still shares its packages, and so do modules that import such a
+  file without a cycle, or a listed module of another group that awaits.
+- **An import of itself.** A module that imports itself through a file
+  that another module of its group imports it from late is built as a
+  bundle of its own, so its own `import()` loads it, with or without a
+  handler.
 - **Host mode.** A case with `run.host` runs its registration and calls a
   second time with each listed module's source registered in place of
   its copy, as a host registers its own instances, with the same
@@ -1268,7 +1288,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's, else the first entry's. A deeper carve-out wins over a shallower catch-all, in either order, also at the filesystem root's child against the root. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
 | `outside_test.go` | `TestBuildOutsideHostModuleSymlink` | Two listed modules whose keys name one file, the second through a symbolic link. The registry holds one instance under both keys, which the step reads from it, with the copies registered and with the sources, as in host mode | `WL_BUN` |
 | `outside_test.go` | `TestGroupCopyRegistration` | The harness runtime's `registerHostModules` on a bundle with a group's module, and a module that a cycle through top-level await keeps out of it. Each registry entry is shaped as a namespace object, and reads a binding that the module reassigns | `WL_BUN` |
-| `asynccycle_test.go` | `TestTopLevelAwait`, `TestComponents` | How esbuild tells a module that awaits at its top level, and the cycles that the check reads | |
+| `asynccycle_test.go` | `TestTopLevelAwait`, `TestComponents`, `TestReadCycleGraph` | How esbuild tells a module that awaits at its top level, and the cycles that the check reads. How esbuild 0.28.2 records each import of a group's module: an inject file's and the env rewrite's support module's, external, by absolute path or without the namespace. Also a late shim and its CommonJS module, a `require()` of an ES module, and an elided TypeScript import, which adds no edge | |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |
 | `hoststart_test.go` | `BenchmarkHostModuleStart` | A harness spawned on a bundle of 1 to 40 listed modules outside the folder that each import one package of 200 modules: the time to its hello, its resident memory after it, and the size of the copies. It fails if a module is built as a bundle of its own. Not run by CI | `WL_BUN` |

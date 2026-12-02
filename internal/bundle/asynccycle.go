@@ -1,6 +1,9 @@
 package bundle
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -39,35 +42,104 @@ type cycleInput struct {
 	} `json:"imports"`
 }
 
-// asyncCycles reads the metafile of g's module and returns, by ID, the
-// modules of g that reach, through any import, a cycle of files of which
-// one is async: it uses top-level await, or imports statically a file that
-// is async. why names one such cycle and the file that uses top-level
-// await. When no module of g reaches one, but the build has one (through
-// an inject file, say), every module of g is returned.
-func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage) (stuck map[string]bool, why string, err error) {
+// cycleGraph is the import graph of a build's metafile: every input, and
+// its imports of other inputs, all of them (edges) and the static ones
+// (static), each a module whose evaluation waits for the one it imports.
+type cycleGraph struct {
+	inputs        map[string]cycleInput
+	nodes         []string
+	edges, static map[string][]string
+}
+
+// readCycleGraph reads the import graph of a build's metafile, whose
+// inputs are named relative to folder. esbuild 0.28.2 records an import by
+// the input it resolved to, except for these, which it marks external:
+//
+//   - an import that an inject file adds to every module: by the file's
+//     absolute path, or, for a module of a plugin's namespace, by its path
+//     in the namespace without the namespace's name;
+//   - an import that TypeScript elides, whose bindings the module never
+//     uses: by its specifier as written.
+//
+// So an import counts by the input that its path names, whether or not it
+// is external: as written, by its path relative to folder when absolute,
+// or as the one input of a plugin's namespace with that path. An import
+// that names no input, such as an elided import or a package that the
+// build leaves external, adds no edge. An import() and a require() are
+// edges; an import statement, an export from and an inject file's import
+// are static edges too.
+func readCycleGraph(folder string, metafile json.RawMessage) (*cycleGraph, error) {
 	var mf struct {
 		Inputs map[string]cycleInput `json:"inputs"`
 	}
 	if err := json.Unmarshal(metafile, &mf); err != nil {
-		return nil, "", fmt.Errorf("bundle: esbuild's metafile: %w", err)
+		return nil, fmt.Errorf("bundle: esbuild's metafile: %w", err)
 	}
-	nodes := slices.Sorted(maps.Keys(mf.Inputs))
-	edges, static := map[string][]string{}, map[string][]string{}
-	for _, p := range nodes {
-		for _, im := range mf.Inputs[p].Imports {
-			if _, ok := mf.Inputs[im.Path]; !ok || im.External {
+	g := &cycleGraph{inputs: mf.Inputs, nodes: slices.Sorted(maps.Keys(mf.Inputs)), edges: map[string][]string{}, static: map[string][]string{}}
+	byReal := map[string]string{}        // real path → input, of the inputs that are files
+	inNamespace := map[string][]string{} // path in its namespace → inputs of a plugin's namespace
+	for _, n := range g.nodes {
+		if ns, p, ok := strings.Cut(n, ":"); ok && !filepath.IsAbs(n) && !strings.HasPrefix(n, "<") && ns != "" {
+			inNamespace[p] = append(inNamespace[p], n)
+			continue
+		}
+		if fileInput(n) {
+			full := n
+			if !filepath.IsAbs(full) {
+				full = filepath.Join(folder, filepath.FromSlash(n))
+			}
+			byReal[realPath(full)] = n
+		}
+	}
+	input := func(p string) (string, bool) {
+		if _, ok := mf.Inputs[p]; ok {
+			return p, true
+		}
+		if filepath.IsAbs(p) {
+			if n, ok := byReal[realPath(p)]; ok {
+				return n, true
+			}
+			return "", false
+		}
+		if ns := inNamespace[p]; len(ns) == 1 {
+			return ns[0], true
+		}
+		return "", false
+	}
+	for _, n := range g.nodes {
+		for _, im := range mf.Inputs[n].Imports {
+			d, ok := input(im.Path)
+			if !ok {
 				continue
 			}
 			switch im.Kind {
 			case "import-statement":
-				static[p] = append(static[p], im.Path)
-				edges[p] = append(edges[p], im.Path)
+				g.static[n] = append(g.static[n], d)
+				g.edges[n] = append(g.edges[n], d)
 			case "require-call", "dynamic-import":
-				edges[p] = append(edges[p], im.Path)
+				g.edges[n] = append(g.edges[n], d)
 			}
 		}
 	}
+	return g, nil
+}
+
+// asyncCycles reads the metafile of g's module and returns, by ID, the
+// modules of g that reach, through any import, a cycle of files of which
+// one is async: it uses top-level await, or imports statically a file that
+// is async, an inject file included. why names one such cycle and the file
+// that uses top-level await. When no module of g reaches one, but the
+// build has one, every module of g is returned. Whether a file uses
+// top-level await is read from what the build loads for it: a listed
+// module that is not one of g's loads as its shim, which does not. scan
+// keeps what topLevelAwait said of each file's content, across the builds
+// of one call of BuildEsbuildHostModules.
+func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage, scan map[string]bool) (stuck map[string]bool, why string, err error) {
+	gr, err := readCycleGraph(cfg.Folder, metafile)
+	if err != nil {
+		return nil, "", err
+	}
+	nodes, edges, static := gr.nodes, gr.edges, gr.static
 	cycle := map[string]int{} // file → its cycle, a component of more than one file or one that imports itself
 	var cycles [][]string
 	for _, c := range components(nodes, edges) {
@@ -81,11 +153,18 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage) (
 	if len(cycles) == 0 {
 		return nil, "", nil
 	}
+	// The files that load as a shim: the listed modules that are not g's.
+	shimmed := map[string]bool{}
+	for _, m := range cfg.HostModules {
+		if m.Package == "" && g.byKey(m.Key) == nil {
+			shimmed[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.File)))] = true
+		}
+	}
 	// The files that use top-level await, among those that the cycles'
 	// files import statically, which alone can make them async.
 	tla := map[string]bool{}
 	for _, n := range closure(slices.Sorted(maps.Keys(cycle)), static) {
-		uses, err := cfg.usesTopLevelAwait(g.settings, n, mf.Inputs[n])
+		uses, err := cfg.usesTopLevelAwait(g.settings, n, gr.inputs[n], shimmed, scan)
 		if err != nil {
 			return nil, "", err
 		}
@@ -154,10 +233,16 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, metafile json.RawMessage) (
 
 // usesTopLevelAwait reports whether the metafile input n, a file read with
 // the loader that the settings s give it, uses top-level await, by
-// topLevelAwait. A CommonJS file, a file of another loader, and a module
-// of a plugin's namespace never does.
-func (cfg *CodebaseConfig) usesTopLevelAwait(s *CodebaseSettings, n string, in cycleInput) (bool, error) {
+// topLevelAwait. A CommonJS file, a file of another loader, a module of a
+// plugin's namespace and a file in shimmed (real paths), which the build
+// loads as its shim, never does. scan keeps the answer by real path and
+// content, and a content that never spells await needs no parse.
+func (cfg *CodebaseConfig) usesTopLevelAwait(s *CodebaseSettings, n string, in cycleInput, shimmed, scan map[string]bool) (bool, error) {
 	if in.Format == "cjs" || !fileInput(n) {
+		return false, nil
+	}
+	real := realPath(cfg.inputFile(n))
+	if shimmed[real] {
 		return false, nil
 	}
 	name := s.loaderFor(n)
@@ -168,7 +253,17 @@ func (cfg *CodebaseConfig) usesTopLevelAwait(s *CodebaseSettings, n string, in c
 	if err != nil {
 		return false, err
 	}
-	return topLevelAwait(string(b), loaders[name]), nil
+	if !bytes.Contains(b, []byte("await")) {
+		return false, nil
+	}
+	sum := sha256.Sum256(b)
+	key := name + "\x00" + real + "\x00" + hex.EncodeToString(sum[:])
+	if uses, ok := scan[key]; ok {
+		return uses, nil
+	}
+	uses := topLevelAwait(string(b), loaders[name])
+	scan[key] = uses
+	return uses, nil
 }
 
 // topLevelAwait reports whether src, read with loader, awaits at its top

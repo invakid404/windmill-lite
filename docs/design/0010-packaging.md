@@ -374,9 +374,18 @@ the host was a compiled Bun executable.
      reached through their shims, in the order of item 1.
    - **An `import()` that the order sets aside,** within a group or
      between groups, goes through the late shim of the module that it
-     imports, as in a copy built alone. Only that `import()` does: the
-     build matches it by its file and specifier, so another import of the
-     module, or an `export *` of it, keeps the module itself or its shim.
+     imports, as in a copy built alone. The build matches it by its file
+     and specifier, so another import of the module, or an `export *` of
+     it, keeps the module itself or its shim.
+   - **A file holds that `import()` once** in the group's module, for every
+     module of the group that bundles the file. So a module that registers
+     after the imported one, and runs it, reads the registered module
+     through the late shim.
+   - **An import of itself through such a file.** Where the imported module
+     bundles that file too, the `import()` is, in its own bundle, its import
+     of itself, which loads it. The group's module would give it the late
+     shim, which rejects before it registers, so that module is built as a
+     bundle of its own instead, with the warning below.
    - **The order** is decided as before, from a bundle of each module with
      every other listed module left out. So the order, the late shims and
      `host_module_cycle` keep their meaning, within a group and between
@@ -402,14 +411,17 @@ the host was a compiled Bun executable.
    - **The build finds that shape** in the metafile of the group's build: a
      cycle of files, through any import (an `import()` or a `require()`
      included), one of which reaches statically a file that awaits at its
-     top level. A file awaits there when esbuild refuses to emit it as
-     CommonJS.
+     top level. An inject file's import of every module counts: esbuild
+     records it with the file's absolute path, marked external.
+   - **A file awaits there** when esbuild refuses to emit what the build
+     loads for it as CommonJS. A listed module of another group, or of the
+     Bun build, loads as its shim, which does not await.
    - **The modules that reach such a cycle** are each built as a bundle of
      their own, as a copy built alone is, and share no package with the
      rest of their group. The rest of the group is built again without
      them, and reaches them through their shims. The build warns
-     (`host_module_unshared`), naming the modules, the cycle and the file
-     that awaits.
+     (`host_module_unshared`), naming the modules and why: the cycle and
+     the file that awaits, or the import of itself.
    - **Why one build.** A copy that is a bundle of its own inlines every
      package and file that it imports. Two such copies that import one
      package each hold an instance of it, with its own state, classes and

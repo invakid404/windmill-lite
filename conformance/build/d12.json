@@ -3248,6 +3248,167 @@
     },
     {
       "spec": "D12",
+      "variant": "codebase-outside-await-cycle-inject",
+      "provenance": "policy",
+      "title": "a host-provided module whose files import each other, with an inject file that uses top-level await, is built as a bundle of its own, which loads",
+      "note": "The entry injects inj.ts, which awaits at its top level, into every module, so in a group's module every module's function awaits inj's; x and y import each other, so their functions would await each other. esbuild records the inject file's import with its absolute path, marked external; the build reads it as an import of inj.ts. Host mode applies no inject, so this case runs on the copies only.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n    format: esm\n    inject: [\"../lib/inj.ts\"]\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/inj.ts": "export const injected = await Promise.resolve('I');\n",
+          "../lib/a.ts": "import { xy } from './x.ts';\nexport const a = () => xy();\n",
+          "../lib/x.ts": "import { y } from './y.ts';\ndeclare const injected: string;\nexport const x = 'x';\nexport const xy = () => x + y + injected;\n",
+          "../lib/y.ts": "import { x } from './x.ts';\ndeclare const injected: string;\nexport const y = 'y';\nexport const yx = () => injected + y + x;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "xyI"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-self-import-shared",
+      "provenance": "policy",
+      "title": "a host-provided module that imports itself through a file that another module of its group imports it from lazily is built as a bundle of its own, so its own import() loads it",
+      "note": "f's import() of d is set aside for c, which registers before d. d imports itself through f while it loads; in d's own bundle that import() loads d, but in the group's module f is one module, whose import() would go through d's late shim and reject. So d is built as a bundle of its own, with a warning, and c's group keeps the late shim.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { later } from \"../../../lib/c.ts\";\nimport { selfP } from \"../../../lib/d.ts\";\nexport async function main() { return [await selfP, await later()]; }\n"
+        },
+        "outside": {
+          "../lib/f.ts": "export const loadD = () => import('./d.ts');\n",
+          "../lib/c.ts": "import { loadD } from './f.ts';\nexport const c = 'c';\nexport const later = () => loadD().then((m) => m.d + c);\n",
+          "../lib/d.ts": "import { c } from './c.ts';\nimport { loadD } from './f.ts';\nexport const d = 'd';\nexport const selfP = loadD().then((m) => m.d + c, (e) => 'rejected: ' + e.message);\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/c.ts, ../lib/d.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "host_module_order": [
+          "outside/1/lib/c.ts",
+          "outside/1/lib/d.ts"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/c.ts",
+            "outside/1/lib/d.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "dc",
+                "dc"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-self-import-shared-unhandled",
+      "provenance": "policy",
+      "title": "the same import of itself, with no handler, lets the module register",
+      "note": "As codebase-outside-self-import-shared, with d keeping the promise of its import of itself unhandled while it loads: a rejection would end the process.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { later } from \"../../../lib/c.ts\";\nimport { selfP } from \"../../../lib/d.ts\";\nexport async function main() { return [(await selfP).d, await later()]; }\n"
+        },
+        "outside": {
+          "../lib/f.ts": "export const loadD = () => import('./d.ts');\n",
+          "../lib/c.ts": "import { loadD } from './f.ts';\nexport const c = 'c';\nexport const later = () => loadD().then((m) => m.d + c);\n",
+          "../lib/d.ts": "import { c } from './c.ts';\nimport { loadD } from './f.ts';\nexport const d = 'd' + c;\nexport const selfP = loadD();\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/c.ts, ../lib/d.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/c.ts",
+            "outside/1/lib/d.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "dc",
+                "dcc"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-await-shimmed",
+      "provenance": "policy",
+      "title": "a cycle in a group that imports a listed module of another group, or of the Bun build, that uses top-level await keeps the group, since that module loads there as its shim",
+      "note": "a and h import each other; a imports b, of another group, and w, a listed Bun script, which both await at their top level. In a's group's module they are shims, which do not await, so no module there waits for itself, and the build gives no warning.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    external: [\"fixture-never-imported\"]\n",
+          "f/shared/w.ts": "export const w = await Promise.resolve('w');\n",
+          "f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nexport function main() { return a(); }\n"
+        },
+        "outside": {
+          "../lib/a.ts": "import { b } from '../lib2/b.ts';\nimport { w } from '../windmill/f/shared/w.ts';\nimport { h } from './h.ts';\nexport const a = () => b + w + h();\n",
+          "../lib/h.ts": "import { a } from './a.ts';\nexport const h = () => 'h';\nexport const viaA = () => a();\n",
+          "../lib2/b.ts": "export const b = await Promise.resolve('b');\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [f/shared/w.ts, ../lib/a.ts, ../lib2/b.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [],
+        "run": {
+          "register": [
+            "f/shared/w",
+            "outside/1/lib2/b.ts",
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": "bwh"
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
       "variant": "codebase-outside-registry-view",
       "provenance": "policy",
       "title": "the registry holds a host-provided module of a group as the runtime's module namespace objects are: their prototype, tagged Module, its names sorted, closed to additions, reading the module's bindings",
