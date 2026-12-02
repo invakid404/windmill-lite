@@ -363,11 +363,19 @@ the host was a compiled Bun executable.
      it is the copy's one export. The view is shaped as the runtime's
      namespace objects are: their prototype, the tag `Module`, the
      module's export names sorted, closed to additions.
-   - **The view holds the module's own names,** those of the group's build,
-     which its own bundle exports too. A module without import or export
-     statements, which esbuild loads as CommonJS in the group's module,
-     gets an object there that holds `default` (its `module.exports`); the
-     view leaves it out, as the module's namespace has no names.
+   - **The view's names** are those of the group's build, which the
+     module's own bundle exports too, and every other name that the
+     module's object in the group's module holds when the copy loads,
+     except `default`. `default` is a name only when the build lists it.
+   - **Names the build does not list** come from an `export *` of a module
+     that the build leaves external, such as a Node builtin or a package
+     of the entry's `external`, or of a CommonJS module. esbuild copies
+     them onto the object at run time, so the view holds them, as the
+     host's namespace does.
+   - **`default` is left out** for a module without import or export
+     statements. esbuild loads it as CommonJS in the group's module, whose
+     object holds `default` (its `module.exports`); its namespace has no
+     names.
    - **The view reads the module's bindings,** as a namespace does. So a
      binding that the module exports by name and reassigns later, which
      the build does not detect, reads its new value in a step that loads

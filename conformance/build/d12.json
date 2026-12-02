@@ -3848,6 +3848,88 @@
     },
     {
       "spec": "D12",
+      "variant": "codebase-outside-registry-star-external",
+      "provenance": "policy",
+      "title": "the registry holds the names that a host-provided module of a group re-exports with export * from a module that the build leaves external, such as a Node builtin",
+      "note": "a re-exports node:path with export *. esbuild copies its names onto the module's object at run time, and the build's metafile does not list them; the copy's view holds them with a's own names, without default, as a copy built alone and the host's namespace do.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { own } from \"../../../lib/a.ts\";\nexport function main() {\n  const e = globalThis[Symbol.for(\"windmill-lite.hostModules\")].get(\"../lib/a.ts\");\n  return [typeof e.join, own, e.own, \"default\" in e, Object.keys(e).includes(\"join\"), Object.isExtensible(e), Object.prototype.toString.call(e)];\n}\n"
+        },
+        "outside": {
+          "../lib/a.ts": "export * from 'node:path';\nexport const own = 1;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "function",
+                1,
+                1,
+                false,
+                true,
+                false,
+                "[object Module]"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-registry-star-commonjs",
+      "provenance": "policy",
+      "title": "the registry holds the names that a host-provided module of a group re-exports with export * from a CommonJS module, as the host's namespace does",
+      "note": "a re-exports x.cjs with export *. esbuild copies x's names onto the module's object at run time, so the copy's view holds alpha, as the host's namespace does; a copy built alone holds own only.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { own } from \"../../../lib/a.ts\";\nexport function main() {\n  const e = globalThis[Symbol.for(\"windmill-lite.hostModules\")].get(\"../lib/a.ts\");\n  return [Object.keys(e), e.alpha, own];\n}\n"
+        },
+        "outside": {
+          "../lib/a.ts": "export * from './x.cjs';\nexport const own = 1;\n",
+          "../lib/x.cjs": "exports.alpha = 1;\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/a.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [],
+        "run": {
+          "register": [
+            "outside/1/lib/a.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                [
+                  "alpha",
+                  "own"
+                ],
+                1,
+                1
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
       "variant": "codebase-shared-dependency-two-modules",
       "provenance": "policy",
       "deviation": "D12",

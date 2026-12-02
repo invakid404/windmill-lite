@@ -831,9 +831,14 @@ The build has these steps:
      prototype, the tag `Module`, the names sorted, closed to additions),
      and each property reads the module's binding.
    - It holds the module's names from step 4, which its own bundle
-     exports too. A module without import or export statements, which
-     esbuild loads as CommonJS there, gets an object that holds `default`;
-     the view leaves it out.
+     exports too, and every other name of the loader's object but
+     `default`. `default` is a name only when step 4 gives it.
+   - The other names come from an `export *` of a module that the build
+     leaves external (a Node builtin, a package of `external`) or of a
+     CommonJS module, which esbuild copies onto the object at run time.
+     A module without import or export statements, which esbuild loads as
+     CommonJS there, gets an object that holds `default`, which the view
+     leaves out.
    - A process that registers the copies therefore holds one instance of
      each module, package and file of a group, as the host's one module
      graph does, and no module loads before its copy registers it. The
@@ -1277,6 +1282,10 @@ finding with a case file is a case, or is listed in `deferred.json`.
   JSON table, with no warning.
 - **A module without import or export statements** is registered with no
   names, as in a copy built alone and in host mode.
+- **An `export *` of an external module** (`node:path`) gives its names in
+  the registry, as in a copy built alone and in host mode. One of a
+  CommonJS module gives its names as in host mode; a copy built alone
+  gives only the module's own.
 - **An import of itself.** A module that imports itself through a file
   that another module of its group imports it from late is built as a
   bundle of its own, so its own `import()` loads it, with or without a
@@ -1321,7 +1330,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestBuildOutsideHostModuleSymlink` | Two listed modules whose keys name one file, the second through a symbolic link. The registry holds one instance under both keys, which the step reads from it, with the copies registered and with the sources, as in host mode | `WL_BUN` |
 | `outside_test.go` | `TestGroupCopyRegistration` | The harness runtime's `registerHostModules` on a bundle with a group's module, and a module that a cycle through top-level await keeps out of it. Each registry entry is shaped as a namespace object, and reads a binding that the module reassigns; a module without import or export statements has no names | `WL_BUN` |
 | `asynccycle_test.go` | `TestAsyncInits`, `TestComponents` | The form of esbuild 0.28.2's wrapped modules that the check reads, and which it marks async: dead-code awaits, a static import of an async module, names with a colon or a quote. Its helper renamed for a module that refers to a global `__esm`. Doubt on a second helper, a wrapper of another form, a name twice. The cycles | |
-| `asynccycle_test.go` | `TestAsyncFormats` | That esbuild 0.28.2 gives the metafile format `esm` to every file that it makes async, reached by an `import()` or an import statement: an await alone, in dead code, in `for await` or `await using`, in `.mjs`, `.mts`, `.cjs`, `.cts`, beside `module.exports`. JSON, text, a plain script and CommonJS, one that requires an async file included, have the format `cjs` or none and are not async | |
+| `asynccycle_test.go` | `TestAsyncFormats` | esbuild 0.28.2 gives the format `esm` to every file that it makes async: an await alone, in dead code, in `for await` or `await using`. So it does in `.mjs`, `.mts`, `.cjs` and `.cts`, beside `module.exports`, in a `commonjs` package, and in a file that only a `require()` reaches. JSON, text, plain scripts and CommonJS have the format `cjs` or none and are not async | |
 | `asynccycle_test.go` | `TestReadCycleGraph` | How esbuild 0.28.2 records each import of a group's module: an inject file's and the env rewrite's support module's, external, by absolute path or without the namespace. Also a late shim and its CommonJS module, a `require()` of an ES module, and an elided TypeScript import, which adds no edge | |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |

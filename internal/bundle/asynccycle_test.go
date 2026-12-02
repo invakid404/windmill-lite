@@ -114,9 +114,10 @@ func TestAsyncInits(t *testing.T) {
 // import(), as a group's module reaches its modules, and by an import
 // statement: one that awaits only at its top level, in dead code, in a
 // for await or an await using, whatever its extension (.cjs and .cts
-// included) and with module.exports, is "esm" and async. JSON, text, a
-// plain script and CommonJS are not, nor CommonJS that requires an async
-// file, whose function it calls without waiting.
+// included), with module.exports, and a .js file of a package of the type
+// commonjs, is "esm" and async, as is one that only a require() reaches.
+// JSON, text, a plain script and CommonJS are not, nor CommonJS that
+// requires an async file, whose function it calls without waiting.
 func TestAsyncFormats(t *testing.T) {
 	files := map[string]string{
 		"lib/tla-only.ts":    "await Promise.resolve();\n",
@@ -134,18 +135,31 @@ func TestAsyncFormats(t *testing.T) {
 		"lib/plain.js":       "globalThis.p = 1;\n",
 		"lib/cjs.js":         "module.exports = 1;\n",
 		"lib/requires.js":    "module.exports = require('./tla-only.ts');\n",
+		// Reached only by the require() of requires-only.js.
+		"lib/only-required.ts": "await Promise.resolve();\nexport const r = 1;\n",
+		"lib/requires-only.js": "module.exports = require('./only-required.ts');\n",
+		// A .js file of a package of the type commonjs.
+		"lib/commonjs/package.json": "{\"type\": \"commonjs\"}\n",
+		"lib/commonjs/tla.js":       "globalThis.c = await 1;\n",
 	}
 	async := map[string]bool{
 		"lib/tla-only.ts": true, "lib/tla-dead.ts": true, "lib/for-await.ts": true, "lib/await-using.ts": true,
 		"lib/tla.mjs": true, "lib/tla.mts": true, "lib/tla.cjs": true, "lib/tla.cts": true, "lib/exports-tla.js": true,
+		"lib/only-required.ts": true, "lib/commonjs/tla.js": true,
 	}
 	formats := map[string]string{
 		"lib/plain.mjs": "esm", "lib/data.json": "", "lib/text.txt": "", "lib/plain.js": "", "lib/cjs.js": "cjs", "lib/requires.js": "cjs",
+		"lib/requires-only.js": "cjs",
 	}
 	root := writeFolder(t, files)
-	names := slices.Sorted(maps.Keys(files))
+	names := slices.Sorted(maps.Keys(async))
+	names = slices.AppendSeq(names, maps.Keys(formats))
+	slices.Sort(names)
 	var lazy, static strings.Builder
 	for i, n := range names {
+		if n == "lib/only-required.ts" {
+			continue
+		}
 		fmt.Fprintf(&lazy, "export const m%d = () => import(\"./%s\");\n", i, n)
 		fmt.Fprintf(&static, "import \"./%s\";\n", strings.TrimPrefix(n, "lib/"))
 	}
