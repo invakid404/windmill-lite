@@ -253,7 +253,7 @@ func (cfg *CodebaseConfig) bundleExports(e CodebaseScript, s *CodebaseSettings, 
 		return nil, false, err
 	}
 	o.Format, o.Target, o.Engines, o.Metafile = api.FormatESModule, api.ESNext, nil, true
-	o.Plugins = []api.Plugin{cfg.plugin("", "", shims, e.File, nil)}
+	o.Plugins = []api.Plugin{cfg.plugin("", "", shims, []string{e.File}, nil)}
 	r := api.Build(o)
 	if len(r.Errors) > 0 {
 		return nil, false, errors.New(esbuildMessages(r.Errors))
@@ -655,12 +655,15 @@ const pluginNamespace = "windmill-lite"
 // namespace under the binding's name; an import that names a listed
 // package resolves to the module's shim there; and a listed module's file,
 // wherever esbuild's own resolution finds it, loads as the module's shim,
-// except entry's, the file the build bundles (relative to the folder): a
-// listed codebase script that is a root is built from its own source with
-// its own entry's settings, and so is a module whose bundled copy the
-// build is, so an import of the entry's file in its own bundle is that
-// source too. record, when not nil, is told the key of each listed module
-// the build takes. esbuild calls it concurrently.
+// except those of own, the files the build bundles from their source
+// (relative to the folder). That is the build's entry: a listed codebase
+// script that is a root is built from its own source with its own entry's
+// settings, and so is a module whose bundled copy the build is, so an
+// import of the entry's file in its own bundle is that source too. The
+// build of a group of copies (BuildEsbuildHostModules) gives every file of
+// the group, so that the group's modules import each other directly.
+// record, when not nil, is told the key of each listed module the build
+// takes. esbuild calls it concurrently.
 //
 // A listed file is replaced when it loads, not when an import of it
 // resolves: telling which imports resolve to it at resolve time took a
@@ -670,14 +673,19 @@ const pluginNamespace = "windmill-lite"
 // same build without. esbuild resolves the import itself,
 // as in a build with no listed module, so every other module keeps its
 // resolution, its package's sideEffects included.
-func (cfg *CodebaseConfig) plugin(support, binding string, shims map[string]string, entry string, record func(key string)) api.Plugin {
+func (cfg *CodebaseConfig) plugin(support, binding string, shims map[string]string, own []string, record func(key string)) api.Plugin {
 	byFile := map[string]string{} // real path of a listed module's file → key
 	byPackage := map[string]string{}
-	own := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(entry)))
+	source := map[string]bool{}
+	for _, f := range own {
+		if f != "" {
+			source[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(f)))] = true
+		}
+	}
 	for _, m := range cfg.HostModules {
 		if m.Package != "" {
 			byPackage[m.Package] = m.Key
-		} else if p := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.File))); p != own {
+		} else if p := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.File))); !source[p] {
 			byFile[p] = m.Key
 		}
 	}
@@ -801,6 +809,9 @@ type esbuildOutput struct {
 	// list.
 	exports  []string
 	commonJS bool
+	// emitted are the inputs that hold bytes of the output, by their names
+	// in the metafile (a group's module only).
+	emitted map[string]bool
 }
 
 // esbuild runs one build of a codebase script: the CLI's options plus,
@@ -816,26 +827,15 @@ func (cfg *CodebaseConfig) esbuild(e CodebaseScript, s *CodebaseSettings, bindin
 		return nil, nil, nil, nil, &Problem{ProblemBundleFailed, err.Error()}
 	}
 	o.Metafile = true
-	support := ""
-	if binding != "" {
-		define, src, err := EnvRewrite(s.Format)
-		if err != nil {
-			return nil, nil, nil, nil, &Problem{"internal", err.Error()}
-		}
-		if o.Define == nil {
-			o.Define = map[string]string{}
-		}
-		for k, v := range define {
-			o.Define[k] = strings.ReplaceAll(v, EnvBinding, binding)
-		}
-		support = strings.ReplaceAll(src, EnvBinding, binding)
-		o.Inject = append([]string{envSpecifier}, o.Inject...)
+	support, err := envOptions(&o, s.Format, binding)
+	if err != nil {
+		return nil, nil, nil, nil, &Problem{"internal", err.Error()}
 	}
 	// esbuild runs the plugin's callbacks concurrently, one per import
 	// being resolved, so what they record is kept under a lock.
 	var mu sync.Mutex
 	used := map[string]bool{}
-	o.Plugins = []api.Plugin{cfg.plugin(support, binding, shims, e.File, func(key string) {
+	o.Plugins = []api.Plugin{cfg.plugin(support, binding, shims, []string{e.File}, func(key string) {
 		mu.Lock()
 		used[key] = true
 		mu.Unlock()
@@ -891,23 +891,8 @@ func (cfg *CodebaseConfig) esbuild(e CodebaseScript, s *CodebaseSettings, bindin
 	out.metafile = mf
 	var inputs []string
 	if binding != "" {
-		for p := range meta.Inputs {
-			// The plugin's modules, and esbuild's own inputs, such as
-			// <define:NAME> for an object or array define value, are no files.
-			if strings.HasPrefix(p, pluginNamespace+":") || strings.HasPrefix(p, depNamespace+":") || strings.HasPrefix(p, depCJSNamespace+":") ||
-				strings.HasPrefix(p, supportNamespace+":") ||
-				strings.HasPrefix(p, "<") && strings.HasSuffix(p, ">") {
-				continue
-			}
-			full := p
-			if !filepath.IsAbs(full) {
-				full = filepath.Join(cfg.Folder, filepath.FromSlash(p))
-			}
-			b, err := os.ReadFile(full)
-			if err != nil {
-				return nil, nil, nil, nil, &Problem{"internal", err.Error()}
-			}
-			inputs = append(inputs, string(b))
+		if inputs, err = cfg.inputTexts(meta.Inputs); err != nil {
+			return nil, nil, nil, nil, &Problem{"internal", err.Error()}
 		}
 	}
 	var warnings []string
@@ -921,6 +906,56 @@ func (cfg *CodebaseConfig) esbuild(e CodebaseScript, s *CodebaseSettings, bindin
 	}
 	slices.Sort(keys)
 	return out, inputs, keys, warnings, nil
+}
+
+// envOptions adds the env rewrite under binding to o, the options of a
+// build in format f, when binding is not empty: its define table, whose
+// keys take precedence over the entry's own, and its support module,
+// injected before the entry's own inject files. It returns the support
+// module's source, which the build's plugin loads, or "" without a
+// binding.
+func envOptions(o *api.BuildOptions, f Format, binding string) (string, error) {
+	if binding == "" {
+		return "", nil
+	}
+	define, src, err := EnvRewrite(f)
+	if err != nil {
+		return "", err
+	}
+	if o.Define == nil {
+		o.Define = map[string]string{}
+	}
+	for k, v := range define {
+		o.Define[k] = strings.ReplaceAll(v, EnvBinding, binding)
+	}
+	o.Inject = append([]string{envSpecifier}, o.Inject...)
+	return strings.ReplaceAll(src, EnvBinding, binding), nil
+}
+
+// inputTexts returns the text of every input of a build that is a file,
+// from its metafile's inputs, whose paths are relative to the folder: what
+// the env rewrite's binding is checked against.
+func (cfg *CodebaseConfig) inputTexts(inputs map[string]json.RawMessage) ([]string, error) {
+	var out []string
+	for p := range inputs {
+		// The plugin's modules, and esbuild's own inputs, such as
+		// <define:NAME> for an object or array define value, are no files.
+		if strings.HasPrefix(p, pluginNamespace+":") || strings.HasPrefix(p, depNamespace+":") || strings.HasPrefix(p, depCJSNamespace+":") ||
+			strings.HasPrefix(p, supportNamespace+":") ||
+			strings.HasPrefix(p, "<") && strings.HasSuffix(p, ">") {
+			continue
+		}
+		full := p
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(cfg.Folder, filepath.FromSlash(p))
+		}
+		b, err := os.ReadFile(full)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, string(b))
+	}
+	return out, nil
 }
 
 func esbuildMessages(ms []api.Message) string {

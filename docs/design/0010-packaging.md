@@ -38,7 +38,7 @@ A bundle is a directory, or the same tree as one `.wlb` file (a tar archive):
 | `manifest.json` | format version; the exact engine version that built it; the digest of every other file; the source inventory (every input file of the sync folder with its digest, locks included); the host contract (roots, provided sites, host-provided modules); the Bun and esbuild versions; deviations in effect ([equivalence contract](0001-equivalence-contract.md#5-named-deviations)); module-state mode; harness runtime digest |
 | `ir.json` | the compiled program ([IR, loader and validation](0002-ir-and-loader.md)), a cache for that exact engine version, not an exchange format |
 | `scripts/bun/<id>.mjs` | one bundled module per Bun script (`<id>.cjs` for a codebase script built as CommonJS), plus `<id>.meta.json` (the bundler's metafile and the parsed signatures of every export) |
-| `scripts/bun/provided/<id>.mjs` | a bundled copy of each host-provided module, used when no host registers its own |
+| `scripts/bun/provided/<id>.mjs` | a bundled copy of each host-provided module, used when no host registers its own. The copy of a module that esbuild builds loads the module from its group's module, `scripts/bun/provided/groups/<n>.mjs`, which holds the code of the group's modules and of what they import once ([host-provided modules](#host-provided-modules), item 3) |
 | `assets/` | codebase assets, extracted into a harness process's working directory at start ([IR, loader and validation](0002-ir-and-loader.md)) |
 | `data/` | resources, resource types and non-secret variables from the folder |
 | `plugins/` | the host plugin that the host contract's `plugin` field names, bundled to `plugins/<id>.mjs`, which the manifest's `plugin` records. The Bun build helper bundles a Bun script of the folder, and esbuild a codebase script or a file of a codebase entry outside the folder, with the entry's settings ([harness protocol](0004-harness-protocol.md#host-plugins), item 7) |
@@ -194,6 +194,9 @@ the host was a compiled Bun executable.
      registered, every `import()` of it rejects with
      `host-provided module not registered: <key> (…)`, and so does every
      read of its values. Once it is registered, both work.
+   - **Within a group** of copies that esbuild builds (item 3) too, the
+     `import()` that the order sets aside goes through the late shim.
+     Every other import of the module there reaches it directly.
    - **The late shim's `then`:** an `import()` reads `then` on the
      namespace it resolves to, and the late shim answers it from the
      registry: the module's own `then`, or none. So an `import()` made only
@@ -237,9 +240,11 @@ the host was a compiled Bun executable.
      whose relative imports stay in the folder
      ([WR-28](../semantics/languages.md#wr-28)). Codebase scripts, the
      other copies that esbuild builds and a host plugin that esbuild builds
-     can import it, so it is built as they are. esbuild bundles its copy as
-     an ES module, with the settings of its codebase entry (the next item).
-     The other listed modules resolve to their shims.
+     can import it, so it is built as they are.
+   - **esbuild bundles it** as an ES module, with the settings of its
+     codebase entry (the next item), in one build with the other modules
+     of its group (item 3). It imports the modules of its group directly,
+     and every other listed module through its shim.
    - **Its codebase entry** is the deepest entry whose `relative_path`
      holds the file. When several entries share that `relative_path`, it
      is the first catch-all among them. When none of them is a catch-all,
@@ -296,9 +301,10 @@ the host was a compiled Bun executable.
    - **Its files** are named by the id `outside/<n>/` and the rest of its
      path, where `n` counts the leading `../`. It is registered after the
      modules that the Bun build makes, which cannot import it, and after
-     each listed module that its copy imports while it loads. Its export
-     names come from its copy's metafile. The files of the folder that its
-     copy reads are sources of the bundle, as a codebase script's are.
+     each listed module that it imports while it loads. Its export names
+     come from the metafile of a build of its group. The files of the
+     folder that its group's build reads are sources of the bundle, as a
+     codebase script's are.
    - **An entry that leaves the root** but names no file of a codebase
      entry's `relative_path` fails the build with `host_module_unknown`,
      naming the entry.
@@ -336,6 +342,199 @@ the host was a compiled Bun executable.
 3. **Elsewhere.** The harness loads the bundled copy from
    `scripts/bun/provided/` once per process and registers it, so every
    script in the process shares that one instance.
+   - **Groups.** The copies that esbuild builds, of files outside the
+     folder and of listed codebase scripts, are built by group. A group
+     is the modules whose codebase entries agree on the settings that
+     shape the build: `external`, `inject`, `define`, `banner` and
+     `loader`, never `relative_path`, `includes` or `assets`. A folder
+     with one catch-all entry has one group.
+   - **One build per group.** It holds each module of the group, and each
+     package and file of the folder that they import, once, in the
+     group's module, `scripts/bun/provided/groups/<n>.mjs`. The groups are
+     numbered from 0 in the order of their first module in the
+     registration order.
+   - **The copies.** Each module's copy, `scripts/bun/provided/<id>.mjs`,
+     loads its module from the group's module. So a process that
+     registers the copies holds one instance of each package and file
+     among a group's copies, as the host's one module graph does.
+   - **What the registry holds.** A copy exports a view of its module's
+     exports, under the name `windmill-lite.exports` and nothing else, and
+     the harness registers that view in place of the copy's namespace when
+     it is the copy's one export. The view is shaped as the runtime's
+     namespace objects are: their prototype, the tag `Module`, the
+     module's export names sorted, closed to additions.
+   - **The view's names** are those of the group's build, which the
+     module's own bundle exports too, and every other name that the
+     module's object in the group's module holds when the copy loads,
+     except `default`. `default` is a name only when the build lists it.
+   - **Names the build does not list** come from an `export *` of a module
+     that the build leaves external, such as a Node builtin or a package
+     of the entry's `external`, or of a CommonJS module. esbuild copies
+     them onto the object at run time, so the view holds them, as the
+     host's namespace does.
+   - **`default` is left out** for a module without import or export
+     statements. esbuild loads it as CommonJS in the group's module, whose
+     object holds `default` (its `module.exports`); its namespace has no
+     names.
+   - **The view reads the module's bindings,** as a namespace does. So a
+     binding that the module exports by name and reassigns later, which
+     the build does not detect, reads its new value in a step that loads
+     after the reassignment.
+   - **Two keys for one file,** the second through a symbolic link, are
+     one module of the group, which both keys register, as a host's
+     module graph that follows the link holds one.
+   - **Within a group,** modules import each other directly. The modules
+     of other groups, and the copies that the Bun build makes, are
+     reached through their shims, in the order of item 1.
+   - **An `import()` that the order sets aside,** within a group or
+     between groups, goes through the late shim of the module that it
+     imports, as in a copy built alone. The build matches it by its file
+     and specifier, so another import of the module, or an `export *` of
+     it, keeps the module itself or its shim.
+   - **A file holds that `import()` once** in the group's module, for every
+     module of the group that bundles the file. So a module that registers
+     after the imported one, and runs it, reads the registered module
+     through the late shim.
+   - **An import of itself through such a file.** Where the imported module
+     bundles that file too, the `import()` is, in its own bundle, its import
+     of itself, which loads it. The group's module would give it the late
+     shim, which rejects before it registers, so that module is built as a
+     bundle of its own instead, with the warning below.
+   - **The order** is decided as before, from a bundle of each module with
+     every other listed module left out. So the order, the late shims and
+     `host_module_cycle` keep their meaning, within a group and between
+     groups.
+   - **When a module loads.** esbuild wraps each module of the group's
+     module in a function that evaluates it once, after its own imports,
+     in their order. Every module loads when its copy registers it: an
+     import of it comes from a module after it in the order, or is an
+     `import()` set aside, which goes through its late shim.
+   - **What loads with the group's module.** Its own top level runs when
+     the group's first copy registers. That is the env rewrite's support
+     module, the entry's `inject` files and `banner`, and every static
+     import of a package that the entry's `external` keeps out of the
+     bundle, which esbuild hoists there. So such a package loads before the
+     module that imports it registers, where a copy built alone loads it
+     with that module.
+   - **Top-level await in an import cycle.** A module that awaits at its
+     top level, and every module that imports it statically, gets an async
+     function, which its importers await. Where such files import each
+     other, the functions await each other, and the group's module never
+     finishes loading. On esbuild 0.28.2 and Bun 1.4.3 that hung a harness
+     whose one listed module a copy built alone loads.
+   - **The build finds that shape** from the group's build itself. The
+     cycles of files come from its metafile, through any import (an
+     `import()` or a `require()` included). Which files are async comes
+     from the module that esbuild emitted, whose wrapper functions it marks
+     async. A cycle with an async file is the shape.
+   - **So the check follows what the build loaded.** An await in dead
+     code, such as `if (false)`, which esbuild keeps in an ES module, makes
+     a file async, as does an inject file that awaits. A listed module of
+     another group, or of the Bun build, loads as its shim, which is not
+     async.
+   - **It fails closed on the output's form.** It finds esbuild's wrapper
+     helper by its one definition, whatever esbuild names it (`__esm`, or
+     `__esm2` when a module refers to a global `__esm`), and reads every
+     call of it. Doubt counts every file of a cycle as async.
+   - **What is doubt:** a second definition, a call that it cannot read, a
+     name that two wrappers give, or a file that the output holds and a
+     cycle reaches, that has no wrapper and that might be an ES module.
+   - **A file that is not an ES module is never async.** esbuild gives the
+     metafile format `esm` to every file that awaits at its top level, in
+     dead code too and whatever its extension. So it does to every file
+     that imports statically. It loads the rest, CommonJS, JSON, text and
+     plain scripts, as CommonJS or in a function that never awaits.
+   - **So a file of the format `cjs` or of none is never doubt.** A
+     CommonJS file that requires an async one calls its function without
+     waiting for it, so a cycle of CommonJS files never waits for itself.
+     Tests pin this on esbuild 0.28.2.
+   - **Where it falls back in practice.** Only where a cycle holds a file
+     that awaits, or imports statically one that does. The common shape is
+     a module whose files import each other and reach one that awaits
+     while it loads, such as a database module whose top level awaits its
+     connection, imported by models that import each other.
+   - **There sharing would help most,** but those modules are built alone,
+     as before groups, and the build warns. CommonJS packages whose files
+     require each other and their `package.json` or JSON tables, as many
+     clients of cloud services do, keep sharing.
+   - **An inject file's import** of every module counts as an edge:
+     esbuild records it with the file's absolute path, marked external.
+   - **The modules that reach such a cycle** are each built as a bundle of
+     their own, as a copy built alone is, and share no package with the
+     rest of their group. A module counts only the files that no other
+     module of the group owns. The build warns (`host_module_unshared`),
+     naming the modules and why: the cycle and the file that awaits, or
+     the import of itself.
+   - **The rest of the group** is built again without them, reaches them
+     through their shims, and is checked again. So a module that imports
+     one of them stays in the group.
+   - **Why one build.** A copy that is a bundle of its own inlines every
+     package and file that it imports. Two such copies that import one
+     package each hold an instance of it, with its own state, classes and
+     configuration. So an `instanceof` across them fails, and a client
+     configured through one stays unconfigured in the other.
+   - **What separate copies cost.** Each also runs the package's load
+     effects again. Each instance costs its code and heap again in every
+     harness process, and the time to register it before the harness says
+     hello ([benchmarks](../benchmarks.md#host-provided-modules-at-start-up)).
+   - **What one instance changes.** A package that refuses to be set up
+     twice now fails where two copies of a group each set it up, at the
+     second copy's load: for example a client whose initialisation throws
+     when an app of that name exists. Copies built one by one each held an
+     instance of their own, so each set up its own. Host mode, with one
+     module graph, fails the same way.
+   - **Steps are unchanged.** A step's bundle still inlines its own
+     packages and reaches listed modules only through their shims. So a
+     step never shares a package instance with a copy, and
+     `host_module_shared_dependency` still warns about a package that
+     both import.
+   - **Also unchanged:** host-provided packages stay refused, and the host
+     plugin and the copies that the Bun build makes are built as before.
+   - **Locations.** A stack trace, and `import.meta.url` in a module of a
+     group, name the group's module, not the module's copy.
+   - **Bindings read before they are set.** esbuild's bundle declares a
+     module's top-level `let` and `const` bindings with `var`, in a
+     group's module as in a copy built alone. So a cycle among the files of
+     a group that reads such a binding before its module has set it reads
+     `undefined`, where an ES module, as in host mode, throws a
+     `ReferenceError` (measured on esbuild 0.28.2 and Bun 1.4.3).
+   - Rejected: one copy per module, each a bundle of its own, for the
+     reasons above. A longer wait for the harness's hello shortens none of
+     them.
+   - Rejected: an `import()` set aside within a group that loads its
+     module directly, as host mode does. Run while the modules register,
+     it would load the module before its copy registers it, and before the
+     modules of other groups that the module imports. The module would
+     then fail to load for good, its registration with it, and the
+     harness would not start where copies built one by one start.
+   - Rejected: a copy that re-exports its module's names. Each name would
+     hold the value it had when the copy loaded, so a binding that the
+     module reassigns later would read its old value from the registry.
+   - Rejected for now: a group's module that loads all its modules at once,
+     without esbuild's wrappers, when the group's copies register one
+     after another. It would keep sharing where top-level await meets a
+     cycle, but it loads each module before its copy registers, which
+     changes what a module sees of the modules registered before it.
+   - Rejected: one build of the group with esbuild's code splitting, one
+     entry point per module, and the shared code in chunks. esbuild
+     evaluates a chunk that an entry imports before the entry's own
+     modules. So a file that only one module imports, which sets a global,
+     ran after a package of the group that reads it while it loads.
+   - On esbuild 0.28.2 and Bun 1.4.3 that package read `unset` where host
+     mode read the value (D12 case `codebase-outside-load-order`). The
+     build still uses code splitting to learn each module's export names,
+     but not for the code that runs.
+   - Rejected: one module per group that evaluates every module of the
+     group when it loads, which the harness would register at once. Every
+     module of another group that one of them imports would have to
+     register before the whole group, so two groups that import each
+     other could not be ordered, and the manifest and the harness would
+     need a new form.
+   - Rejected: packages left out of the copies and loaded once from a
+     directory of the bundle, as `packages: external` does. Bun's loading
+     of CommonJS and ES modules would replace esbuild's, so the code that
+     runs would no longer be what a step's bundle runs, and a step that
+     keeps a package external could resolve into that directory.
 4. **Missing.** A step that imports a host-provided module the registry
    lacks fails at module load with `host-provided module not registered: <path>`.
 5. **Not listed** means per-script, as on Windmill. A host lists only modules
@@ -343,7 +542,8 @@ the host was a compiled Bun executable.
    its import-time configuration is the facade's, not the host's) is not
    listed.
 6. **Transitive imports.** A listed module's own imports come with it: in
-   host mode they are the host's instances, elsewhere the bundled copy's. So
+   host mode they are the host's instances, elsewhere the bundled copy's,
+   which the copies of one group share (item 3). So
    a library that a listed module imports reaches steps with the host's
    import-time configuration whenever steps call through the listed module.
    The build warns (`host_module_shared_dependency`) when a listed module
@@ -355,15 +555,19 @@ the host was a compiled Bun executable.
      environment hides them
      ([harness protocol](0004-harness-protocol.md#per-invocation-identity-logs-and-environment)).
 7. **Load effects.** Listing modules changes only where imports of the
-   listed modules go: each bundler resolves and prunes every other import
-   as it would without the list, so a step bundle runs the load effects of
+   listed modules go. Each bundler resolves and prunes every other import
+   as it would without the list. So a step bundle runs the load effects of
    every module it still inlines, those of modules in packages marked
-   `sideEffects: false` included. What differs is D12's own: a listed
-   module, and what only it imports, loads once per process, when it is
-   registered (by the host's own import in host mode, from the bundled copy
-   elsewhere) rather than when a step's module loads. So a listed module
-   that a step imports without using, which `sideEffects: false` prunes
-   from a plain bundle, still runs its load effects.
+   `sideEffects: false` included.
+   - **What differs is D12's own.** A listed module, and what only it
+     imports, loads once per process, when it is registered: by the
+     host's own import in host mode, from the bundled copy elsewhere, not
+     when a step's module loads.
+   - So a listed module that a step imports without using, which
+     `sideEffects: false` prunes from a plain bundle, still runs its load
+     effects.
+   - A package that the copies of one group import loads once per process
+     too, as in host mode (item 3).
 8. **The resolve filter.** The Bun helper's filter matches only the
    specifiers it resolves, for a reason measured on Bun 1.3.10. It drops a
    module that a `sideEffects: false` package re-exports
@@ -570,6 +774,16 @@ No windmill-lite image is ever based on, or contains, a Windmill image
     ([§5a of the equivalence contract](0001-equivalence-contract.md#5a-restrictions)).
     A codebase script needs no lock: esbuild inlines its packages from the
     folder's `node_modules`.
+  - **The groups of copies** ([host-provided modules](#host-provided-modules),
+    item 3). The order still takes one esbuild build of each module that
+    esbuild builds. The copies then take two builds per group, one with
+    code splitting that gives the export names and one that gives the
+    group's module, where they took one or two builds per module.
+  - A group whose export names depend on another group's (an `export *`
+    of one of its modules) is built again until they settle.
+  - A bundle with such copies gets a new digest. A runtime opens only
+    bundles that its own engine version built, so no runtime meets the
+    other layout.
 - Native scripts are built in their **native form**,
   `scripts/bun/<id>.native.js`: the source of one async function, which the
   harness compiles in the invocation's realm with the environment preamble

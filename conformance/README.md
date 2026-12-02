@@ -1086,7 +1086,8 @@ imports a package without a lock
 | `expect.assets` | For a clean build, the files under the bundle's `assets/`, by path, with their content |
 | `expect.warnings` | For a clean build, when given, the codes of every warning that the build reports, in order |
 | `expect.host_module_order` | For a clean build, the ids of the manifest's `host_modules`, in registration order |
-| `expect.run` | For a clean build, as above: each call's `entry` is a script id, and its module the bundle's `.cjs`, `.mjs` or `.native.js` |
+| `expect.run` | For a clean build, as above: each call's `entry` is a script id, and its module the bundle's `.cjs`, `.mjs` or `.native.js`. A call with `plugin: true` calls an export of the bundle's host plugin instead, which loads it as a harness's start does |
+| `expect.run.host` | Run the registration and the calls a second time, as in host mode, with the same results: each listed module's source in the folder is registered in place of its copy, as a host registers its own instances |
 | `expect.shared` | For a build with shared code: each script's record by id (`closure:<label>`, `fallback:<reason>` or `none`); the dependency modules that each closure names `once`, and text it `contains` or `not_contains`; the manifest must name shared code and the closures |
 | `expect.shared.modules`, `expect.shared.per_script_identical` | By script id, text that its shared-layout module `contains` or `not_contains`; and a check of every file but the metadata against a build without shared code |
 
@@ -1102,6 +1103,9 @@ imports a package without a lock
 - `d12.json`: host-provided modules through their shims, those outside the
   folder included; the shared copy of a listed codebase script; the refused
   import of one by a Bun script; the registration order by load-time imports.
+  The copies that esbuild builds share one instance of each package within
+  a group of them, as in host mode; those cases run in host mode too
+  (`run.host`).
 - `d18.json`: shared code: closure membership and the `import.meta`
   parameter, build groups, installations and targets, fallbacks, and native
   scripts. An import of a module that the runtime has built in causes no

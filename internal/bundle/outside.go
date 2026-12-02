@@ -40,9 +40,11 @@ const ProblemUnknownHostModule = "host_module_unknown"
 //     shared copy is built with that entry's settings, as the script's own
 //     bundle is ([WR-47]), so a Bun script cannot import it.
 //
-// Its bundled copy is built with the entry's settings, in ES module format,
-// with the env rewrite, and with every other listed module resolved to its
-// shim.
+// Its code is built with the entry's settings, in ES module format, with
+// the env rewrite, in one build with the other modules whose copies take
+// the same options (its group, hostGroups): it imports the group's modules
+// directly, but for an import() that the order sets aside, and every other
+// listed module through its shim.
 //
 // [WR-28]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/languages.md#wr-28
 // [WR-47]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/languages.md#wr-47
@@ -86,7 +88,8 @@ type EsbuildHostConfig struct {
 	Timeout          time.Duration
 	// Folder is the sync root; Out the bundle directory, where each
 	// module's copy and shim go (scripts/bun/provided/<ID>.mjs and
-	// scripts/bun/provided/shims/<ID>.mjs); Work a scratch directory.
+	// scripts/bun/provided/shims/<ID>.mjs), and each group's module
+	// (scripts/bun/provided/groups/<n>.mjs); Work a scratch directory.
 	Folder string
 	Out    string
 	Work   string
@@ -109,18 +112,36 @@ type EsbuildHostResult struct {
 	// sorted: sources of the bundle, as a codebase script's are. The files
 	// of modules outside the folder are not among them.
 	Inputs []string
+	// Warnings name the modules built as bundles of their own
+	// (WarningHostModulesUnshared).
+	Warnings []Warning
 }
 
 // BuildEsbuildHostModules builds the host-provided modules that esbuild
 // builds. It checks each module's source with the build helper (an export
 // a shim cannot follow, host_module_live_binding; a file with no loader is
-// not read, and esbuild's refusal of it is its problem), learns which
-// other listed modules each imports, and then, in that order, bundles each
-// with esbuild, the module itself as the entry, which gives its export
+// not read, and esbuild's refusal of it is its problem), and learns which
+// other listed modules each imports, from a bundle of each with the other
+// listed modules left out, which gives the registration order.
+//
+// It then builds the modules by group (hostGroups): the modules whose
+// copies esbuild builds with the same options. A build of the group with
+// code splitting, one entry point per module, gives each module's export
 // names (an entry that is CommonJS source has none a shim can take,
-// host_module_commonjs). It writes the bundle as the module's copy and
-// generates its shim from those names. Problems are returned in a
-// *BuildError, by item "host module <key>".
+// host_module_commonjs), from which it generates the module's shim. A
+// second build gives the group's module (groupModule), which holds the
+// code of the group's modules, and of each package and file of the folder
+// they import, once. Each module's copy (GroupCopy) loads its module from
+// there, so that a process that registers the copies holds one instance of
+// each, as the host's one module graph does; the modules of a group import
+// each other directly, and every other listed module through its shim.
+// An import() that the order sets aside goes through its module's late
+// shim, so no module loads before its copy registers it. A module that
+// reaches an import cycle through top-level await, which would keep the
+// group's module from loading (asyncCycles), is built as a bundle of its
+// own instead, with a warning. Problems are returned in a *BuildError, by
+// item "host module <key>", or "host modules" for the order and the export
+// names.
 func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*EsbuildHostResult, error) {
 	res := &EsbuildHostResult{HostModules: map[string]*HostModuleMeta{}}
 	if len(cfg.Modules) == 0 {
@@ -217,11 +238,35 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 	cc := &CodebaseConfig{Folder: cfg.Folder, HostModules: all}
 	mods := make([]HostModule, 0, len(cfg.Modules))
 	graphs := map[string]*importGraph{}
+	// The files of each module's own bundle, by their names in its
+	// metafile: those that it bundles from their source, not the other
+	// listed modules' files, which load as placeholders there. A listed
+	// file that esbuild names otherwise (through a symbolic link) counts
+	// as bundled, the reading that builds more modules alone.
+	listedFiles := map[string]bool{}
+	for _, m := range all {
+		if m.Package == "" {
+			listedFiles[path.Clean(m.File)] = true
+		}
+	}
+	bundleFiles := map[string]map[string]bool{}
 	for _, m := range cfg.Modules {
 		out, _, used, _, p := cc.esbuild(CodebaseScript{ID: m.ID, Path: m.Key, File: m.Key}, settings[m.ID], "", shims, nil)
 		if p != nil {
 			problems = append(problems, ItemProblem{item(m), *p})
 			continue
+		}
+		var mf struct {
+			Inputs map[string]json.RawMessage `json:"inputs"`
+		}
+		if err := json.Unmarshal(out.metafile, &mf); err != nil {
+			return nil, fmt.Errorf("bundle: esbuild's metafile: %w", err)
+		}
+		bundleFiles[m.ID] = map[string]bool{}
+		for n := range mf.Inputs {
+			if fileInput(n) && (n == path.Clean(m.Key) || !listedFiles[n]) {
+				bundleFiles[m.ID][n] = true
+			}
 		}
 		res.HostModules[m.ID].HostModules = nonNilStrings(used)
 		res.HostModules[m.ID].LoadHostModules = []string{}
@@ -249,81 +294,309 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 	}
 	res.Order = order
 
-	// Each copy, after the modules it imports at load time, with their
-	// shims. A module that imports a later one lazily is built again once
-	// every copy is: its first copy has that module's placeholder, and the
-	// second its late shim (LateShim), whose export names come from that
-	// module's copy.
-	byID := map[string]EsbuildHostModule{}
+	// The copies, by group: the modules whose copies esbuild builds with
+	// the same options (hostGroups). Each group is one build, in which its
+	// modules import each other directly, and reach the modules of other
+	// groups, and those of the Bun build, through their shims. An import()
+	// that the order sets aside goes through its module's late shim, within
+	// a group too, so that no module loads before its copy registers it.
+	groups := hostGroups(cfg.Modules, order, settings)
+	ids := map[string]string{} // key → ID, of this build's modules
 	for _, m := range cfg.Modules {
-		byID[m.ID] = m
+		ids[m.Key] = m.ID
 	}
-	copyOf := func(id string, shims map[string]string, extra *api.Plugin) (*esbuildOutput, bool) {
-		m := byID[id]
-		out, p := cc.esbuildCopy(m, settings[id], shims, extra)
-		if p != nil {
-			problems = append(problems, ItemProblem{item(m), *p})
-			return nil, false
+	inside := map[string]string{} // key → shim, of the Bun build's modules
+	for _, m := range cfg.Inside {
+		inside[m.Key] = shims[m.Key]
+	}
+	// The shims a group's builds take: the shim of each module of another
+	// group whose export names are known, and a CommonJS placeholder, from
+	// which esbuild lets an import take any name, while they are not.
+	shimsOf := func(g *hostGroup, names map[string][]string) (map[string]string, error) {
+		with := maps.Clone(inside)
+		for _, m := range cfg.Modules {
+			n, known := names[m.ID]
+			switch {
+			case g.byID[m.ID] != nil:
+				// Bundled from its source: the plugin never loads its shim.
+				continue
+			case !known:
+				with[m.Key] = "module.exports = {};\n"
+			default:
+				shim, err := Shim(m.Key, n)
+				if err != nil {
+					return nil, err
+				}
+				with[m.Key] = string(shim)
+			}
 		}
-		for _, p := range folderInputs(out.metafile) {
+		return with, nil
+	}
+	// The imports that the order sets aside in a group's modules: each
+	// import() of a listed module that registers after the module whose
+	// bundle holds it (late), by the file that holds it and its specifier,
+	// as the module's import graph recorded them. Only these import()
+	// calls can run before the module they import registers.
+	lateOf := func(g *hostGroup) map[lateImport]string {
+		out := map[lateImport]string{}
+		for _, m := range g.members {
+			gr := graphs[m.ID]
+			if gr == nil {
+				continue
+			}
+			for _, im := range gr.Imports {
+				if im.Kind != "dynamic-import" || !fileInput(im.From) || !slices.Contains(late[m.ID], im.Host) {
+					continue
+				}
+				file := im.From
+				if !filepath.IsAbs(file) {
+					file = filepath.Join(cfg.Folder, filepath.FromSlash(file))
+				}
+				out[lateImport{realPath(file), im.Specifier}] = im.Host
+			}
+		}
+		return out
+	}
+	// Each module's export names, from a build of its group with code
+	// splitting (groupNames), which takes the names of the modules of other
+	// groups that it imports. A group is built again while those names
+	// change. Only an export * of a module of another group changes them;
+	// that is a load-time import, which the order puts after that module,
+	// so the names settle, though each round may carry them only one step
+	// along a chain of such re-exports that crosses between groups. A
+	// round per module, and one that builds nothing, is enough.
+	names := map[string][]string{}
+	builtWith := map[*hostGroup]map[string]string{} // the names of other groups' modules each group last took ("?" while unknown)
+	settled := false
+	for round := 0; round <= len(cfg.Modules)+1 && !settled; round++ {
+		settled = true
+		for _, g := range groups {
+			took := map[string]string{}
+			for _, m := range g.members {
+				for _, k := range res.HostModules[m.ID].HostModules {
+					if id, ok := ids[k]; ok && g.byID[id] == nil {
+						took[k] = "?"
+						if n, known := names[id]; known {
+							took[k] = "=" + strings.Join(n, "\x00")
+						}
+					}
+				}
+			}
+			if prev, ok := builtWith[g]; ok && maps.Equal(prev, took) {
+				continue
+			}
+			settled = false
+			builtWith[g] = took
+			with, err := shimsOf(g, names)
+			if err != nil {
+				return nil, err
+			}
+			got, ps := cc.groupNames(g, with)
+			if len(ps) > 0 {
+				problems = append(problems, ps...)
+				continue
+			}
+			for id, n := range got {
+				names[id] = n
+			}
+		}
+		if len(problems) > 0 {
+			return res, &BuildError{Problems: problems}
+		}
+	}
+	if !settled {
+		return res, &BuildError{Problems: []ItemProblem{{"host modules", Problem{ProblemBundleFailed, fmt.Sprintf(
+			"the export names of the host-provided modules that esbuild builds did not settle after %d rounds of builds", len(cfg.Modules)+2)}}}}
+	}
+
+	// Each module's shim, from its names; then each group's module, with
+	// the final shims of the other groups' modules, and each module's copy,
+	// which loads it from its group's module.
+	for _, m := range cfg.Modules {
+		res.HostModules[m.ID].Exports = names[m.ID]
+		shim, err := Shim(m.Key, names[m.ID])
+		if err != nil {
+			return nil, err
+		}
+		if err := writeFile(shimFile(cfg.Out, m.ID), shim); err != nil {
+			return nil, err
+		}
+	}
+	addInputs := func(metafile json.RawMessage) {
+		for _, p := range folderInputs(metafile) {
 			if !slices.Contains(res.Inputs, p) {
 				res.Inputs = append(res.Inputs, p)
 			}
 		}
-		return out, true
 	}
-	writeCopy := func(id string, out *esbuildOutput) error {
-		return writeFile(filepath.Join(cfg.Out, "scripts", "bun", "provided", filepath.FromSlash(id)+".mjs"), out.text)
-	}
-	for _, id := range order {
-		out, ok := copyOf(id, shims, nil)
-		if !ok {
-			continue
-		}
-		res.HostModules[id].Exports = out.exports
-		shim, err := Shim(byID[id].Key, out.exports)
-		if err != nil {
-			return nil, err
-		}
-		if err := writeFile(shimFile(cfg.Out, id), shim); err != nil {
-			return nil, err
-		}
-		shims[byID[id].Key] = string(shim)
-		if err := writeCopy(id, out); err != nil {
-			return nil, err
-		}
-	}
-	if len(problems) > 0 {
-		return res, &BuildError{Problems: problems}
-	}
-	byKey := map[string]string{}
-	for _, m := range cfg.Modules {
-		byKey[m.Key] = m.ID
-	}
-	for _, id := range order {
-		if len(late[id]) == 0 {
-			continue
-		}
-		with := maps.Clone(shims)
-		helpers := map[string]string{}
-		for _, k := range late[id] {
-			esm, cjs, err := LateShim(k, res.HostModules[byKey[k]].Exports)
+	// A module built as a bundle of its own, as before groups: with the
+	// shim of every other listed module, the late shim of each that it
+	// imports late (LateShim), and the export names of its group's build.
+	unsharedCopy := func(m EsbuildHostModule) (*esbuildOutput, *Problem, error) {
+		with := maps.Clone(inside)
+		for _, o := range cfg.Modules {
+			if o.ID == m.ID {
+				continue
+			}
+			shim, err := Shim(o.Key, names[o.ID])
 			if err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+			with[o.Key] = string(shim)
+		}
+		helpers := map[string]string{}
+		for _, k := range late[m.ID] {
+			esm, cjs, err := LateShim(k, names[ids[k]])
+			if err != nil {
+				return nil, nil, err
 			}
 			with[k], helpers[k] = string(esm), string(cjs)
 		}
-		out, ok := copyOf(id, with, latePlugin(helpers))
-		if !ok {
+		var extra *api.Plugin
+		if len(helpers) > 0 {
+			extra = latePlugin(helpers)
+		}
+		out, p := cc.esbuildRewritten(CodebaseScript{ID: m.ID, Path: m.Key, File: m.Key}, settings[m.ID], with, extra)
+		switch {
+		case p != nil:
+			return nil, p, nil
+		case out.commonJS:
+			return nil, &Problem{ProblemHostModuleCommonJS, fmt.Sprintf(
+				"host-provided module %s is CommonJS; a host-provided module must be an ES module", m.Key)}, nil
+		case !sameNames(out.exports, names[m.ID]):
+			return nil, &Problem{ProblemExportsDiffer, fmt.Sprintf(
+				"its bundle exports %v, its group's build %v", out.exports, names[m.ID])}, nil
+		}
+		return out, nil, nil
+	}
+	for _, g := range groups {
+		// The group's module, without the modules that it cannot hold as a
+		// bundle of their own holds them, which are built so; the rest reach
+		// them through their shims.
+		//
+		// First, a module whose own bundle holds a file with an import() of
+		// it that the order sets aside for another module of the group. In
+		// its own bundle that import() is its import of itself, which loads
+		// it; in the group's module the file is one module, whose import()
+		// resolves to the late shim, which rejects before the module
+		// registers, even when the module itself runs it while it loads.
+		shared := g
+		var unshared []EsbuildHostModule
+		var reasons []string
+		selfLate := map[string]string{} // ID → why
+		for _, m := range g.members {
+			gr := graphs[m.ID]
+			if gr == nil {
+				continue
+			}
+			for _, im := range gr.Imports {
+				if im.Kind != "dynamic-import" || !fileInput(im.From) || !slices.Contains(late[m.ID], im.Host) {
+					continue
+				}
+				if id := ids[im.Host]; g.byID[id] != nil && bundleFiles[id][im.From] && selfLate[id] == "" {
+					selfLate[id] = fmt.Sprintf("%s imports itself with an import() in %s, which a module registered before it in its group imports too, lazily, so in the group's module that import() would go through its late shim",
+						im.Host, im.From)
+				}
+			}
+		}
+		if len(selfLate) > 0 {
+			var keep []EsbuildHostModule
+			for _, m := range g.members {
+				if why, ok := selfLate[m.ID]; ok {
+					unshared = append(unshared, m)
+					reasons = append(reasons, why)
+				} else {
+					keep = append(keep, m)
+				}
+			}
+			shared = g.only(keep)
+		}
+		// Then, until the build keeps none, the modules that reach a cycle
+		// through top-level await (asyncCycles).
+		var out *esbuildOutput
+		failed := false
+		for len(shared.members) > 0 {
+			with, err := shimsOf(shared, names)
+			if err != nil {
+				return nil, err
+			}
+			extra, err := lateImportsPlugins(lateOf(shared), names, ids)
+			if err != nil {
+				return nil, err
+			}
+			o, ps := cc.groupModule(shared, with, extra)
+			if len(ps) > 0 {
+				problems = append(problems, ps...)
+				failed = true
+				break
+			}
+			stuck, why, err := cc.asyncCycles(shared, o)
+			if err != nil {
+				return nil, err
+			}
+			if len(stuck) == 0 {
+				out = o
+				break
+			}
+			reasons = append(reasons, why)
+			var keep []EsbuildHostModule
+			for _, m := range shared.members {
+				if stuck[m.ID] {
+					unshared = append(unshared, m)
+				} else {
+					keep = append(keep, m)
+				}
+			}
+			shared = g.only(keep)
+		}
+		if failed {
 			continue
 		}
-		if !sameNames(out.exports, res.HostModules[id].Exports) {
-			problems = append(problems, ItemProblem{item(byID[id]), Problem{ProblemExportsDiffer, fmt.Sprintf(
-				"its copy with late shims exports %v, without them %v", out.exports, res.HostModules[id].Exports)}})
+		if len(unshared) > 0 {
+			var keys []string
+			for _, m := range unshared {
+				keys = append(keys, m.Key)
+			}
+			res.Warnings = append(res.Warnings, Warning{WarningHostModulesUnshared, fmt.Sprintf(
+				"the host-provided modules %s are each built as a bundle of their own, which shares no package with the other modules of their group: %s",
+				strings.Join(keys, ", "), strings.Join(reasons, "; "))})
+		}
+		for _, m := range unshared {
+			o, p, err := unsharedCopy(m)
+			if err != nil {
+				return nil, err
+			}
+			if p != nil {
+				problems = append(problems, ItemProblem{item(m), *p})
+				continue
+			}
+			addInputs(o.metafile)
+			if err := writeFile(filepath.Join(cfg.Out, "scripts", "bun", "provided", filepath.FromSlash(m.ID)+".mjs"), o.text); err != nil {
+				return nil, err
+			}
+		}
+		if out == nil {
 			continue
 		}
-		if err := writeCopy(id, out); err != nil {
+		addInputs(out.metafile)
+		if err := writeFile(filepath.Join(cfg.Out, "scripts", "bun", "provided", filepath.FromSlash(shared.file())), out.text); err != nil {
 			return nil, err
+		}
+		for i, m := range shared.members {
+			// The group's module, relative to the copy: an ID never starts
+			// with groups/, so the copy is never beside it.
+			up := strings.Count(m.ID, "/")
+			module := strings.Repeat("../", up) + shared.file()
+			if up == 0 {
+				module = "./" + module
+			}
+			text, err := GroupCopy(m.Key, module, groupLoader(i), names[m.ID])
+			if err != nil {
+				return nil, err
+			}
+			if err := writeFile(filepath.Join(cfg.Out, "scripts", "bun", "provided", filepath.FromSlash(m.ID)+".mjs"), text); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(problems) > 0 {
@@ -331,6 +604,396 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 	}
 	slices.Sort(res.Inputs)
 	return res, nil
+}
+
+// hostGroup is a group of the host-provided modules that esbuild builds:
+// those whose copies it builds with the same options (groupKey), which one
+// build holds, so that the group's copies hold one instance of each
+// package and each file of the folder that they import, as the host's one
+// module graph does (ADR 0010).
+type hostGroup struct {
+	// index numbers the groups in the order of their first module in the
+	// registration order, from 0.
+	index    int
+	settings *CodebaseSettings
+	// members are its modules in the registration order; byID the same by
+	// ID.
+	members []EsbuildHostModule
+	byID    map[string]*EsbuildHostModule
+}
+
+// only is g with its members cut to members, a subset of them in the
+// same order, under the same index.
+func (g *hostGroup) only(members []EsbuildHostModule) *hostGroup {
+	h := &hostGroup{index: g.index, settings: g.settings, members: members, byID: map[string]*EsbuildHostModule{}}
+	for i := range members {
+		h.byID[members[i].ID] = &members[i]
+	}
+	return h
+}
+
+// byKey returns the member of g whose key is key, or nil.
+func (g *hostGroup) byKey(key string) *EsbuildHostModule {
+	for i := range g.members {
+		if g.members[i].Key == key {
+			return &g.members[i]
+		}
+	}
+	return nil
+}
+
+// file is where the group's module goes below scripts/bun/provided/.
+func (g *hostGroup) file() string {
+	return fmt.Sprintf("groups/%d.mjs", g.index)
+}
+
+// groupLoader is the export of a group's module that loads its i-th
+// module.
+func groupLoader(i int) string {
+	return "m" + strconv.Itoa(i)
+}
+
+// hostGroups groups the modules by the options that esbuild builds their
+// copies with, each group's modules in the registration order, and the
+// groups in the order of their first module.
+func hostGroups(mods []EsbuildHostModule, order []string, settings map[string]*CodebaseSettings) []*hostGroup {
+	byID := map[string]EsbuildHostModule{}
+	for _, m := range mods {
+		byID[m.ID] = m
+	}
+	byKey := map[string]*hostGroup{}
+	var groups []*hostGroup
+	for _, id := range order {
+		k := groupKey(settings[id])
+		g := byKey[k]
+		if g == nil {
+			g = &hostGroup{index: len(groups), settings: settings[id], byID: map[string]*EsbuildHostModule{}}
+			byKey[k] = g
+			groups = append(groups, g)
+		}
+		m := byID[id]
+		g.members = append(g.members, m)
+		g.byID[id] = &m
+	}
+	return groups
+}
+
+// groupKey is what decides the group of a module that esbuild builds: the
+// settings of its codebase entry that shape the build of its copy, which
+// is always an ES module (the entry's external, inject, define, banner and
+// loader map). Two entries that agree on them, whatever their
+// relative_path, includes or assets, put their modules in one group. An
+// empty list or table is the same as none; an empty loader map is not the
+// same as none, which keeps esbuild's default {".node": "file"}.
+func groupKey(s *CodebaseSettings) string {
+	orNil := func(m map[string]string) map[string]string {
+		if len(m) == 0 {
+			return nil
+		}
+		return m
+	}
+	k := struct {
+		External, Inject []string
+		Define, Banner   map[string]string
+		Loader           map[string]string
+		DefaultLoader    bool
+	}{slices.Clip(s.External), slices.Clip(s.Inject), orNil(s.Define), orNil(s.Banner), s.Loader, s.Loader == nil}
+	if len(k.External) == 0 {
+		k.External = nil
+	}
+	if len(k.Inject) == 0 {
+		k.Inject = nil
+	}
+	b, err := json.Marshal(k)
+	if err != nil {
+		panic(err) // strings only
+	}
+	return string(b)
+}
+
+// groupOptions are the options of a build of g's modules: their codebase
+// entry's (CLIOptions), with the env rewrite under binding when not empty,
+// and the plugin that bundles every module of the group from its source
+// and resolves every other listed module to its shim in shims, with extra
+// ahead of it.
+func (cfg *CodebaseConfig) groupOptions(g *hostGroup, binding string, shims map[string]string, extra []api.Plugin) (api.BuildOptions, error) {
+	o, err := g.settings.CLIOptions(cfg.Folder, g.members[0].Key)
+	if err != nil {
+		return api.BuildOptions{}, err
+	}
+	o.EntryPoints = nil
+	o.Metafile = true
+	support, err := envOptions(&o, g.settings.Format, binding)
+	if err != nil {
+		return api.BuildOptions{}, err
+	}
+	own := make([]string, 0, len(g.members))
+	for _, m := range g.members {
+		own = append(own, m.Key)
+	}
+	o.Plugins = append(slices.Clone(extra), cfg.plugin(support, binding, shims, own, nil))
+	return o, nil
+}
+
+// groupProblems attributes the errors of a build of g to its modules: an
+// error located in a module's own file to that module, and, when any error
+// lies elsewhere, every error to every module of the group, whose build it
+// stopped.
+func (cfg *CodebaseConfig) groupProblems(g *hostGroup, errs []api.Message) []ItemProblem {
+	byFile := map[string][]string{} // real path → keys
+	for _, m := range g.members {
+		p := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.Key)))
+		byFile[p] = append(byFile[p], m.Key)
+	}
+	mine := map[string][]api.Message{}
+	elsewhere := false
+	for _, e := range errs {
+		var keys []string
+		if e.Location != nil {
+			keys = byFile[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(e.Location.File)))]
+		}
+		if len(keys) == 0 {
+			elsewhere = true
+			break
+		}
+		for _, k := range keys {
+			mine[k] = append(mine[k], e)
+		}
+	}
+	var out []ItemProblem
+	for _, m := range g.members {
+		ms := mine[m.Key]
+		if elsewhere {
+			ms = errs
+		}
+		if len(ms) > 0 {
+			out = append(out, ItemProblem{"host module " + m.Key, Problem{ProblemBundleFailed, esbuildMessages(ms)}})
+		}
+	}
+	return out
+}
+
+// groupNames builds g's modules together, one entry point per file, with
+// code splitting and without writing anything, with the shims of the other
+// listed modules. It returns, by ID, the export names esbuild links each
+// module to, sorted, or the problems of the build. A module whose source is
+// CommonJS has none a shim can take: it is refused
+// (host_module_commonjs). Two keys whose files are one file, through a
+// symbolic link, are one module, with one entry point and one set of names.
+func (cfg *CodebaseConfig) groupNames(g *hostGroup, shims map[string]string) (map[string][]string, []ItemProblem) {
+	item := func(m EsbuildHostModule) string { return "host module " + m.Key }
+	o, err := cfg.groupOptions(g, "", shims, nil)
+	if err != nil {
+		var out []ItemProblem
+		for _, m := range g.members {
+			out = append(out, ItemProblem{item(m), Problem{ProblemBundleFailed, err.Error()}})
+		}
+		return nil, out
+	}
+	byFile := map[string][]EsbuildHostModule{} // real path → modules
+	for _, m := range g.members {
+		p := realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.Key)))
+		if len(byFile[p]) == 0 {
+			o.EntryPointsAdvanced = append(o.EntryPointsAdvanced, api.EntryPoint{InputPath: m.Key, OutputPath: m.ID})
+		}
+		byFile[p] = append(byFile[p], m)
+	}
+	o.Splitting = true
+	r := api.Build(o)
+	if len(r.Errors) > 0 {
+		return nil, cfg.groupProblems(g, r.Errors)
+	}
+	var mf struct {
+		Inputs map[string]struct {
+			Format string `json:"format"`
+		} `json:"inputs"`
+		Outputs map[string]struct {
+			EntryPoint string   `json:"entryPoint"`
+			Exports    []string `json:"exports"`
+		} `json:"outputs"`
+	}
+	if err := json.Unmarshal([]byte(r.Metafile), &mf); err != nil {
+		return nil, []ItemProblem{{"host modules", Problem{"internal", "esbuild's metafile: " + err.Error()}}}
+	}
+	names := map[string][]string{}
+	var problems []ItemProblem
+	for _, out := range mf.Outputs {
+		if out.EntryPoint == "" {
+			continue
+		}
+		for _, m := range byFile[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(out.EntryPoint)))] {
+			if mf.Inputs[out.EntryPoint].Format == "cjs" {
+				problems = append(problems, ItemProblem{item(m), Problem{ProblemHostModuleCommonJS, fmt.Sprintf(
+					"host-provided module %s is CommonJS; a host-provided module must be an ES module", m.Key)}})
+				continue
+			}
+			names[m.ID] = nonNilStrings(slices.Sorted(slices.Values(out.Exports)))
+		}
+	}
+	for _, m := range g.members {
+		if _, ok := names[m.ID]; !ok && !slices.ContainsFunc(problems, func(p ItemProblem) bool { return p.Item == item(m) }) {
+			problems = append(problems, ItemProblem{item(m), Problem{"internal", "esbuild's metafile has no output of it"}})
+		}
+	}
+	slices.SortFunc(problems, func(a, b ItemProblem) int { return strings.Compare(a.Item, b.Item) })
+	return names, problems
+}
+
+// groupSpecifier starts the specifier by which the entry of a group's
+// module imports the module of the group whose index follows.
+const groupSpecifier = "windmill-lite:group/"
+
+// lateImport is an import() that the order sets aside, by the real path of
+// the file that holds it and its specifier.
+type lateImport struct{ file, spec string }
+
+// lateImportsPlugins are the plugins of a group's module that resolve each
+// import() of lates, which the order sets aside, to the late shim of the
+// listed module that it imports (LateShim, from its export names in names,
+// by ID through ids), and the late shim's own import of its CommonJS
+// module (latePlugin). Every other import of that module, a static one
+// included, resolves as without them: to the module's source when it is
+// a module of the group, else to its shim. So no import() can load a
+// module of the group before its copy registers it, and a late shim's
+// then export reaches only the import() that it answers.
+func lateImportsPlugins(lates map[lateImport]string, names map[string][]string, ids map[string]string) ([]api.Plugin, error) {
+	if len(lates) == 0 {
+		return nil, nil
+	}
+	esm, cjs := map[string]string{}, map[string]string{}
+	var specs []string
+	for li, key := range lates {
+		specs = append(specs, regexp.QuoteMeta(li.spec))
+		if _, ok := esm[key]; ok {
+			continue
+		}
+		e, c, err := LateShim(key, names[ids[key]])
+		if err != nil {
+			return nil, err
+		}
+		esm[key], cjs[key] = string(e), string(c)
+	}
+	slices.Sort(specs)
+	specs = slices.Compact(specs)
+	redirect := api.Plugin{Name: "windmill-lite-late-imports", Setup: func(b api.PluginBuild) {
+		b.OnResolve(api.OnResolveOptions{Filter: "^(?:" + strings.Join(specs, "|") + ")$"}, func(a api.OnResolveArgs) (api.OnResolveResult, error) {
+			if a.Kind != api.ResolveJSDynamicImport || a.Namespace != "file" {
+				return api.OnResolveResult{}, nil
+			}
+			key, ok := lates[lateImport{realPath(a.Importer), a.Path}]
+			if !ok {
+				return api.OnResolveResult{}, nil
+			}
+			return api.OnResolveResult{Path: "late-import/" + key, Namespace: pluginNamespace}, nil
+		})
+		b.OnLoad(api.OnLoadOptions{Filter: "^late-import/", Namespace: pluginNamespace}, func(a api.OnLoadArgs) (api.OnLoadResult, error) {
+			text, ok := esm[strings.TrimPrefix(a.Path, "late-import/")]
+			if !ok {
+				return api.OnLoadResult{}, fmt.Errorf("no late shim of %s", a.Path)
+			}
+			return api.OnLoadResult{Contents: &text, Loader: api.LoaderJS}, nil
+		})
+	}}
+	return []api.Plugin{redirect, *latePlugin(cjs)}, nil
+}
+
+// groupModule builds g's module: one ES module, without code splitting,
+// whose entry, generated here, exports one loader per module of the group
+// (groupLoader), `() => import(<the module's file>)`. The entry names each
+// file by its index (groupSpecifier), which a plugin of the build resolves
+// to the file, ahead of the entry's external rules, as an entry point
+// escapes them. esbuild therefore holds each module of the group, and each
+// package and file they import, once, and wraps each so that it is
+// evaluated when it is first needed: a module of the group when its loader
+// is first called or when a module of the group imports it, each after its
+// imports, in their order, as in one module graph. Two keys whose files
+// are one file load one module. The other listed modules resolve to their
+// shims in shims; extra, ahead of the build's plugin, resolves the
+// imports that the order sets aside to late shims (lateImportsPlugins).
+// The env rewrite is applied once, under the first binding that no input
+// of the build spells (EnvBinding or EnvBinding with a suffix), and its
+// support module, the entry's inject files and its banner run when the
+// group's module loads, before any of its modules.
+func (cfg *CodebaseConfig) groupModule(g *hostGroup, shims map[string]string, extra []api.Plugin) (*esbuildOutput, []ItemProblem) {
+	var entry strings.Builder
+	entry.WriteString("// windmill-lite: the loaders of a group of host-provided modules (ADR 0010).\n")
+	files := make([]string, len(g.members))
+	for i, m := range g.members {
+		files[i] = realPath(filepath.Join(cfg.Folder, filepath.FromSlash(m.Key)))
+		fmt.Fprintf(&entry, "export const %s = () => import(%s);\n", groupLoader(i), jsString(groupSpecifier+strconv.Itoa(i)))
+	}
+	loaders := api.Plugin{Name: "windmill-lite-group", Setup: func(b api.PluginBuild) {
+		b.OnResolve(api.OnResolveOptions{Filter: "^" + regexp.QuoteMeta(groupSpecifier) + "[0-9]+$"}, func(a api.OnResolveArgs) (api.OnResolveResult, error) {
+			i, err := strconv.Atoi(strings.TrimPrefix(a.Path, groupSpecifier))
+			if err != nil || i < 0 || i >= len(files) {
+				return api.OnResolveResult{}, fmt.Errorf("no module %s in the group", a.Path)
+			}
+			return api.OnResolveResult{Path: files[i], Namespace: "file"}, nil
+		})
+	}}
+	all := func(p Problem) []ItemProblem {
+		var out []ItemProblem
+		for _, m := range g.members {
+			out = append(out, ItemProblem{"host module " + m.Key, p})
+		}
+		return out
+	}
+	for n := 1; n <= 20; n++ {
+		binding := EnvBinding
+		if n > 1 {
+			binding = fmt.Sprintf("%s_%d", EnvBinding, n)
+		}
+		o, err := cfg.groupOptions(g, binding, shims, extra)
+		if err != nil {
+			return nil, all(Problem{ProblemBundleFailed, err.Error()})
+		}
+		o.Plugins = append([]api.Plugin{loaders}, o.Plugins...)
+		o.Stdin = &api.StdinOptions{Contents: entry.String(), ResolveDir: cfg.Folder, Loader: api.LoaderJS}
+		r := api.Build(o)
+		if len(r.Errors) > 0 {
+			return nil, cfg.groupProblems(g, r.Errors)
+		}
+		if len(r.OutputFiles) != 1 {
+			var names []string
+			for _, f := range r.OutputFiles {
+				names = append(names, filepath.ToSlash(f.Path))
+			}
+			return nil, all(Problem{ProblemUnsupported, fmt.Sprintf(
+				"unsupported: a group of host-provided modules with %d output files (%s); only a single module is supported", len(r.OutputFiles), strings.Join(names, ", "))})
+		}
+		var meta struct {
+			Inputs  map[string]json.RawMessage `json:"inputs"`
+			Outputs map[string]struct {
+				Inputs map[string]struct {
+					BytesInOutput int `json:"bytesInOutput"`
+				} `json:"inputs"`
+			} `json:"outputs"`
+		}
+		if err := json.Unmarshal([]byte(r.Metafile), &meta); err != nil {
+			return nil, all(Problem{"internal", "esbuild's metafile: " + err.Error()})
+		}
+		emitted := map[string]bool{}
+		for _, o := range meta.Outputs {
+			for n, in := range o.Inputs {
+				if in.BytesInOutput > 0 {
+					emitted[n] = true
+				}
+			}
+		}
+		inputs, err := cfg.inputTexts(meta.Inputs)
+		if err != nil {
+			return nil, all(Problem{"internal", err.Error()})
+		}
+		if slices.ContainsFunc(inputs, func(in string) bool { return spells(in, binding) }) {
+			continue
+		}
+		mf, err := json.Marshal(map[string]any{"inputs": meta.Inputs})
+		if err != nil {
+			return nil, all(Problem{"internal", err.Error()})
+		}
+		return &esbuildOutput{text: r.OutputFiles[0].Contents, metafile: mf, emitted: emitted}, nil
+	}
+	return nil, all(Problem{ProblemBundleFailed, fmt.Sprintf("every candidate name for %s occurs in the bundle's sources", EnvBinding)})
 }
 
 // latePlugin resolves the specifier by which a late shim's ES module
@@ -400,7 +1063,7 @@ func esbuildGraph(folder, entry string, metafile json.RawMessage, listed []Codeb
 				continue
 			}
 			key, ok := byPlugin[im.Path]
-			if !ok && !strings.Contains(im.Path, ":") {
+			if !ok && fileInput(im.Path) {
 				key, ok = byFile[real(im.Path)]
 			}
 			if !ok {
@@ -432,7 +1095,7 @@ func lazyOfGraphs(ctx context.Context, bc *BunConfig, base *helperRequest, graph
 	for _, id := range slices.Sorted(maps.Keys(graphs)) {
 		seen := map[string]bool{}
 		for _, im := range graphs[id].Imports {
-			if im.Kind != "dynamic-import" || seen[im.From] || strings.Contains(im.From, ":") {
+			if im.Kind != "dynamic-import" || seen[im.From] || !fileInput(im.From) {
 				continue
 			}
 			seen[im.From] = true
@@ -469,27 +1132,10 @@ func lazyOfGraphs(ctx context.Context, bc *BunConfig, base *helperRequest, graph
 	return nil
 }
 
-// esbuildCopy bundles the copy of one host-provided module that esbuild
-// builds: the module as the entry, with the env rewrite under the first
-// binding no input of the bundle spells, and the shims of the other listed
-// modules (some of them late shims, which extra resolves the imports of).
-func (cfg *CodebaseConfig) esbuildCopy(m EsbuildHostModule, s *CodebaseSettings, shims map[string]string, extra *api.Plugin) (*esbuildOutput, *Problem) {
-	out, p := cfg.esbuildRewritten(CodebaseScript{ID: m.ID, Path: m.Key, File: m.Key}, s, shims, extra)
-	if p != nil {
-		return nil, p
-	}
-	if out.commonJS {
-		return nil, &Problem{ProblemHostModuleCommonJS, fmt.Sprintf(
-			"host-provided module %s is CommonJS; a host-provided module must be an ES module", m.Key)}
-	}
-	return out, nil
-}
-
 // esbuildRewritten bundles e with the env rewrite under the first binding
 // that no input of the bundle spells, EnvBinding or EnvBinding with a
 // suffix, and with the shims of the listed modules (and extra, when not
-// nil): the build of a host-provided module's copy, and of a host plugin
-// that esbuild builds.
+// nil): the build of a host plugin that esbuild builds.
 func (cfg *CodebaseConfig) esbuildRewritten(e CodebaseScript, s *CodebaseSettings, shims map[string]string, extra *api.Plugin) (*esbuildOutput, *Problem) {
 	for n := 1; n <= 20; n++ {
 		binding := EnvBinding

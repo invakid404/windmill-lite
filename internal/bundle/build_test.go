@@ -228,11 +228,77 @@ func sortedKeys[V any](m map[string]V) []string {
 // digest, the same manifest and the same .wlb archive, byte for byte.
 func TestBuildTwiceGivesOneDigest(t *testing.T) {
 	bun := bunPath(t)
+	buildTwice(t, func() Config {
+		cfg, _ := fixtureConfig(t, bun)
+		return cfg
+	})
+}
+
+// groupedFiles is a synthetic folder whose host-provided modules esbuild
+// builds in two groups (ADR 0010): two codebase entries outside the sync
+// root with different settings, ../lib with three modules that share two
+// packages, and ../lib2 with one module that imports one of ../lib's.
+var groupedFiles = map[string]string{
+	"windmill/wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" +
+		"  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n" +
+		"  - relative_path: ../lib2\n    includes: [\"f/cb2/**\"]\n    define:\n      LIB2: '\"lib2\"'\n",
+	"windmill/f/cb/s.ts": "import { a } from \"../../../lib/a.ts\";\nimport { b } from \"../../../lib/b.ts\";\n" +
+		"import { d } from \"../../../lib2/d.ts\";\nexport function main() { return [a(), b(), d()]; }\n",
+	"lib/a.ts":                          "import { count } from \"pkg-one\";\nimport { tag } from \"pkg-two\";\nexport const a = () => tag + count();\n",
+	"lib/b.ts":                          "import { count } from \"pkg-one\";\nexport const b = () => count();\n",
+	"lib/c.ts":                          "import { tag } from \"pkg-two\";\nimport { b } from \"./b.ts\";\nexport const c = () => tag + b();\n",
+	"lib2/d.ts":                         "import { c } from \"../lib/c.ts\";\nexport const d = () => LIB2 + c();\n",
+	"node_modules/pkg-one/package.json": `{"name":"pkg-one","version":"1.0.0","main":"index.js","type":"module"}`,
+	"node_modules/pkg-one/index.js":     "let n = 0;\nexport const count = () => ++n;\n",
+	"node_modules/pkg-two/package.json": `{"name":"pkg-two","version":"1.0.0","main":"index.js","type":"module"}`,
+	"node_modules/pkg-two/index.js":     "export const tag = \"two:\";\n",
+}
+
+// TestBuildTwiceGivesOneDigestWithGroups checks that a build whose
+// host-provided modules esbuild builds in groups is reproducible too: the
+// groups' modules and the copies that load them give one digest.
+func TestBuildTwiceGivesOneDigestWithGroups(t *testing.T) {
+	bun := bunPath(t)
+	res := buildTwice(t, func() Config {
+		dir := writeFolder(t, groupedFiles)
+		return Config{
+			Folder:         filepath.Join(dir, "windmill"),
+			Contract:       []byte("roots:\n  - {script: f/cb/s}\nhost_modules: [../lib/a.ts, ../lib/b.ts, ../lib/c.ts, ../lib2/d.ts]\n"),
+			EngineVersion:  fixtureEngine,
+			Bun:            bun,
+			Helper:         repoPath(t, "harnesses/bun/build/main.ts"),
+			HarnessRuntime: repoPath(t, "harnesses/bun/runtime"),
+			Out:            filepath.Join(t.TempDir(), "bundle"),
+			Work:           t.TempDir(),
+		}
+	})
+	var groups []string
+	for p := range res.Manifest.Files {
+		if strings.HasPrefix(p, "scripts/bun/provided/groups/") {
+			groups = append(groups, p)
+		}
+	}
+	slices.Sort(groups)
+	if want := []string{"scripts/bun/provided/groups/0.mjs", "scripts/bun/provided/groups/1.mjs"}; !slices.Equal(groups, want) {
+		t.Errorf("the groups' modules %q, want %q", groups, want)
+	}
+}
+
+// buildTwice builds two configs that config gives, which differ only in
+// their directories, and checks that they give one bundle digest, the same
+// manifest and the same .wlb archive, byte for byte. It returns the first
+// build's result.
+func buildTwice(t *testing.T, config func() Config) *Result {
+	t.Helper()
 	var digests []string
 	var manifests, archives [][]byte
+	var first *Result
 	for range 2 {
-		cfg, _ := fixtureConfig(t, bun)
+		cfg := config()
 		res := build(t, cfg)
+		if first == nil {
+			first = res
+		}
 		m, err := os.ReadFile(filepath.Join(cfg.Out, ManifestFile))
 		if err != nil {
 			t.Fatal(err)
@@ -260,6 +326,7 @@ func TestBuildTwiceGivesOneDigest(t *testing.T) {
 		t.Error("two builds give different archives")
 	}
 	t.Logf("bundle digest %s", digests[0])
+	return first
 }
 
 // TestDigestFollowsInputs checks that every input the manifest names

@@ -385,6 +385,60 @@ iteration count printed is the parent's: with `-benchtime 10x` it is 10,
 as the child's, and with a duration it is 1. `BenchmarkRetainedHeap` has
 no such mode: it measures one long-lived runtime on purpose.
 
+## Host-provided modules at start-up
+
+`BenchmarkHostModuleStart`, in
+[internal/bundle](../internal/bundle/README.md), measures what a bundle's
+[host-provided modules](glossary.md#host-provided-module) cost a harness
+that the engine spawns. The harness registers their bundled copies before
+it says hello
+([packaging ADR](design/0010-packaging.md#host-provided-modules), item 3).
+It is not one of the end-to-end benchmarks above, and CI never runs it.
+
+- **The fixture.** A bundle with n listed modules outside the sync folder,
+  in one codebase entry, that each import one package of 200 modules. Each
+  module of the package holds a string of 4 KiB and makes a table of 200
+  objects when it loads.
+- **The figures.** `ms-to-hello` is the time from the spawn to the
+  harness's hello. `rss-MiB` is the harness's resident memory in its first
+  health report after it. `provided-MiB` is the size of
+  `scripts/bun/provided/`.
+- **Run it** with `WL_BUN` and the build helper's dependencies installed:
+
+  ```sh
+  go test ./internal/bundle -run '^$' -bench BenchmarkHostModuleStart -benchtime 10x
+  ```
+
+### Recorded: one build per group of copies
+
+Recorded on 2026-12-02 on a shared Linux machine: 12 vCPUs (AMD EPYC),
+47 GiB of memory, Bun 1.4.3, Go 1.27.4. The load average was 3.3 to 12
+over the runs.
+
+- **Before** is the commit before the change, which built one copy per
+  module, run with the same benchmark file. **After** is the change, which
+  builds the copies of one codebase entry together.
+- The table gives the run of 10 iterations each. Two runs of 5 iterations
+  each, before and after in turn, gave the ranges below it.
+
+| n | Before: ms to hello | After: ms to hello | Before: RSS MiB | After: RSS MiB | Before: provided MiB | After: provided MiB |
+|---|---|---|---|---|---|---|
+| 1 | 165 | 252 | 47.7 | 48.5 | 0.81 | 0.84 |
+| 5 | 388 | 196 | 69.5 | 48.6 | 4.04 | 0.84 |
+| 10 | 806 | 231 | 87.4 | 48.7 | 8.09 | 0.85 |
+| 20 | 1,980 | 214 | 122.8 | 48.9 | 16.2 | 0.86 |
+| 40 | 2,771 | 206 | 193.1 | 49.6 | 32.4 | 0.88 |
+
+- **Before,** the time to hello and the resident memory grew with n, by
+  about 70 ms and 3.7 MiB per module from n = 1 to 40, since each copy held its
+  own instance of the package. Over all runs, n = 40 took 2.8 to 5.2 s to
+  hello and held 191 to 196 MiB.
+- **After,** both stay flat: 160 to 430 ms to hello for every n of 5 and
+  more, and 47 to 50 MiB.
+- **At n = 1** the two layouts hold the same code, and the difference is
+  within the noise of the shared machine. Over all runs it took 165 to
+  250 ms before and 217 to 378 ms after.
+
 ## Tests that keep the benchmarks working
 
 These tests run with the ordinary tests, so a broken benchmark fails CI

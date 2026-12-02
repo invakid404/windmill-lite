@@ -148,6 +148,7 @@ A bundle is a directory, or the same tree as one `.wlb` archive:
 | `scripts/bun/closures/<id>.cjs`, `<id>.mjs` | With shared code, each build group's closure; an ES module for an ES module codebase group |
 | `scripts/bun/<id>.shared.mjs`, `<id>.shared.cjs` | With shared code, each script's shared-layout module, beside its per-script bundle |
 | `scripts/bun/provided/<id>.mjs`, `provided/shims/<id>.mjs` | Each host-provided module's bundled copy and shim, named by its script path, or `outside/<n>/<path>` for a module outside the folder |
+| `scripts/bun/provided/groups/<n>.mjs` | The module of each group of host-provided modules that esbuild builds: the code of the group's modules, and of each package and file that they import, once. The copies of the group's modules load it ([Modules that esbuild builds](#modules-that-esbuild-builds)) |
 | `plugins/<id>.mjs` | The host plugin that the host contract's `plugin` field names, with every host-provided module resolved to its shim. It is named by its script path, or `outside/<n>/<path>` for a file outside the folder |
 | `data/resources.json`, `data/resource_types.json`, `data/variables.json` | Every resource and resource type that the folder keeps, and every variable but secrets. Each file is an object keyed by path (a resource type by name), with the record of [internal/syncfolder](../syncfolder/README.md) |
 
@@ -299,7 +300,10 @@ These are not inputs:
       or a file outside the folder, with the shims of every listed module.
 6. **Warnings.** It warns `host_module_shared_dependency` for each
    codebase script that imports a package directly that a listed module
-   it uses also imports, as `BuildBun` warns for Bun scripts.
+   it uses also imports, as `BuildBun` warns for Bun scripts. It warns
+   `host_module_unshared` for the listed modules that esbuild builds each
+   as a bundle of its own
+   ([Modules that esbuild builds](#modules-that-esbuild-builds), step 7).
 7. **Metadata checks.** It checks each script's metadata (the refusals
    below).
 8. **Writing.** It writes `ir.json` and `data/`, then the manifest, last.
@@ -777,22 +781,122 @@ The build has these steps:
    ([Registration order](#registration-order-of-host-provided-modules)).
    The helper's `lazy` op parses each module of it that holds an
    `import()` of a listed module, in `ts`, `tsx`, `js` or `jsx` syntax.
-3. **The copies.** Each is bundled in that order, as an ES module with its
-   codebase entry's settings, the env rewrite and the other modules' shims,
-   into `scripts/bun/provided/<id>.mjs`. Its shim is generated from the
-   export names of that bundle's metafile (`host_module_commonjs` when the
-   entry is CommonJS source).
-4. **Late imports.** A module that imports a later module lazily is bundled
-   again once every copy is: its first copy holds that module's
-   placeholder. The second holds the module's late shim (`LateShim`), from
-   the export names of the module's copy, a module without exports
-   included.
-   The two copies must export the same names
-   (`host_module_exports_differ`).
+3. **The groups** (`hostGroups`). The modules whose codebase entries
+   agree on the settings that shape their build (`groupKey`: `external`,
+   `inject`, `define`, `banner` and `loader`) form a group, one esbuild
+   build. The groups are numbered from 0 in the order of their first
+   module in the registration order. A module of a group is bundled from
+   its source in its group's builds (the plugin's `own` files); every other
+   listed module, of another group or of the Bun build, resolves to its
+   shim.
+4. **Export names** (`groupNames`). A build of each group with code
+   splitting, one entry point per module, and no output gives each
+   module's export names, from which its shim is generated
+   (`host_module_commonjs` when the entry is CommonJS source).
+   - A module of another group whose names are not known yet is a
+     CommonJS placeholder there, and a group is built again until the
+     names that it took settle.
+   - Only an `export *` of a module of another group changes them, and
+     that is a load-time import, which the order puts first. Each round
+     carries the names one step along a chain of such re-exports, so the
+     build allows a round per module, and fails with a problem on the
+     item `host modules` if they still change.
+   - Two keys whose files are one file, through a symbolic link, are one
+     entry point, and both get its names.
+5. **The group's module** (`groupModule`). A second build of each group,
+   without code splitting, into `scripts/bun/provided/groups/<n>.mjs`,
+   with the env rewrite under a binding that none of the group's inputs
+   spells. Its generated entry exports one loader per module,
+   `m<i> = () => import(<its file>)`, whose specifier a plugin of the
+   build resolves ahead of the entry's `external` rules.
+   - esbuild holds each module of the group, and each package and file
+     that they import, once. It wraps each in a function that evaluates it
+     once, after its imports in their order.
+   - Each `import()` that the order sets aside resolves to the late shim
+     (`LateShim`) of the module that it imports, whether that module is
+     of the group or not (`lateImportsPlugins`). The build matches it by
+     its file and specifier, from the import graphs of step 2, so every
+     other import of that module resolves as before.
+   - A file holds that `import()` once for every module of the group that
+     bundles it. Where the imported module's own bundle holds the file
+     too, the `import()` is its import of itself there, so that module is
+     built as a bundle of its own (step 7), from step 2's files of each
+     bundle.
+6. **The copies** (`GroupCopy`). Each module's copy,
+   `scripts/bun/provided/<id>.mjs`, imports the group's module by a
+   relative path, awaits its loader, and exports a view of the module's
+   exports as `windmill-lite.exports` (`CopyExports`). A harness registers
+   that view in place of the copy's namespace.
+   - The view is shaped as the runtime's namespace objects are (their
+     prototype, the tag `Module`, the names sorted, closed to additions),
+     and each property reads the module's binding.
+   - It holds the module's names from step 4, which its own bundle
+     exports too, and every other name of the loader's object but
+     `default`. `default` is a name only when step 4 gives it.
+   - The other names come from an `export *` of a module that the build
+     leaves external (a Node builtin, a package of `external`) or of a
+     CommonJS module, which esbuild copies onto the object at run time.
+     A module without import or export statements, which esbuild loads as
+     CommonJS there, gets an object that holds `default`, which the view
+     leaves out.
+   - A process that registers the copies therefore holds one instance of
+     each module, package and file of a group, as the host's one module
+     graph does, and no module loads before its copy registers it. The
+     group's module's own top level runs when its first copy registers:
+     the env rewrite's support module, `inject` files, `banner`, and the
+     static imports of `external` packages, which esbuild hoists there.
+   - An error located in a module's own file is that module's problem; an
+     error elsewhere is a problem of every module of the group.
+7. **Top-level await in a cycle** (`asyncCycles`). esbuild gives a wrapped
+   module that awaits at its top level, and each module that imports it
+   statically, an async function, which its importers await. A cycle of
+   such functions never finishes.
+   - The build reads the group's metafile (`readCycleGraph`) for a cycle
+     of files, through any import, and the module that esbuild emitted for
+     which of them are async (`asyncInits`: the wrappers that it marks
+     async). A cycle with an async file is the shape. Only a build with a
+     cycle reads the emitted module.
+   - `asyncInits` finds the wrapper helper by its one definition, which
+     esbuild names `__esm`, or `__esm2` and on when a module refers to a
+     global `__esm`, and reads every call of it.
+   - Doubt counts every file of a cycle as async: a second definition, a
+     call of another form, a name that does not decode, that two wrappers
+     give or that is no input. So is a file that a cycle reaches, which
+     the output holds (its bytes in the metafile's outputs) without a
+     wrapper, unless the metafile gives it the format `cjs` or none.
+   - Such a file is never async. esbuild gives the format `esm` to every
+     file that awaits at its top level, dead code included, or that
+     imports statically. It loads the rest (CommonJS, JSON, text, plain
+     scripts) as CommonJS or in a function that never awaits.
+   - A CommonJS file that requires an async one does not wait for it. So
+     a package whose CommonJS files require each other and its
+     `package.json` keeps sharing.
+   - The graph counts an import by the input that its path names, an
+     external one included: esbuild records an inject file's import with
+     its absolute path, or a plugin module's without its namespace, marked
+     external. An import that names no input adds no edge.
+   - A file is async as the build loaded it: an await in dead code that
+     esbuild keeps makes it async, and a listed module that is not of the
+     group loads as its shim, which is not.
+   - A file whose name holds a colon is a file: only the build's own
+     plugin namespaces (`namespaced`) mark a module that is not one.
+   - The modules that reach such a cycle, through files that no other
+     module of the group owns, are built each as a bundle of its own, with
+     every other listed module's shim, as before groups. So is a module
+     that imports itself through a file that another module imports it
+     from late (step 5). The rest of the group is built again without
+     them, and checked again; a module that imports one of them loads its
+     shim there and stays.
+   - The build warns `host_module_unshared`, naming the modules, one cycle
+     and the file that awaits.
+   - Why the code that runs is not split into chunks, and what else was
+     weighed:
+     [packaging](../../docs/design/0010-packaging.md#host-provided-modules),
+     item 3.
 
 The manifest registers these modules after the Bun build's, which cannot
-import them. `Build` adds the files of the folder that the copies read
-(`EsbuildHostResult.Inputs`) to the sources.
+import them. `Build` adds the files of the folder that the groups' builds
+read (`EsbuildHostResult.Inputs`) to the sources.
 
 ## The host plugin
 
@@ -933,6 +1037,12 @@ re-exports each name from a CommonJS module whose getters read the
 registry on every read. Late shims are inlined into the copies, and no
 file of the bundle holds one alone.
 
+- **In a group** of modules that esbuild builds, within it or between
+  groups, the group's module resolves each late `import()` to the late
+  shim, matched by its file and specifier. Every other import of the
+  module keeps the module itself, or its shim, so only that `import()`
+  sees the late shim's `then` export.
+
 - **Before and after registration.** Before the module registers, an
   `import()` of it and a read of its values throw
   `host-provided module not registered: <key> (…)`, every time; after it,
@@ -1047,7 +1157,7 @@ The bundle tree that it writes:
 | `scripts/bun/<id>.native.js` | A native-boundary script's module, in its native form, instead |
 | `scripts/bun/<id>.meta.json` | Its `ScriptMeta`: import base, target, boundary, annotations, workflow-as-code markers and exports. The signature of each export and of each other top-level function declaration; the workspace scripts inlined, packages and host-provided modules used; the metafile. Its `shared` record with shared code, and for a native-boundary script its `native` record |
 | `scripts/native/windmill.js`, `windmill.meta.json` | The embedded client of `nativets` scripts, in its native form, and its record |
-| `scripts/bun/provided/<id>.mjs` | A host-provided module's bundled copy |
+| `scripts/bun/provided/<id>.mjs` | A host-provided module's bundled copy, which the Bun build makes for a listed Bun script |
 | `scripts/bun/provided/shims/<id>.mjs` | Its shim |
 | `scripts/bun/closures/<id>.cjs`, `scripts/bun/<id>.shared.mjs` | With shared code, each Bun-built group's closure, and each script's shared-layout module |
 
@@ -1088,6 +1198,11 @@ To rewrite the golden files of the env rewrite and the shims in
 
 To run the build-time benchmark, which needs no Bun:
 `go test -run '^$' -bench BenchmarkCodebaseHostModules ./internal/bundle`
+
+To measure what host-provided modules cost a harness's start, which needs
+`WL_BUN`:
+`go test -run '^$' -bench BenchmarkHostModuleStart -benchtime 5x ./internal/bundle`
+([benchmarks](../../docs/benchmarks.md#host-provided-modules-at-start-up)).
 
 CI runs these tests in the Go buckets of `ubuntu-latest` and
 `macos-latest`, with `WL_REQUIRE_BUN` set
@@ -1139,6 +1254,46 @@ finding with a case file is a case, or is listed in `deferred.json`.
   shared-dependency warning for codebase scripts. They also cover modules
   outside the folder, whose files a case gives in `given.outside`: TSX and
   JSX modules, and one with no loader.
+- **Groups of copies.** Modules of one group that import one package
+  share one instance of it: its state, its classes for `instanceof`, a
+  configuration that the host plugin's load sets through one of them, and
+  its load effects, which run once. Their imports load in their order,
+  which a build split into chunks would not keep.
+- **Steps and other groups.** A step that imports the package directly
+  keeps its own instance. Modules of two groups, from two codebase entries
+  whose settings differ, keep the order, the late shims and the cycle
+  refusal between them. A late `import()` run while a group registers
+  rejects without stopping the registration, and a chain of `export *`
+  that crosses between groups at every link gives every name.
+- **Reassigned exports.** A binding that a listed module exports by name
+  and reassigns later, from a step or from the host plugin's load, reads
+  its new value in a step that loads after, as in host mode. The registry
+  holds a group's module shaped as a namespace object.
+- **Top-level await in a cycle.** A module whose files import each other
+  through a file that awaits at its top level is built as a bundle of its
+  own, with a warning, and loads. The await may be in dead code, or in an
+  inject file, or in a file whose name holds a colon, and a module may
+  refer to a global `__esm`.
+- **Sharing stays** for the rest of such a module's group, a module that
+  imports such a module included. It stays for modules that import an
+  awaiting file without a cycle, and for a cycle that reaches only a
+  listed module of another group that awaits. It stays for a CommonJS
+  package whose files require each other and its `package.json` or a
+  JSON table, with no warning.
+- **A module without import or export statements** is registered with no
+  names, as in a copy built alone and in host mode.
+- **An `export *` of an external module** (`node:path`) gives its names in
+  the registry, as in a copy built alone and in host mode. One of a
+  CommonJS module gives its names as in host mode; a copy built alone
+  gives only the module's own.
+- **An import of itself.** A module that imports itself through a file
+  that another module of its group imports it from late is built as a
+  bundle of its own, so its own `import()` loads it, with or without a
+  handler.
+- **Host mode.** A case with `run.host` runs its registration and calls a
+  second time with each listed module's source registered in place of
+  its copy, as a host registers its own instances, with the same
+  expectations. A call with `plugin` calls the bundle's host plugin.
 - **The registration order.** The order cases cover cycles that close
   through a lazy import and through a load-time one: direct, through a
   module that is not listed, between listed packages, and through a folded
@@ -1146,10 +1301,13 @@ finding with a case file is a case, or is listed in `deferred.json`.
 - **Late registration.** They also cover a lazy import that runs before its
   module registers, caught and uncaught (`run.register_error`), a module
   whose loading awaits one, and an `import()` of a module without exports
-  attempted twice before its registration. An `import()` made to wait for a
-  module's load effects keeps the namespace that it gives, and a Bun-built
-  copy's `import()` whose value goes unused resolves before the
+  attempted twice before its registration. An `import()` made to wait for
+  a module's load effects keeps the namespace that it gives, and a
+  Bun-built copy's `import()` whose value goes unused resolves before the
   registration.
+- **Within a group** of modules that esbuild builds too, such an import
+  goes through the late shim. Host mode, where it loads the module, gives
+  other results, so these cases do not run there.
 - **Shared code.** The shared-code cases (`given.shared_code`) check
   `expect.shared`: each script's record by a case-local closure label,
   what each closure names and contains, and text of each script's
@@ -1161,7 +1319,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | File | Test | What it checks | Needs |
 |---|---|---|---|
 | `build_test.go` | `TestBuildFixture` | Builds `testdata/fixture`: a flow, an inline step, a path script, a workspace import, a host-provided module, a codebase script with a define, an import of its codebase and an asset, a resource, a resource type, a variable and a secret. Checks the bundle's files, every manifest field, `data/` and `ir.json`, and that its modules run on Bun sharing the host-provided module | `WL_BUN` |
-| `build_test.go` | `TestBuildTwiceGivesOneDigest` | Two builds of copies of the fixture in other directories, with other work and output directories, give one digest, one manifest and one archive, byte for byte | `WL_BUN` |
+| `build_test.go` | `TestBuildTwiceGivesOneDigest`, `TestBuildTwiceGivesOneDigestWithGroups` | Two builds of copies of the fixture in other directories, with other work and output directories, give one digest, one manifest and one archive, byte for byte. The second does the same for a folder whose host-provided modules outside it esbuild builds in two groups, which share packages | `WL_BUN` |
 | `build_test.go` | `TestDigestFollowsInputs` | Changing each input in turn changes the digest. The inputs are a flow's `stop_after_if`, scripts, the host-provided module and its metadata, a lock, data, the contract's roots, the mode, the engine version, the harness runtime, a codebase script, a module that it imports, its entry's define, its asset. A secret's file, a file that the build does not read, a script that nothing reaches, and an empty `provided` list leave it alone | `WL_BUN` |
 | `build_test.go` | `TestBuildOutput`, `TestBuildRefusesUnbuilt`, `TestBuildCompileErrors` | The output directory, and the refusals | `WL_BUN` for the first two |
 | `build_test.go`, `argsfile_test.go` | `TestBuildNoArgsFileReader`, `TestArgsFileFree` | `no_args_file_reader`: unset for the fixture, whose scripts call a host-provided module; set for a bundle of plain steps; unset once one step reads the file by a built name. `TestArgsFileFree` holds the search to its rule on code snippets | `WL_BUN` for the first |
@@ -1169,8 +1327,14 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestLoaderFor` | The loader picks: compound suffixes over shorter ones from either map, `default`, a name without a dot, the CLI's `.node` default. The `codebase-outside-compound-*` cases check them against esbuild's builds | |
 | `outside_test.go` | `TestBuildOutsideHostModuleSources` | A file of the folder that only an outside module's copy reads is a source, and a comment in it, which leaves the copy alone, changes the digest | `WL_BUN` |
 | `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's, else the first entry's. A deeper carve-out wins over a shallower catch-all, in either order, also at the filesystem root's child against the root. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
+| `outside_test.go` | `TestBuildOutsideHostModuleSymlink` | Two listed modules whose keys name one file, the second through a symbolic link. The registry holds one instance under both keys, which the step reads from it, with the copies registered and with the sources, as in host mode | `WL_BUN` |
+| `outside_test.go` | `TestGroupCopyRegistration` | The harness runtime's `registerHostModules` on a bundle with a group's module, and a module that a cycle through top-level await keeps out of it. Each registry entry is shaped as a namespace object, and reads a binding that the module reassigns; a module without import or export statements has no names | `WL_BUN` |
+| `asynccycle_test.go` | `TestAsyncInits`, `TestComponents` | The form of esbuild 0.28.2's wrapped modules that the check reads, and which it marks async: dead-code awaits, a static import of an async module, names with a colon or a quote. Its helper renamed for a module that refers to a global `__esm`. Doubt on a second helper, a wrapper of another form, a name twice. The cycles | |
+| `asynccycle_test.go` | `TestAsyncFormats` | esbuild 0.28.2 gives the format `esm` to every file that it makes async: an await alone, in dead code, in `for await` or `await using`. So it does in `.mjs`, `.mts`, `.cjs` and `.cts`, beside `module.exports`, in a `commonjs` package, and in a file that only a `require()` reaches. JSON, text, plain scripts and CommonJS have the format `cjs` or none and are not async | |
+| `asynccycle_test.go` | `TestReadCycleGraph` | How esbuild 0.28.2 records each import of a group's module: an inject file's and the env rewrite's support module's, external, by absolute path or without the namespace. Also a late shim and its CommonJS module, a `require()` of an ES module, and an elided TypeScript import, which adds no edge | |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |
+| `hoststart_test.go` | `BenchmarkHostModuleStart` | A harness spawned on a bundle of 1 to 40 listed modules outside the folder that each import one package of 200 modules: the time to its hello, its resident memory after it, and the size of the copies. It fails if a module is built as a bundle of its own. Not run by CI | `WL_BUN` |
 | `hostmodules_test.go` | `TestHostModulesKeepLoadEffects` | One folder built without and with host-provided modules, each step run in a process of its own with every copy registered. The steps see the same load effects (`sideEffects: false` packages and directories, outside modules listed or not, a listed module's Bun copy, a Bun script with a lock), but for one difference: a listed module that a step imports without using | `WL_BUN` |
 | `plugin_test.go` | `TestBundleDigestCoversPlugin`, `TestVerifyRefusesPluginReference` | A host contract that names a plugin: the manifest records it, and `files` and `sources` hold its bundle's and its source's digests. Another plugin source changes the bundle digest, and `Verify` refuses a plugin changed after the build. `Verify` refuses a plugin entry outside `plugins/`, unlisted, or outside the bundle | `WL_BUN` |
 | `plugin_test.go` | `TestBuildPluginProblems` | Each refusal of a plugin, named, with its kind and reason. In the folder: no script, a file that is no script, a Deno or a `//native` script, a `//native` codebase script, and a Bun plugin that imports a listed codebase script. Outside it: a missing key, a directory, a file in no entry, a file named `deno.ts` or `fetch.ts`, and a `.ts` or `.mjs` file with a `//native` header. Also a codebase plugin of CommonJS source | `WL_BUN` |
