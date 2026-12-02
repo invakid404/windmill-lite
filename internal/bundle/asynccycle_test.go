@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +103,82 @@ func TestAsyncInits(t *testing.T) {
 	for in, want := range map[string]string{`a\"b`: `a"b`, `\x41\u0042\u{43}`: "ABC", `c\\d`: `c\d`, `\'`: "'"} {
 		if got, err := jsUnquote(in); err != nil || got != want {
 			t.Errorf("jsUnquote(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+// TestAsyncFormats pins what asyncCycles assumes of the metafile's format:
+// esbuild 0.28.2 gives the format "esm" to every file that it can make
+// async, so a file of the format "cjs" or of none, which asyncCycles never
+// counts as doubt, is never async. Each file is reached both by an
+// import(), as a group's module reaches its modules, and by an import
+// statement: one that awaits only at its top level, in dead code, in a
+// for await or an await using, whatever its extension (.cjs and .cts
+// included) and with module.exports, is "esm" and async. JSON, text, a
+// plain script and CommonJS are not, nor CommonJS that requires an async
+// file, whose function it calls without waiting.
+func TestAsyncFormats(t *testing.T) {
+	files := map[string]string{
+		"lib/tla-only.ts":    "await Promise.resolve();\n",
+		"lib/tla-dead.ts":    "if (false) { await 1; }\n",
+		"lib/for-await.ts":   "for await (const x of []) {}\n",
+		"lib/await-using.ts": "await using r = null;\n",
+		"lib/tla.mjs":        "globalThis.q = await 1;\n",
+		"lib/tla.mts":        "globalThis.q = await 1;\n",
+		"lib/tla.cjs":        "globalThis.q = await 1;\n",
+		"lib/tla.cts":        "globalThis.q = await 1;\n",
+		"lib/exports-tla.js": "module.exports = await 1;\n",
+		"lib/plain.mjs":      "globalThis.q = 1;\n",
+		"lib/data.json":      "{\"v\": 1}\n",
+		"lib/text.txt":       "text\n",
+		"lib/plain.js":       "globalThis.p = 1;\n",
+		"lib/cjs.js":         "module.exports = 1;\n",
+		"lib/requires.js":    "module.exports = require('./tla-only.ts');\n",
+	}
+	async := map[string]bool{
+		"lib/tla-only.ts": true, "lib/tla-dead.ts": true, "lib/for-await.ts": true, "lib/await-using.ts": true,
+		"lib/tla.mjs": true, "lib/tla.mts": true, "lib/tla.cjs": true, "lib/tla.cts": true, "lib/exports-tla.js": true,
+	}
+	formats := map[string]string{
+		"lib/plain.mjs": "esm", "lib/data.json": "", "lib/text.txt": "", "lib/plain.js": "", "lib/cjs.js": "cjs", "lib/requires.js": "cjs",
+	}
+	root := writeFolder(t, files)
+	names := slices.Sorted(maps.Keys(files))
+	var lazy, static strings.Builder
+	for i, n := range names {
+		fmt.Fprintf(&lazy, "export const m%d = () => import(\"./%s\");\n", i, n)
+		fmt.Fprintf(&static, "import \"./%s\";\n", strings.TrimPrefix(n, "lib/"))
+	}
+	if err := os.WriteFile(filepath.Join(root, "lib", "all.ts"), []byte(static.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for how, entry := range map[string]string{"import()": lazy.String(), "import": "export const all = () => import(\"./lib/all.ts\");\n"} {
+		r := api.Build(api.BuildOptions{
+			Stdin:         &api.StdinOptions{Contents: entry, ResolveDir: root, Loader: api.LoaderJS},
+			AbsWorkingDir: root, Bundle: true, Platform: api.PlatformNode, Format: api.FormatESModule, Target: api.ESNext,
+			Outdir: "/", Write: false, Metafile: true, LogLevel: api.LogLevelSilent, Loader: map[string]api.Loader{".txt": api.LoaderText},
+		})
+		if len(r.Errors) > 0 {
+			t.Fatalf("%s: %s", how, esbuildMessages(r.Errors))
+		}
+		gr, err := readCycleGraph(root, json.RawMessage(r.Metafile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inits, ok := asyncInits(r.OutputFiles[0].Contents)
+		if !ok {
+			t.Fatalf("%s: asyncInits could not read the output:\n%s", how, r.OutputFiles[0].Contents)
+		}
+		for _, n := range names {
+			f := gr.inputs[n].Format
+			switch {
+			case inits[n] != async[n]:
+				t.Errorf("%s: %s: async %v, want %v", how, n, inits[n], async[n])
+			case async[n] && f != "esm":
+				t.Errorf("%s: %s is async, of the format %q", how, n, f)
+			case !async[n] && f != formats[n]:
+				t.Errorf("%s: %s: format %q, want %q", how, n, f, formats[n])
+			}
 		}
 	}
 }

@@ -358,7 +358,7 @@ export async function check(bundle: string, key: string) {
   await registerHostModules(bundle, JSON.parse(readFileSync(bundle + "/manifest.json", "utf8")));
   const e = (globalThis as any)[HOST_MODULES].get(key);
   const before = e.mode;
-  e.configure("set");
+  e.configure?.("set");
   const own = await import(import.meta.url);
   return [Object.prototype.toString.call(e), Object.getPrototypeOf(e) === Object.getPrototypeOf(own), Object.isExtensible(e), Object.keys(e), before, e.mode];
 }
@@ -371,22 +371,25 @@ export async function check(bundle: string, key: string) {
 // sorted names, closed), whose reads follow a binding that the module
 // reassigns. The module that a cycle through top-level await keeps out of
 // the group is a bundle of its own, registered by its namespace, with the
-// same shape.
+// same shape. A module without import or export statements, which esbuild
+// loads as CommonJS in the group's module, has no names, as its namespace
+// has none.
 func TestGroupCopyRegistration(t *testing.T) {
 	bun := bunPath(t)
 	reassign := "let mode = 'unset';\nexport function configure(m: string) { mode = m; }\nexport const zeta = 1;\nexport { mode };\n"
 	dir := writeFolder(t, map[string]string{
-		"lib/a.ts": reassign,
-		"lib/b.ts": "import './c.ts';\n" + reassign,
-		"lib/c.ts": "import './d.ts';\nexport const c = 1;\n",
-		"lib/d.ts": "await Promise.resolve();\nimport './c.ts';\nexport const d = 1;\n",
+		"lib/a.ts":    reassign,
+		"lib/b.ts":    "import './c.ts';\n" + reassign,
+		"lib/c.ts":    "import './d.ts';\nexport const c = 1;\n",
+		"lib/d.ts":    "await Promise.resolve();\nimport './c.ts';\nexport const d = 1;\n",
+		"lib/side.ts": "globalThis.sideRan = true;\n",
 		"windmill/wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" +
 			"  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
 		"windmill/f/cb/s.ts": "import { mode } from \"../../../lib/a.ts\";\nexport function main() { return mode; }\n",
 	})
 	cfg := Config{
 		Folder:         filepath.Join(dir, "windmill"),
-		Contract:       []byte("roots:\n  - {script: f/cb/s}\nhost_modules: [../lib/a.ts, ../lib/b.ts]\n"),
+		Contract:       []byte("roots:\n  - {script: f/cb/s}\nhost_modules: [../lib/a.ts, ../lib/b.ts, ../lib/side.ts]\n"),
 		EngineVersion:  fixtureEngine,
 		Bun:            bun,
 		Helper:         repoPath(t, "harnesses/bun/build/main.ts"),
@@ -405,9 +408,12 @@ func TestGroupCopyRegistration(t *testing.T) {
 	if err := os.WriteFile(driver, []byte(fmt.Sprintf(groupDriver, jsonString(repoPath(t, "harnesses/bun/runtime/runtime.ts")))), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"../lib/a.ts", "../lib/b.ts"} {
+	for key, want := range map[string]string{
+		"../lib/a.ts":    `["[object Module]", true, false, ["configure", "mode", "zeta"], "unset", "set"]`,
+		"../lib/b.ts":    `["[object Module]", true, false, ["configure", "mode", "zeta"], "unset", "set"]`,
+		"../lib/side.ts": `["[object Module]", true, false, [], null, null]`,
+	} {
 		got := runModules(t, bun, nil, nil, []call{{Module: driver, Export: "check", Args: []any{cfg.Out, key}}})
-		want := `["[object Module]", true, false, ["configure", "mode", "zeta"], "unset", "set"]`
 		if got[0].Error != nil || !jsonEqual(t, got[0].Result, json.RawMessage(want)) {
 			t.Errorf("%s: %s (error %v), want %s", key, got[0].Result, deref(got[0].Error), want)
 		}

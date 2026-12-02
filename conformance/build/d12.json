@@ -3435,6 +3435,54 @@
     },
     {
       "spec": "D12",
+      "variant": "codebase-outside-await-cycle-importer",
+      "provenance": "policy",
+      "title": "a host-provided module that imports one built as a bundle of its own, for a cycle through top-level await, stays in its group's module and shares its packages",
+      "note": "As codebase-outside-await-cycle-partial, with q importing p too. Only p reaches the cycle through files that no other module of the group owns; q stops at p's file, and the group, built again without p, loads p as its shim there. q and r still share one instance of their package.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { read } from \"../../../lib/p.ts\";\nimport { viaQ, readQ } from \"../../../lib/q.ts\";\nimport { viaR } from \"../../../lib/r.ts\";\nexport function main() { return [read(), viaQ() === viaR(), readQ()]; }\n"
+        },
+        "outside": {
+          "../lib/p.ts": "import { config } from './index.ts';\nexport const read = () => config;\n",
+          "../lib/index.ts": "import { db } from './db.ts';\nimport { util } from './util.ts';\nexport const config = db;\nexport const via = () => util();\n",
+          "../lib/db.ts": "export const db = await Promise.resolve('db');\n",
+          "../lib/util.ts": "import { config } from './index.ts';\nexport const util = () => config;\n",
+          "../lib/q.ts": "import { read } from './p.ts';\nimport { state } from \"fixture-importer\";\nexport const viaQ = () => state;\nexport const readQ = () => read();\n",
+          "../lib/r.ts": "import { state } from \"fixture-importer\";\nexport const viaR = () => state;\n",
+          "../node_modules/fixture-importer/package.json": "{\"name\":\"fixture-importer\",\"version\":\"1.0.0\",\"main\":\"index.js\",\"type\":\"module\"}",
+          "../node_modules/fixture-importer/index.js": "export const state = { id: Math.random() };\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/p.ts, ../lib/q.ts, ../lib/r.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [
+          "host_module_unshared"
+        ],
+        "run": {
+          "register": [
+            "outside/1/lib/p.ts",
+            "outside/1/lib/q.ts",
+            "outside/1/lib/r.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                "db",
+                true,
+                "db"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
       "variant": "codebase-outside-await-shared",
       "provenance": "policy",
       "title": "host-provided modules of one group that import a package that uses top-level await, with no import cycle, share one instance of it",
@@ -3637,6 +3685,89 @@
     },
     {
       "spec": "D12",
+      "variant": "codebase-outside-commonjs-cycle",
+      "provenance": "policy",
+      "title": "two host-provided modules that import a CommonJS package whose files require each other, and its package.json, share one instance of it, with no warning",
+      "note": "The package's index and b require each other, and index requires ./package.json. esbuild loads each as CommonJS, whose function never awaits, so the cycle never waits for itself, and a file of its reach that is not an ES module, such as the JSON file, is no doubt.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { viaQ } from \"../../../lib/q.ts\";\nimport { viaR } from \"../../../lib/r.ts\";\nexport function main() { return [viaQ() === viaR(), viaQ().version]; }\n"
+        },
+        "outside": {
+          "../lib/q.ts": "import pkg from \"fixture-cjs-cycle\";\nexport const viaQ = () => pkg;\n",
+          "../lib/r.ts": "import pkg from \"fixture-cjs-cycle\";\nexport const viaR = () => pkg;\n",
+          "../node_modules/fixture-cjs-cycle/package.json": "{\"name\":\"fixture-cjs-cycle\",\"version\":\"1.0.0\",\"main\":\"index.js\"}",
+          "../node_modules/fixture-cjs-cycle/index.js": "const b = require('./b.js');\nconst { version } = require('./package.json');\nmodule.exports = { version, id: Math.random(), b: () => b };\n",
+          "../node_modules/fixture-cjs-cycle/b.js": "const index = require('./index.js');\nmodule.exports = { index: () => index };\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/q.ts, ../lib/r.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [],
+        "run": {
+          "register": [
+            "outside/1/lib/q.ts",
+            "outside/1/lib/r.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                true,
+                "1.0.0"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-commonjs-client",
+      "provenance": "policy",
+      "title": "two host-provided modules that import a compiled CommonJS client library, whose files require each other, its package.json and a JSON table, share one instance of it",
+      "note": "The shape of a client library compiled from TypeScript to CommonJS: build/src/index re-exports the client and reads its version from the package's package.json, and the client requires index back and a JSON table. q and r import its names; they share one instance, with no warning.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import { viaQ, agentQ } from \"../../../lib/q.ts\";\nimport { viaR } from \"../../../lib/r.ts\";\nexport function main() { return [viaQ() === viaR(), agentQ()]; }\n"
+        },
+        "outside": {
+          "../lib/q.ts": "import { Client } from \"fixture-client\";\nexport const viaQ = () => new Client().shared();\nexport const agentQ = () => new Client().agent;\n",
+          "../lib/r.ts": "import { Client } from \"fixture-client\";\nexport const viaR = () => new Client().shared();\n",
+          "../node_modules/fixture-client/package.json": "{\"name\":\"fixture-client\",\"version\":\"2.3.4\",\"main\":\"build/src/index.js\"}",
+          "../node_modules/fixture-client/build/src/index.js": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.shared = exports.version = exports.Client = void 0;\nconst client_1 = require(\"./client\");\nObject.defineProperty(exports, \"Client\", { enumerable: true, get: function () { return client_1.Client; } });\nexports.version = require(\"../../package.json\").version;\nexports.shared = { id: Math.random() };\n",
+          "../node_modules/fixture-client/build/src/client.js": "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.Client = void 0;\nconst index_1 = require(\"./index\");\nconst table = require(\"./table.json\");\nclass Client {\n  constructor() { this.agent = \"fixture-client/\" + index_1.version + \" (\" + table.length + \")\"; }\n  shared() { return index_1.shared; }\n}\nexports.Client = Client;\n",
+          "../node_modules/fixture-client/build/src/table.json": "[1, 2, 3]\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/q.ts, ../lib/r.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [],
+        "run": {
+          "register": [
+            "outside/1/lib/q.ts",
+            "outside/1/lib/r.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                true,
+                "fixture-client/2.3.4 (3)"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
       "variant": "codebase-outside-registry-view",
       "provenance": "policy",
       "title": "the registry holds a host-provided module of a group as the runtime's module namespace objects are: their prototype, tagged Module, its names sorted, closed to additions, reading the module's bindings",
@@ -3671,6 +3802,43 @@
                 ],
                 "unset",
                 "set"
+              ]
+            }
+          ],
+          "host": true
+        }
+      }
+    },
+    {
+      "spec": "D12",
+      "variant": "codebase-outside-registry-no-exports",
+      "provenance": "policy",
+      "title": "the registry holds a host-provided module of a group that has no import or export statements with no names, as its namespace has none",
+      "note": "side only sets a global. In its group's module esbuild loads it as CommonJS, whose object holds default, its module.exports; the copy's view holds the module's own names, none, as the copy of its own bundle and the host's namespace do.",
+      "given": {
+        "folder": {
+          "wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+          "f/cb/s.ts": "import \"../../../lib/side.ts\";\nexport function main() {\n  const e = globalThis[Symbol.for(\"windmill-lite.hostModules\")].get(\"../lib/side.ts\");\n  return [Object.keys(e), Object.prototype.toString.call(e), globalThis.sideRan];\n}\n"
+        },
+        "outside": {
+          "../lib/side.ts": "globalThis.sideRan = 'yes';\n"
+        },
+        "contract": "roots:\n  - script: f/cb/s\nhost_modules: [../lib/side.ts]\n"
+      },
+      "expect": {
+        "build_problems": [],
+        "warnings": [],
+        "run": {
+          "register": [
+            "outside/1/lib/side.ts"
+          ],
+          "calls": [
+            {
+              "entry": "f/cb/s",
+              "result": [
+                [],
+                "[object Module]",
+                "yes"
               ]
             }
           ],

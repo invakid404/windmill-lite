@@ -30,7 +30,9 @@ import (
 // so the check follows what the build loaded, dead code that awaits
 // included. Its reading orders more than esbuild's: it counts an import()
 // and a require() in a cycle too, and an emitted module that it cannot
-// read as making every file async.
+// read as making every file async. A file that esbuild loads as CommonJS,
+// such as a package's package.json that a cycle of its CommonJS files
+// requires, is never async, so it never counts.
 
 // cycleInput is an input of a metafile, as asyncCycles reads it.
 type cycleInput struct {
@@ -165,9 +167,18 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, out *esbuildOutput) (stuck 
 		return nil, "", nil
 	}
 	// Which files are async, from the wrappers of the emitted module. It
-	// fails closed: a wrapper that names no input, or an ES module that a
-	// cycle reaches, which the output holds and which has no wrapper, is
-	// doubt, which counts every file of a cycle as async.
+	// fails closed: a wrapper that names no input, or a file that a cycle
+	// reaches, which the output holds, which has no wrapper and which
+	// might be an ES module, is doubt, which counts every file of a cycle
+	// as async.
+	//
+	// A file whose metafile format is "cjs" or none is never async:
+	// esbuild 0.28.2 gives the format "esm" to every file that awaits at
+	// its top level, in dead code too, whatever its extension, or that
+	// imports statically, and loads the others, which hold no import
+	// statement, as CommonJS or in a function that is not async
+	// (TestAsyncFormats). Such a file may require() an async file; it
+	// calls its function without waiting for it, so it never waits.
 	async, ok := asyncInits(out.text)
 	for n := range async {
 		if _, known := gr.inputs[n]; !known {
@@ -175,7 +186,8 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, out *esbuildOutput) (stuck 
 		}
 	}
 	for _, n := range closure(slices.Sorted(maps.Keys(cycle)), edges) {
-		if _, wrapped := async[n]; !wrapped && n != "<stdin>" && out.emitted[n] && gr.inputs[n].Format != "cjs" {
+		f := gr.inputs[n].Format
+		if _, wrapped := async[n]; !wrapped && n != "<stdin>" && out.emitted[n] && f != "cjs" && f != "" {
 			ok = false
 		}
 	}
@@ -237,10 +249,25 @@ func (cfg *CodebaseConfig) asyncCycles(g *hostGroup, out *esbuildOutput) (stuck 
 		n, ok := byReal[realPath(filepath.Join(cfg.Folder, filepath.FromSlash(key)))]
 		return n, ok
 	}
+	// A module is stuck when its files reach a bad one, up to the files of
+	// the other modules of g: a module that only imports one that is
+	// stuck stays, and loads it as its shim when the group is built again
+	// without it, which asyncCycles then reads again.
+	own := map[string]bool{}
+	for _, m := range g.members {
+		if n, ok := inputOf(m.Key); ok {
+			own[n] = true
+		}
+	}
 	stuck = map[string]bool{}
 	for _, m := range g.members {
 		start, ok := inputOf(m.Key)
-		if !ok || slices.ContainsFunc(closure([]string{start}, edges), func(n string) bool { return bad[n] }) {
+		if !ok {
+			stuck[m.ID] = true
+			continue
+		}
+		other := func(n string) bool { return own[n] && n != start }
+		if slices.ContainsFunc(closureWithout([]string{start}, edges, other), func(n string) bool { return bad[n] }) {
 			stuck[m.ID] = true
 		}
 	}
@@ -385,6 +412,12 @@ func jsUnquote(s string) (string, error) {
 // closure returns from and every node that edges lead to from them, in
 // the order first reached.
 func closure(from []string, edges map[string][]string) []string {
+	return closureWithout(from, edges, nil)
+}
+
+// closureWithout is closure without the nodes for which skip, when not
+// nil, reports true, and what is reached only through them.
+func closureWithout(from []string, edges map[string][]string, skip func(string) bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	stack := slices.Clone(from)
@@ -392,7 +425,7 @@ func closure(from []string, edges map[string][]string) []string {
 	for len(stack) > 0 {
 		n := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if seen[n] {
+		if seen[n] || (skip != nil && skip(n)) {
 			continue
 		}
 		seen[n] = true

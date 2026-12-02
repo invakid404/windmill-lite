@@ -89,14 +89,30 @@ const CopyExports = "windmill-lite.exports"
 //
 // The copy exports, under CopyExports, a view of that object shaped as a
 // module namespace object is: the prototype of the runtime's namespace
-// objects (the group module's), Symbol.toStringTag "Module", the names
-// sorted, nothing added. Each of its properties reads the module's
-// binding, so a binding that the module reassigns later reads its new
-// value there, as it does in the module's namespace. A module that fails
-// to load fails the copy's load, on every import.
-func GroupCopy(key, module, loader string) ([]byte, error) {
+// objects (the group module's), Symbol.toStringTag "Module", the module's
+// export names, exports, sorted, nothing added. Each of its properties
+// reads the module's binding, so a binding that the module reassigns later
+// reads its new value there, as it does in the module's namespace. A
+// module that fails to load fails the copy's load, on every import.
+//
+// exports are the names of the group's build (groupNames), which the
+// module's own bundle exports too. The object can hold more: esbuild loads
+// a module without import or export statements as CommonJS there, whose
+// object holds default, its module.exports, which the module's namespace
+// does not.
+func GroupCopy(key, module, loader string, exports []string) ([]byte, error) {
 	if key == "" || !utf8.ValidString(key) {
 		return nil, fmt.Errorf("bundle: invalid host-provided module key %q", key)
+	}
+	names := slices.Clone(exports)
+	slices.Sort(names)
+	names = slices.Compact(names)
+	list := make([]string, len(names))
+	for i, n := range names {
+		if n == "" || !utf8.ValidString(n) {
+			return nil, fmt.Errorf("bundle: host-provided module %s: invalid export name %q", key, n)
+		}
+		list[i] = jsString(n)
 	}
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "// windmill-lite: the copy of the host-provided module %s (ADR 0010, D12).\n", jsString(key))
@@ -105,7 +121,7 @@ func GroupCopy(key, module, loader string) ([]byte, error) {
 	fmt.Fprintf(&b, "import * as group from %s;\n", jsString(module))
 	fmt.Fprintf(&b, "const found = await group.%s();\n", loader)
 	b.WriteString("const view = Object.create(Object.getPrototypeOf(group));\n")
-	b.WriteString("for (const name of Object.keys(found).sort()) {\n")
+	fmt.Fprintf(&b, "for (const name of [%s].sort()) {\n", strings.Join(list, ", "))
 	b.WriteString("  Object.defineProperty(view, name, { enumerable: true, get: () => found[name] });\n")
 	b.WriteString("}\n")
 	b.WriteString("Object.defineProperty(view, Symbol.toStringTag, { value: \"Module\" });\n")

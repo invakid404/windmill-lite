@@ -361,8 +361,13 @@ the host was a compiled Bun executable.
      exports, under the name `windmill-lite.exports` and nothing else, and
      the harness registers that view in place of the copy's namespace when
      it is the copy's one export. The view is shaped as the runtime's
-     namespace objects are: their prototype, the tag `Module`, the names
-     sorted, closed to additions.
+     namespace objects are: their prototype, the tag `Module`, the
+     module's export names sorted, closed to additions.
+   - **The view holds the module's own names,** those of the group's build,
+     which its own bundle exports too. A module without import or export
+     statements, which esbuild loads as CommonJS in the group's module,
+     gets an object there that holds `default` (its `module.exports`); the
+     view leaves it out, as the module's namespace has no names.
    - **The view reads the module's bindings,** as a namespace does. So a
      binding that the module exports by name and reassigns later, which
      the build does not detect, reads its new value in a step that loads
@@ -422,24 +427,39 @@ the host was a compiled Bun executable.
    - **It fails closed on the output's form.** It finds esbuild's wrapper
      helper by its one definition, whatever esbuild names it (`__esm`, or
      `__esm2` when a module refers to a global `__esm`), and reads every
-     call of it. A second definition, a call that it cannot read, a name
-     that two wrappers give, or an ES module that the output holds and a
-     cycle reaches but that has no wrapper is doubt. Doubt counts every
-     file of a cycle as async.
-   - **Where it falls back in practice.** The common shape is a module
-     whose files import each other and reach one that awaits while it
-     loads, such as a database module whose top level awaits its
-     connection, imported by models that import each other. There sharing
-     would help most, but those modules are built alone, as before groups,
-     and the build warns.
+     call of it. Doubt counts every file of a cycle as async.
+   - **What is doubt:** a second definition, a call that it cannot read, a
+     name that two wrappers give, or a file that the output holds and a
+     cycle reaches, that has no wrapper and that might be an ES module.
+   - **A file that is not an ES module is never async.** esbuild gives the
+     metafile format `esm` to every file that awaits at its top level, in
+     dead code too and whatever its extension. So it does to every file
+     that imports statically. It loads the rest, CommonJS, JSON, text and
+     plain scripts, as CommonJS or in a function that never awaits.
+   - **So a file of the format `cjs` or of none is never doubt.** A
+     CommonJS file that requires an async one calls its function without
+     waiting for it, so a cycle of CommonJS files never waits for itself.
+     Tests pin this on esbuild 0.28.2.
+   - **Where it falls back in practice.** Only where a cycle holds a file
+     that awaits, or imports statically one that does. The common shape is
+     a module whose files import each other and reach one that awaits
+     while it loads, such as a database module whose top level awaits its
+     connection, imported by models that import each other.
+   - **There sharing would help most,** but those modules are built alone,
+     as before groups, and the build warns. CommonJS packages whose files
+     require each other and their `package.json` or JSON tables, as many
+     clients of cloud services do, keep sharing.
    - **An inject file's import** of every module counts as an edge:
      esbuild records it with the file's absolute path, marked external.
    - **The modules that reach such a cycle** are each built as a bundle of
      their own, as a copy built alone is, and share no package with the
-     rest of their group. The rest of the group is built again without
-     them, and reaches them through their shims. The build warns
-     (`host_module_unshared`), naming the modules and why: the cycle and
-     the file that awaits, or the import of itself.
+     rest of their group. A module counts only the files that no other
+     module of the group owns. The build warns (`host_module_unshared`),
+     naming the modules and why: the cycle and the file that awaits, or
+     the import of itself.
+   - **The rest of the group** is built again without them, reaches them
+     through their shims, and is checked again. So a module that imports
+     one of them stays in the group.
    - **Why one build.** A copy that is a bundle of its own inlines every
      package and file that it imports. Two such copies that import one
      package each hold an instance of it, with its own state, classes and

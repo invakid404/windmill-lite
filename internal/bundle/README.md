@@ -830,6 +830,10 @@ The build has these steps:
    - The view is shaped as the runtime's namespace objects are (their
      prototype, the tag `Module`, the names sorted, closed to additions),
      and each property reads the module's binding.
+   - It holds the module's names from step 4, which its own bundle
+     exports too. A module without import or export statements, which
+     esbuild loads as CommonJS there, gets an object that holds `default`;
+     the view leaves it out.
    - A process that registers the copies therefore holds one instance of
      each module, package and file of a group, as the host's one module
      graph does, and no module loads before its copy registers it. The
@@ -852,9 +856,16 @@ The build has these steps:
      global `__esm`, and reads every call of it.
    - Doubt counts every file of a cycle as async: a second definition, a
      call of another form, a name that does not decode, that two wrappers
-     give or that is no input. So is an ES module that a cycle reaches,
-     which the output holds (its bytes in the metafile's outputs) without
-     a wrapper.
+     give or that is no input. So is a file that a cycle reaches, which
+     the output holds (its bytes in the metafile's outputs) without a
+     wrapper, unless the metafile gives it the format `cjs` or none.
+   - Such a file is never async. esbuild gives the format `esm` to every
+     file that awaits at its top level, dead code included, or that
+     imports statically. It loads the rest (CommonJS, JSON, text, plain
+     scripts) as CommonJS or in a function that never awaits.
+   - A CommonJS file that requires an async one does not wait for it. So
+     a package whose CommonJS files require each other and its
+     `package.json` keeps sharing.
    - The graph counts an import by the input that its path names, an
      external one included: esbuild records an inject file's import with
      its absolute path, or a plugin module's without its namespace, marked
@@ -864,11 +875,13 @@ The build has these steps:
      group loads as its shim, which is not.
    - A file whose name holds a colon is a file: only the build's own
      plugin namespaces (`namespaced`) mark a module that is not one.
-   - The modules that reach such a cycle are built each as a bundle of its
-     own, with every other listed module's shim, as before groups. So is a
-     module that imports itself through a file that another module imports
-     it from late (step 5). The rest of the group is built again without
-     them, and checked again.
+   - The modules that reach such a cycle, through files that no other
+     module of the group owns, are built each as a bundle of its own, with
+     every other listed module's shim, as before groups. So is a module
+     that imports itself through a file that another module imports it
+     from late (step 5). The rest of the group is built again without
+     them, and checked again; a module that imports one of them loads its
+     shim there and stays.
    - The build warns `host_module_unshared`, naming the modules, one cycle
      and the file that awaits.
    - Why the code that runs is not split into chunks, and what else was
@@ -1256,9 +1269,14 @@ finding with a case file is a case, or is listed in `deferred.json`.
   own, with a warning, and loads. The await may be in dead code, or in an
   inject file, or in a file whose name holds a colon, and a module may
   refer to a global `__esm`.
-- **Sharing stays** for the rest of such a module's group, for modules
-  that import an awaiting file without a cycle, and for a cycle that
-  reaches only a listed module of another group that awaits.
+- **Sharing stays** for the rest of such a module's group, a module that
+  imports such a module included. It stays for modules that import an
+  awaiting file without a cycle, and for a cycle that reaches only a
+  listed module of another group that awaits. It stays for a CommonJS
+  package whose files require each other and its `package.json` or a
+  JSON table, with no warning.
+- **A module without import or export statements** is registered with no
+  names, as in a copy built alone and in host mode.
 - **An import of itself.** A module that imports itself through a file
   that another module of its group imports it from late is built as a
   bundle of its own, so its own `import()` loads it, with or without a
@@ -1301,8 +1319,9 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `outside_test.go` | `TestBuildOutsideHostModuleSources` | A file of the folder that only an outside module's copy reads is a source, and a comment in it, which leaves the copy alone, changes the digest | `WL_BUN` |
 | `outside_test.go` | `TestOutsideEntryTie` | A listed module and a host plugin outside the folder, which a carve-out entry with a `define` and an asset holds, with other entries. Each returns the `define` that it was built with: of entries that share the deepest `relative_path`, the first catch-all's, else the first entry's. A deeper carve-out wins over a shallower catch-all, in either order, also at the filesystem root's child against the root. The bundle has the carve-out's asset only when the plugin took its settings | `WL_BUN` |
 | `outside_test.go` | `TestBuildOutsideHostModuleSymlink` | Two listed modules whose keys name one file, the second through a symbolic link. The registry holds one instance under both keys, which the step reads from it, with the copies registered and with the sources, as in host mode | `WL_BUN` |
-| `outside_test.go` | `TestGroupCopyRegistration` | The harness runtime's `registerHostModules` on a bundle with a group's module, and a module that a cycle through top-level await keeps out of it. Each registry entry is shaped as a namespace object, and reads a binding that the module reassigns | `WL_BUN` |
+| `outside_test.go` | `TestGroupCopyRegistration` | The harness runtime's `registerHostModules` on a bundle with a group's module, and a module that a cycle through top-level await keeps out of it. Each registry entry is shaped as a namespace object, and reads a binding that the module reassigns; a module without import or export statements has no names | `WL_BUN` |
 | `asynccycle_test.go` | `TestAsyncInits`, `TestComponents` | The form of esbuild 0.28.2's wrapped modules that the check reads, and which it marks async: dead-code awaits, a static import of an async module, names with a colon or a quote. Its helper renamed for a module that refers to a global `__esm`. Doubt on a second helper, a wrapper of another form, a name twice. The cycles | |
+| `asynccycle_test.go` | `TestAsyncFormats` | That esbuild 0.28.2 gives the metafile format `esm` to every file that it makes async, reached by an `import()` or an import statement: an await alone, in dead code, in `for await` or `await using`, in `.mjs`, `.mts`, `.cjs`, `.cts`, beside `module.exports`. JSON, text, a plain script and CommonJS, one that requires an async file included, have the format `cjs` or none and are not async | |
 | `asynccycle_test.go` | `TestReadCycleGraph` | How esbuild 0.28.2 records each import of a group's module: an inject file's and the env rewrite's support module's, external, by absolute path or without the namespace. Also a late shim and its CommonJS module, a `require()` of an ES module, and an elided TypeScript import, which adds no edge | |
 | `outside_test.go` | `TestBuildOutsideHostModule`, `TestOutsideID` | A codebase script that imports, from outside the folder, a module that holds an `AsyncLocalStorage` store, listed by its path from the sync root: the manifest, the copy, the shim and the script's metadata. The script then runs with the host's own instance registered, inside and outside the host's scope, and with the bundled copy. `TestOutsideID` checks the ids | `WL_BUN` for the first |
 | `hostmodules_test.go` | `TestCodebaseHostModulesKeepBuildTime`, `BenchmarkCodebaseHostModules` | Six codebase scripts that import a package of 400 modules, without and with a listed module. The test fails when the build with one listed takes more than three times the plain build plus 300 ms, each the best of three runs; the benchmark times both | |

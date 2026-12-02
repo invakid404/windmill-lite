@@ -590,7 +590,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 			if up == 0 {
 				module = "./" + module
 			}
-			text, err := GroupCopy(m.Key, module, groupLoader(i))
+			text, err := GroupCopy(m.Key, module, groupLoader(i), names[m.ID])
 			if err != nil {
 				return nil, err
 			}
