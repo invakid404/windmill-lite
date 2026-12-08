@@ -638,6 +638,10 @@ More rules:
   `engine.Invocation` that the pool's caller passed, arguments included,
   becomes garbage once `Execute` has returned and the invocation's queued
   calls have run (`TestSettledInvocationKeepsNoRunValues`).
+- **One queue.** The kept entry shares the invocation's call queue. Late
+  output that arrives while the settlement's calls are still queued runs
+  after them, one call at a time
+  (`TestLateOutputRightAfterTheResultSharesItsQueue`).
 - **The queue and the Reporter.** A call queue keeps no call that it has
   run, its outcome's delivery included (`TestSerialKeepsNoCallItRan`), and
   a run's Reporters let go of the run once it has settled
@@ -1192,7 +1196,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 | `pool_test.go` | A warm pool's settings on the fake harness of mode `pool`, whose invocations and drains the tests hold; the pool's own events (spawns begun and failed, exits observed, drains begun, waits) give the order. The tests are listed [below](#what-the-pool-tests-check) | |
 | `rundata_test.go` | Run data with the real harness. A `host_call` that overtakes a run's large first invoke carries the data (`TestRunDataOvertakingFrame`), and a release while that invoke is held reaches the process (`TestRunDataReleasedWhileQueued`). Each of two processes gets the data with its first frame and later frames carry the id alone (`TestRunDataTwoProcesses`); after the release a new process gets none (`TestRunDataAfterRelease`). Two runs of one id keep their own data (`TestRunDataSameRunID`). | `WL_BUN` |
 | `qwa4_test.go` | That concurrent invocations each see their own `WM_*` environment variables ([Q-WA-4](../../docs/semantics/client-api.md#q-wa-4), [WA-31](../../docs/semantics/client-api.md#wa-31)) | `WL_BUN`, `WL_WINDMILL_CLIENT` |
-| `retain_test.go` | `TestSerialKeepsNoCallItRan`: an invocation's call queue (`serial`) keeps no function that it has run, so what they closed over becomes unreachable. `TestSettledInvocationKeepsNoRunValues`: through a pool, a settled invocation's arguments become unreachable while the process still keeps the invocation, whose late output still reaches its Reporter in order. `TestRecentLateBoundsTheKeptInvocations`: with `RecentLate` 1, late output past the bound is dropped, a `late` frame with a diagnostics line, and a final `late` frame for the kept invocation is a protocol error | |
+| `retain_test.go` | What an invocation's call queue (`serial`) and its kept entry hold once it has settled, and where its late output goes, within `RecentLate` and past it ([Invocations and settlement](#invocations-and-settlement)): `TestSerialKeepsNoCallItRan`, `TestSettledInvocationKeepsNoRunValues`, `TestLateOutputRightAfterTheResultSharesItsQueue` and `TestRecentLateBoundsTheKeptInvocations` | |
 | `bench_test.go` | The microbenchmarks ([Microbenchmarks](#microbenchmarks)), `TestTimesHook` and `TestBenchEcho` | `WL_BUN` for the Bun parts |
 | `helpers_test.go` | Shared helpers: `bunPath` (`WL_BUN`), the fixture bundle, `spawn`, a recording Reporter, `execute`. The gates are in `bun_test.go` | |
 

@@ -608,9 +608,10 @@ func TestKillIsNamed(t *testing.T) {
 	})
 }
 
-// A settled invocation stays in recent, so it keeps nothing of its caller's
-// context: what the context carries is garbage once Execute has returned
-// and the caller has let the context go.
+// A settled invocation keeps nothing of its caller's context: neither the
+// entry that recent keeps for its late output nor anything else of the
+// process holds it, so what the context carries is garbage once Execute has
+// returned and the caller has let the context go.
 func TestSettledInvocationKeepsNoCallerContext(t *testing.T) {
 	cfg, _ := fakeConfig(t, "ok")
 	p := spawn(t, cfg)
@@ -639,8 +640,9 @@ func TestSettledInvocationKeepsNoCallerContext(t *testing.T) {
 		t.Fatal("the settled invocation is not in recent")
 	}
 	// Collect until the value is gone. Goroutines that are still ending
-	// can hold the context a moment longer; the invocation in recent would
-	// hold it for good, and fail this.
+	// can hold the context a moment longer; an entry in recent, or another
+	// table of the process, that held it would hold it for good, and fail
+	// this.
 	waitFor(t, "the value of the caller's context to be collected", func() bool {
 		runtime.GC()
 		return held.Value() == nil

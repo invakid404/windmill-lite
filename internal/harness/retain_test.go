@@ -110,6 +110,36 @@ func TestSettledInvocationKeepsNoRunValues(t *testing.T) {
 	waitFor(t, "the late output to reach the Reporter", func() bool { return rec.log() == want })
 }
 
+// TestLateOutputRightAfterTheResultSharesItsQueue checks that the entry a
+// process keeps for a settled invocation shares the invocation's call queue.
+// The late output follows the settling result at once, so it arrives while
+// the settlement's calls, Settled among them, may still be queued or
+// running: it must run after them, one call at a time, never beside them.
+// Each round is a race that a queue of the entry's own loses only now and
+// then, so the test runs a few dozen.
+func TestLateOutputRightAfterTheResultSharesItsQueue(t *testing.T) {
+	pool, ctl, _ := fakePool(t, PoolConfig{})
+	late := filepath.Join(ctl, "late")
+	// The file exists already: each invocation sends its late output right
+	// after its result.
+	if err := os.WriteFile(late, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := `settled completed; late log final=false ["after"]; late error final=false {"message":"timer"}`
+	for i := range 40 {
+		inv := fakeInvocation("x", map[string]any{"late": late})
+		rec := inv.Report.(*recorder)
+		out, err := execute(t, pool, inv, 10*time.Second)
+		pidOfOutcome(t, out, err)
+		for deadline := time.Now().Add(5 * time.Second); !strings.Contains(rec.log(), "late error") && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		if got := rec.log(); got != want {
+			t.Fatalf("round %d: reporter calls %q, want %q", i+1, got, want)
+		}
+	}
+}
+
 // TestRecentLateBoundsTheKeptInvocations checks the bound on the settled
 // invocations that a process keeps for their late output (RecentLate), and
 // what becomes of late frames that do not go to a kept invocation. Past the
