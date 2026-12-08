@@ -26,7 +26,11 @@ import (
 // (started), a file to wait for before it answers (hold), a number of
 // lines to write to stderr once the hold ends (print), a resident set to
 // report in a heartbeat ping just before its result (rss), and the
-// resident set that the process's pongs report from then on (pong_rss);
+// resident set that the process's pongs report from then on (pong_rss),
+// and a file to wait for once it has answered (late), after which it sends
+// output of work that its call left running (D9): a log frame with the
+// line "after", then a late error {"message":"timer"}, final when
+// late_final is true;
 // its result is {"pid": <the pid of its process>}, and so is its answer to
 // a host_call, but for one of hook exit-on-call, which it takes by writing
 // the file host-call-received in WL_FAKE_CTL, then exits with no reply.
@@ -57,6 +61,8 @@ func poolFake(send func(Message), recv func() Message, pid int) int {
 			go func() {
 				var a struct {
 					Started, Hold string
+					Late          string
+					LateFinal     bool `json:"late_final"`
 					Print         int
 					RSS           *int64
 					PongRSS       *int64 `json:"pong_rss"`
@@ -78,6 +84,13 @@ func poolFake(send func(Message), recv func() Message, pid int) int {
 					send(Ping{ID: fmt.Sprintf("h%d", beats.Add(1)), Health: &Health{RSS: *a.RSS}})
 				}
 				send(Result{ID: m.ID, Outcome: OutcomeOK, Body: jsonval.FromProducer(fmt.Appendf(nil, `{"pid":%d}`, pid)), Settled: true})
+				if a.Late != "" {
+					for !exists(a.Late) {
+						time.Sleep(2 * time.Millisecond)
+					}
+					send(Log{ID: m.ID, Lines: []string{"after"}})
+					send(Late{ID: m.ID, Kind: LateError, Body: jsonval.FromProducer([]byte(`{"message":"timer"}`)), Settled: a.LateFinal})
+				}
 			}()
 		case Drain:
 			go func() {

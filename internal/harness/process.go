@@ -487,13 +487,14 @@ type invocation struct {
 	// calls runs the invocation's Reporter calls and its outcome delivery,
 	// one at a time and in order, away from the connection's reader: a slow
 	// Reporter neither stalls the frames of other invocations nor looks
-	// like silence to the watchdog.
-	calls serial
+	// like silence to the watchdog. The entry that recent keeps once the
+	// invocation has settled shares it (settleLocked).
+	calls *serial
 	// ctxDone is the caller's context's Done channel, on a fresh process,
 	// whose wait for its group reads it: once it is closed, the caller no
 	// longer waits for the outcome. Nil when that context cannot end, and
-	// on other processes. The context itself is not kept, since a settled
-	// invocation stays in recent, with whatever values the context carries.
+	// on other processes. The context itself is not kept, with whatever
+	// values it carries: the invocation needs only its end.
 	ctxDone <-chan struct{}
 	// drive, buffered, receives one value when the reader hands the calls
 	// that end with the outcome's delivery to the goroutine waiting for it
@@ -1520,10 +1521,17 @@ func (p *Process) lookAtChildren(due func(*childGroup) bool) {
 // the call that kills its children's groups: its settlement is the D9
 // fence's, and the engine kills what the harness reported left behind
 // (WR-55), which the caller queues before the Reporter hears Settled.
+//
+// The recent table keeps only what late output needs: inv's id, its
+// Reporter, and its call queue, which late output joins behind the calls
+// queued before it. The rest of inv, such as a pool's release of its slot
+// (fixed), which closes over the whole invocation that the pool's caller
+// passed, its arguments among them, becomes garbage once those calls have
+// run and Execute has returned, however long the table keeps the entry.
 func (p *Process) settleLocked(inv *invocation) func() {
 	delete(p.invs, inv.id)
 	kill := takeChildren(inv)
-	p.recent.add(inv.id, inv)
+	p.recent.add(inv.id, &invocation{id: inv.id, report: inv.report, calls: inv.calls})
 	return func() { killChildGroups(kill) }
 }
 
@@ -2016,7 +2024,7 @@ func (p *Process) exec(ctx context.Context, inv engine.Invocation, fixed func())
 	if times != nil {
 		times.ArgsWritten = time.Now()
 	}
-	e := &invocation{id: inv.ID, run: inv.Run, report: inv.Report, budget: inv.Budget, outcome: make(chan execResult, 1), drive: make(chan struct{}, 1), fixed: fixed, times: times}
+	e := &invocation{id: inv.ID, run: inv.Run, report: inv.Report, budget: inv.Budget, outcome: make(chan execResult, 1), calls: new(serial), drive: make(chan struct{}, 1), fixed: fixed, times: times}
 	fresh := p.cfg.ModuleState == engine.ModuleStateFresh
 	if fresh {
 		// Asked for before p.mu is taken: a caller's context may call

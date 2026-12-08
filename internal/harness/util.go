@@ -240,7 +240,8 @@ func partLimit(sec *Secrets) int {
 
 // recentInvocations remembers the last settled invocations, so late output
 // of work they left running (D9) still reaches their runs, through their
-// own call queues.
+// own call queues. Each entry holds only an invocation's id, Reporter and
+// call queue (Process.settleLocked).
 type recentInvocations struct {
 	limit int
 	m     map[string]*invocation
