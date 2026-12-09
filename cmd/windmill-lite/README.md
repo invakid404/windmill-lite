@@ -184,7 +184,7 @@ starts. SIGINT and SIGTERM cancel the run.
 | `-bun` | An executable | `$WL_BUN`, else `bun` | The Bun that runs the steps: Bun 1.4.3 |
 | `-harness-runtime` | A directory | `$WL_HARNESS_RUNTIME` | The harness runtime that the bundle was built for. Its digest must be the one in the manifest. Required for a bundle with steps. |
 | `-module-state` | `warm` or `fresh` | The bundle's | Runs the steps [`warm`](../../docs/glossary.md#warm) or [`fresh`](../../docs/glossary.md#fresh) |
-| `-harness-hello-timeout` | A duration, such as `30s` | `10s` | How long the engine waits for each harness process's hello, which comes once the process has loaded the bundle's host-provided modules (`HarnessHelloTimeout` in [wl](../../wl/README.md#the-hello-bound)). A step whose process misses it fails, with an error that names `Options.HarnessHelloTimeout`. A negative value is a usage error. |
+| `-harness-hello-timeout` | A duration, such as `30s` | `10s` | How long the engine waits for each harness process's hello, which comes once the process has loaded the bundle's host-provided modules and host plugin (`HarnessHelloTimeout` in [wl](../../wl/README.md#the-hello-bound)). A process that misses it fails the open of a bundle with a host plugin, or else the run before its step starts, with an error that names `Options.HarnessHelloTimeout`. A negative value is a usage error. |
 | `-data` | A directory | A temporary directory, removed afterwards | The data directory that the run writes into |
 | `-digest` | A digest | None | The digest that the bundle must have |
 | `-variables` | A file | None | The host's variables, keyed by path (below). Secrets go here: a bundle never holds a secret's value. |

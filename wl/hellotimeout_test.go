@@ -3,6 +3,7 @@ package wl
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,10 +104,8 @@ func TestHarnessHelloTimeout(t *testing.T) {
 // With a bound of a minute and a plugin that waits 9 s at its top level,
 // the process says hello later than DefaultHarnessHelloTimeout, about
 // 10.5 s after its start, and Open still succeeds: the setting alone
-// bounds that start. That case takes about 11 s, so the test runs in
-// parallel.
+// bounds that start. That case takes about 11 s.
 func TestHarnessHelloTimeoutPlugin(t *testing.T) {
-	t.Parallel()
 	bun := bunOrSkip(t)
 	out, runtimeDir := buildContractBundle(t, bun, slowLoadFiles, slowLoadContract)
 	plugin := func(t *testing.T, src string) string {
@@ -152,9 +151,11 @@ func TestHarnessHelloTimeoutPlugin(t *testing.T) {
 }
 
 // TestHarnessHelloTimeoutSettings checks the setting without Bun: zero is
-// DefaultHarnessHelloTimeout, 10 s, and any other bound is itself; Open
-// refuses a negative bound, and host mode, which spawns no harness
-// process, refuses any bound.
+// DefaultHarnessHelloTimeout, 10 s, and any other bound is itself; the
+// wait for a host plugin's first process is the bound plus
+// pluginStartGrace, and the longest time.Duration for a bound too large to
+// add to; Open refuses a negative bound, and host mode, which spawns no
+// harness process, refuses any bound.
 func TestHarnessHelloTimeoutSettings(t *testing.T) {
 	if DefaultHarnessHelloTimeout != 10*time.Second {
 		t.Errorf("DefaultHarnessHelloTimeout is %s, want 10s", DefaultHarnessHelloTimeout)
@@ -166,6 +167,17 @@ func TestHarnessHelloTimeoutSettings(t *testing.T) {
 	} {
 		if got := harnessHelloTimeout(Options{HarnessHelloTimeout: c.set}); got != c.want {
 			t.Errorf("HarnessHelloTimeout %s: the bound is %s, want %s", c.set, got, c.want)
+		}
+	}
+	for _, c := range []struct{ set, want time.Duration }{
+		{0, DefaultHarnessHelloTimeout + pluginStartGrace},
+		{90 * time.Second, 90*time.Second + pluginStartGrace},
+		{math.MaxInt64 - pluginStartGrace, math.MaxInt64},
+		{math.MaxInt64 - pluginStartGrace + 1, math.MaxInt64},
+		{math.MaxInt64, math.MaxInt64},
+	} {
+		if got := pluginStartWait(Options{HarnessHelloTimeout: c.set}); got != c.want {
+			t.Errorf("HarnessHelloTimeout %s: the wait for a host plugin's first process is %s, want %s", c.set, got, c.want)
 		}
 	}
 
