@@ -3,6 +3,9 @@ package wl
 import (
 	"context"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -94,10 +97,65 @@ func TestHarnessHelloTimeout(t *testing.T) {
 	})
 }
 
+// TestHarnessHelloTimeoutPlugin opens the bundle of slowLoadFiles with a
+// host plugin, whose declaration Open reads from the pool's first harness
+// process, which it starts. With Options.HarnessHelloTimeout shorter than
+// the module's load, Open fails with the error that names the setting.
+// With a bound of a minute and a plugin that waits 9 s at its top level,
+// the process says hello later than DefaultHarnessHelloTimeout, about
+// 10.5 s after its start, and Open still succeeds: the setting alone
+// bounds that start. That case takes about 11 s.
+func TestHarnessHelloTimeoutPlugin(t *testing.T) {
+	bun := bunOrSkip(t)
+	out, runtimeDir := buildContractBundle(t, bun, slowLoadFiles, slowLoadContract)
+	plugin := func(t *testing.T, src string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "plugin.ts")
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	t.Run("too short", func(t *testing.T) {
+		const refusal = "harness sent no hello within 300ms; Options.HarnessHelloTimeout raises this bound"
+		rt, err := Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, Plugin: plugin(t, "export default {};\n"), HarnessHelloTimeout: 300 * time.Millisecond})
+		if err == nil {
+			rt.Close()
+			t.Fatal("Open succeeded with a host plugin whose process cannot say hello in time")
+		}
+		if !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("Open: %v; want %q", err, refusal)
+		}
+	})
+	t.Run("later than the default bound", func(t *testing.T) {
+		start := time.Now()
+		rt, err := Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, Plugin: plugin(t, "await Bun.sleep(9000);\nexport default {};\n"), HarnessHelloTimeout: time.Minute})
+		took := time.Since(start)
+		if err != nil {
+			t.Fatalf("Open, after %s: %v", took, err)
+		}
+		defer rt.Close()
+		if took <= DefaultHarnessHelloTimeout {
+			t.Fatalf("Open took %s, no longer than DefaultHarnessHelloTimeout: the case needs a later hello", took)
+		}
+		t.Logf("Open took %s", took)
+		res, err := rt.Run(context.Background(), "f/hello/flow", nil, RunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Status != StatusSuccess || string(res.Result) != `"slow module loaded"` {
+			t.Fatalf("the run: %s %s, want success with the module's export", res.Status, res.Result)
+		}
+	})
+}
+
 // TestHarnessHelloTimeoutSettings checks the setting without Bun: zero is
-// DefaultHarnessHelloTimeout, 10 s, and any other bound is itself; Open
-// refuses a negative bound, and host mode, which spawns no harness
-// process, refuses any bound.
+// DefaultHarnessHelloTimeout, 10 s, and any other bound is itself; the
+// wait for a host plugin's first process is the bound plus
+// pluginStartGrace, and the longest time.Duration for a bound too large to
+// add to; Open refuses a negative bound, and host mode, which spawns no
+// harness process, refuses any bound.
 func TestHarnessHelloTimeoutSettings(t *testing.T) {
 	if DefaultHarnessHelloTimeout != 10*time.Second {
 		t.Errorf("DefaultHarnessHelloTimeout is %s, want 10s", DefaultHarnessHelloTimeout)
@@ -109,6 +167,17 @@ func TestHarnessHelloTimeoutSettings(t *testing.T) {
 	} {
 		if got := harnessHelloTimeout(Options{HarnessHelloTimeout: c.set}); got != c.want {
 			t.Errorf("HarnessHelloTimeout %s: the bound is %s, want %s", c.set, got, c.want)
+		}
+	}
+	for _, c := range []struct{ set, want time.Duration }{
+		{0, DefaultHarnessHelloTimeout + pluginStartGrace},
+		{90 * time.Second, 90*time.Second + pluginStartGrace},
+		{math.MaxInt64 - pluginStartGrace, math.MaxInt64},
+		{math.MaxInt64 - pluginStartGrace + 1, math.MaxInt64},
+		{math.MaxInt64, math.MaxInt64},
+	} {
+		if got := pluginStartWait(Options{HarnessHelloTimeout: c.set}); got != c.want {
+			t.Errorf("HarnessHelloTimeout %s: the wait for a host plugin's first process is %s, want %s", c.set, got, c.want)
 		}
 	}
 

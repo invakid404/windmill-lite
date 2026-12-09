@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -943,10 +944,32 @@ func pluginArgs(path string) ([]string, error) {
 	return []string{"--plugin", abs}, nil
 }
 
+// pluginStartGrace is how much longer than the hello bound loadPlugin
+// waits for the pool's first harness process. It covers what a start does
+// beside its wait for the hello, such as the exit of a process that the
+// handshake refused or killed, which can take seconds on a loaded machine.
+// So a start that runs out of time fails with its own error, which names
+// Options.HarnessHelloTimeout.
+const pluginStartGrace = 10 * time.Second
+
+// pluginStartWait is how long loadPlugin waits for the pool's first
+// harness process: the hello bound plus pluginStartGrace, or the longest
+// time.Duration when the sum would not fit, as with a bound that says
+// "no bound" (math.MaxInt64).
+func pluginStartWait(opts Options) time.Duration {
+	return min(harnessHelloTimeout(opts), math.MaxInt64-pluginStartGrace) + pluginStartGrace
+}
+
 // loadPlugin reads the declaration of the plugin Options.Plugin names from
-// the pool's first harness process, which it starts, and installs it.
+// the pool's first harness process, which it starts, and installs it. The
+// hello bound (harnessHelloTimeout) bounds that start, as it bounds every
+// spawn. The wait for the process ends pluginStartGrace after that bound
+// (pluginStartWait), since the pool starts another process when one exits
+// right after its hello.
 func (rt *Runtime) loadPlugin(opts Options) error {
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	wait := pluginStartWait(opts)
+	ctx, cancel := context.WithTimeoutCause(context.Background(), wait,
+		fmt.Errorf("no harness process served the host plugin within %s (%s plus %s)", wait, harnessHelloSetting, pluginStartGrace))
 	defer cancel()
 	decl, err := rt.pool.Plugin(ctx)
 	if err != nil {

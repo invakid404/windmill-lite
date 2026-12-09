@@ -31,7 +31,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	bun := fs.String("bun", envOr("WL_BUN", "bun"), "the Bun `executable`, which must be Bun 1.4.3 (default $WL_BUN, or bun)")
 	runtime := fs.String("harness-runtime", os.Getenv("WL_HARNESS_RUNTIME"), "the Bun harness runtime `directory` the bundle was built for (default $WL_HARNESS_RUNTIME)")
 	mode := fs.String("module-state", "", "the module-state `mode`, warm or fresh (default: the bundle's)")
-	hello := fs.Duration("harness-hello-timeout", 0, "how long the engine waits for each harness process's hello, which comes once the bundle's host-provided modules have loaded (default 10s)")
+	hello := fs.Duration("harness-hello-timeout", 0, "how long the engine waits for each harness process's hello, which comes once the bundle's host-provided modules and host plugin have loaded (default 10s)")
 	data := fs.String("data", "", "the data `directory` the runtime writes into (default: a temporary one, removed afterwards)")
 	digest := fs.String("digest", "", "the bundle `digest` the bundle must have")
 	variables := fs.String("variables", "", "a JSON `file` of host variables, keyed by path, as in a bundle's data/variables.json; secrets go here")
