@@ -213,7 +213,7 @@ jobs:
         # ships npm 11.21.3. The publish job uses the same Node.
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
 
       - name: Install the build helper's dependencies
         working-directory: harnesses/bun/build
@@ -369,7 +369,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
 
       - name: Check npm
         # Trusted publishing needs npm 11.5.1 or newer.
