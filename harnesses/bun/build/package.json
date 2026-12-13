@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@babel/parser": "8.1.6",
+    "@babel/parser": "8.1.7",
     "windmill-client": "1.326.0"
   },
   "overrides": {
