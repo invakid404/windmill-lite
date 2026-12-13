@@ -2,6 +2,10 @@ module github.com/invakid404/windmill-lite
 
 go 1.27.3
 
+// The Go release that builds, tests and releases this repository. A program
+// that imports the module needs only the release of the go line.
+toolchain go1.27.5
+
 require (
 	github.com/Shopify/toxiproxy/v2 v2.13.0
 	github.com/evanw/esbuild v0.28.2

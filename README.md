@@ -241,7 +241,7 @@ use.
 |---|---|
 | Windmill | Community Edition `v1.862.0`, the [pinned version](docs/semantics/README.md#pinned-version). Some [findings](docs/glossary.md#finding) are still verified at `v1.767.0` only. |
 | Bun | 1.4.3 exactly, for builds, harnesses and hosts. Windmill `v1.862.0` runs Bun 1.4.4, a difference that the [equivalence contract](docs/design/0001-equivalence-contract.md#5-named-deviations) names. |
-| Go, to build from source | 1.27.3 or later, with a C compiler |
+| Go, to build from source | 1.27.3 or later, with a C compiler. A checkout builds with the release that the `toolchain` line of [`go.mod`](go.mod) names: an older Go downloads it, unless `GOTOOLCHAIN` says otherwise. |
 | Node, for the SDK's test entry `windmill-lite/bun/testing` | 22 or later |
 | Released engines | Linux amd64 and arm64, static binaries; macOS arm64 and amd64 |
 | Redis, for the [Redis resource store](docs/resource-stores.md) | Tested with Redis 7.2, alone and through Sentinel; Redis Cluster is not supported |
