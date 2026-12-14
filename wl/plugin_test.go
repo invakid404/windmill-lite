@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/invakid404/windmill-lite/internal/conformance"
 	"github.com/invakid404/windmill-lite/internal/harness"
 	"github.com/invakid404/windmill-lite/internal/ir"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
@@ -163,6 +164,131 @@ func TestMergeHooks(t *testing.T) {
 	}
 }
 
+// Merged hooks keep each side's own part: OnModuleEnd reaches each hook only
+// at the modules it observes, and is asked for a module when either is; the
+// trace detail is the one both run-end hooks share, or the only one's, else
+// the full trace; every selector of either side is kept to be checked.
+func TestMergeHooksNarrowed(t *testing.T) {
+	a, b, c := Site{Flow: "f/x", Module: "a"}, Site{Flow: "f/x", Module: "b"}, Site{Flow: "f/x", Module: "c"}
+	for i, s := range []*Site{&a, &b, &c} {
+		s.Path = conformance.SitePath{}.Child(conformance.Module([]string{"a", "b", "c"}[i]))
+	}
+	var got []string
+	hook := func(name string, at ...Selector) *Hooks {
+		return &Hooks{OnModuleEndAt: at, OnModuleEnd: func(_ context.Context, _ RunHandle, s Site, _ StepRecord) error {
+			got = append(got, name+" "+s.Module)
+			return nil
+		}}
+	}
+	atA, atB := module("f/x", "a"), module("f/x", "b")
+	for _, tc := range []struct {
+		name     string
+		a, b     *Hooks
+		calls    []string
+		observes string
+	}{
+		{"both narrow", hook("go", atA), hook("plugin", atB, atA), []string{"go a", "plugin a", "plugin b"}, "ab"},
+		{"one everywhere", hook("go"), hook("plugin", atB), []string{"go a", "go b", "plugin b", "go c"}, "abc"},
+		{"one without the hook", &Hooks{}, hook("plugin", atB), []string{"plugin b"}, "b"},
+		{"selectors without the hook", &Hooks{OnModuleEndAt: []Selector{atA}}, hook("plugin"), []string{"plugin a", "plugin b", "plugin c"}, "abc"},
+	} {
+		got = nil
+		// Merged again, as a run's hooks, a connection's and the plugin's are.
+		m := mergeHooks(mergeHooks(tc.a, &Hooks{}), tc.b)
+		observes := ""
+		for _, s := range []Site{a, b, c} {
+			if m.observesEnd(s) {
+				observes += s.Module
+			}
+			if err := m.OnModuleEnd(context.Background(), runID("r"), s, StepRecord{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(got, tc.calls) || observes != tc.observes {
+			t.Errorf("%s: calls %q at %q, want %q at %q", tc.name, got, observes, tc.calls, tc.observes)
+		}
+		if len(m.OnModuleEndAt) != len(tc.a.OnModuleEndAt)+len(tc.b.OnModuleEndAt) {
+			t.Errorf("%s: %d selectors to check, want both sides'", tc.name, len(m.OnModuleEndAt))
+		}
+	}
+	if m := mergeHooks(&Hooks{OnModuleEndAt: []Selector{atA}}, &Hooks{}); m.OnModuleEnd != nil || m.observesEnd(a) {
+		t.Error("selectors alone observe nothing")
+	}
+	end := func(detail string) *Hooks {
+		return &Hooks{OnRunEnd: func(context.Context, *Trace) []Warning { return nil }, OnRunSettled: func(*Trace) {}, runEndDetail: detail, runSettledDetail: detail}
+	}
+	for _, tc := range []struct {
+		a, b *Hooks
+		want string
+	}{
+		{end(""), end(traceSummary), ""},
+		{end(traceSummary), end(traceSummary), traceSummary},
+		{end(traceNone), end(traceSummary), ""},
+		{&Hooks{}, end(traceSummary), traceSummary},
+		{end(traceNone), &Hooks{}, traceNone},
+	} {
+		if m := mergeHooks(tc.a, tc.b); m.runEndDetail != tc.want || m.runSettledDetail != tc.want {
+			t.Errorf("%q with %q: %q and %q, want %q", tc.a.runEndDetail, tc.b.runEndDetail, m.runEndDetail, m.runSettledDetail, tc.want)
+		}
+	}
+}
+
+// TestPluginModuleEndAt checks that a plugin that names the modules whose end
+// its onModuleEnd gets (on_module_end_at) is sent those records alone, also
+// beside a run's own hooks, which still see every module and the whole
+// trace; and that a declaration with no selector, with one the engine cannot
+// use, or without the hook is refused.
+func TestPluginModuleEndAt(t *testing.T) {
+	rt := openHooks(t)
+	sent := map[string][]string{}
+	var trace map[string]any
+	call := func(_ context.Context, hook, _, site string, payload jsonval.Value) (jsonval.Value, error) {
+		sent[hook] = append(sent[hook], site)
+		if hook == "on_run_end" {
+			var m struct{ Trace map[string]any }
+			if err := json.Unmarshal(payload.Producer(), &m); err != nil {
+				t.Error(err)
+			}
+			trace = m.Trace
+		}
+		return jsonval.FromProducer([]byte(`{}`)), nil
+	}
+	decl := `{"on_module_end":true,"on_module_end_at":[{"flow":"f/h/main","module":"b"}],"on_run_end":true,"trace_detail":{"on_run_end":"summary"}}`
+	if err := rt.usePlugin(jsonval.FromProducer([]byte(decl)), call, time.Minute, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	var ended, steps int
+	for _, own := range []*Hooks{nil, {
+		OnModuleEnd: func(context.Context, RunHandle, Site, StepRecord) error { ended++; return nil },
+		OnRunEnd:    func(_ context.Context, tr *Trace) []Warning { steps = len(tr.Steps); return nil },
+	}} {
+		clear(sent)
+		res, err := rt.Run(context.Background(), "f/h/main", nil, RunOptions{Hooks: own})
+		if err != nil || res.Status != StatusSuccess {
+			t.Fatalf("%v %v", res, err)
+		}
+		if !slices.Equal(sent["on_module_end"], []string{"m:b"}) || len(sent["on_run_end"]) != 1 {
+			t.Errorf("sent %v, want one record, b's, and one run end", sent)
+		}
+		if _, ok := trace["steps"]; ok || trace["run"] != res.ID {
+			t.Errorf("the plugin's run end got %v, want the summary", trace)
+		}
+	}
+	if ended != 3 || steps != 3 {
+		t.Errorf("the run's own hooks got %d records and a trace of %d, want 3 of each", ended, steps)
+	}
+	for decl, want := range map[string]string{
+		`{"on_module_end":true,"on_module_end_at":[]}`:                                "no selector",
+		`{"on_module_end_at":[{"script":"f/x/s"}]}`:                                   "does not declare",
+		`{"on_module_end":true,"on_module_end_at":[{"flow":"f/h/main"}]}`:             "onModuleEndAt[0]",
+		`{"on_module_end":true,"on_module_end_at":[{"flow":"f/h/dup","module":"d"}]}`: "ambiguous_selector",
+	} {
+		if _, err := newPlugin(jsonval.FromProducer([]byte(decl)), rt.prog, nil, 0, func(string) {}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", decl, err, want)
+		}
+	}
+}
+
 // runID is a RunHandle with an id, for hooks called directly.
 type runID string
 
@@ -226,14 +352,28 @@ func TestPluginCallsHoldSettlement(t *testing.T) {
 
 // A run-end hook gets the trace its plugin declares (trace_detail): the
 // full trace by default, the run's own fields without its per-step parts
-// for summary, the run's id and status alone for none. A declaration
-// that names a hook it lacks, or a level that is not one, is refused.
+// for summary, the run's id and status alone for none. The summary has the
+// result of a run that failed or was canceled, its error, and of no other. A
+// declaration that names a hook it lacks, or a level that is not one, is
+// refused.
 func TestPluginTraceDetail(t *testing.T) {
 	prog := &ir.Program{Flows: map[string]*ir.Flow{}}
 	tr := &Trace{
 		RunID: "r1", Bundle: "b1", Status: "canceled", CancelCause: "deadline", Deviations: []string{"D21"},
 		Warnings: []Warning{{Code: "c", Message: "m"}},
-		Result:   jsonval.FromProducer([]byte(`{"big":"result"}`)),
+		Result:   jsonval.FromProducer([]byte(`{"big":"result"}`)), ResultNested: []string{"big"},
+	}
+	for status, has := range map[conformance.RunStatus]bool{
+		conformance.RunFailure: true, conformance.RunCanceled: true,
+		conformance.RunSuccess: false, conformance.RunSkipped: false, conformance.RunLatched: false, conformance.RunHalted: false,
+	} {
+		c := *tr
+		c.Status = status
+		m := traceSummaryJSON(&c)
+		_, result := m["result"]
+		if _, nested := m["result_nested"]; result != has || nested != has || shorten(&c, traceSummary).Result.IsZero() == has {
+			t.Errorf("%s: the summary has a result: %v, its nested keys: %v; want %v", status, result, nested, has)
+		}
 	}
 	full := map[string]any{}
 	for _, tc := range []struct {
@@ -242,7 +382,7 @@ func TestPluginTraceDetail(t *testing.T) {
 	}{
 		{"", nil},
 		{`"full"`, nil},
-		{`"summary"`, []string{"bundle", "cached", "cancel_cause", "deviations", "may_have_mutated", "module_state", "run", "shared_code", "status", "warnings"}},
+		{`"summary"`, []string{"bundle", "cached", "cancel_cause", "deviations", "may_have_mutated", "module_state", "result", "result_nested", "run", "shared_code", "status", "warnings"}},
 		{`"none"`, []string{"run", "status"}},
 	} {
 		decl := `{"on_run_end":true,"on_run_settled":true}`

@@ -946,6 +946,17 @@ func TestHarnessEnvSecretTrace(t *testing.T) {
 		strings.Contains(string(trace), secret) || !strings.Contains(string(trace), "failed with "+harness.SecretMask) {
 		t.Errorf("f/t/thrower: %s %s; want a failure whose result and trace hold the mask instead of the secret", res.Status, shownBytes(res.Result, secret))
 	}
+	// So does the error in the summary that a run-end hook may take.
+	var summary []byte
+	if _, err := rt.Run(context.Background(), "f/t/thrower", nil, RunOptions{Hooks: &Hooks{runEndDetail: traceSummary, OnRunEnd: func(_ context.Context, tr *Trace) []Warning {
+		summary, _ = json.Marshal(traceSummaryJSON(tr))
+		return nil
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(summary), secret) || !strings.Contains(string(summary), "failed with "+harness.SecretMask) {
+		t.Errorf("f/t/thrower's summary: %s; want its error with the mask instead of the secret", shownBytes(summary, secret))
+	}
 	res, err = rt.Run(context.Background(), "f/t/thrower", json.RawMessage(`{}`), RunOptions{Kind: KindScript})
 	if err != nil {
 		t.Fatal(err)

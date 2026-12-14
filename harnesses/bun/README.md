@@ -682,7 +682,7 @@ where it matches; the others see every module or every run.
 | `haltBefore`, `haltAfter` | `Selector[]` | Before a matching module's first attempt, or once it has its final outcome | End every run of the host there with status `halted` |
 | `writeCapable`, `beforeFirstWrite` | `Selector[]`, `(e: { run, site }) => void` | Before the first matching site launches in a run | Veto the write by throwing, which latches the run |
 | `fatalErrorNames` | `string[]` | When a module fails, in every module | Latch the run instead of retrying or continuing |
-| `onModuleStart`, `onModuleEnd` | `(e: { run, site }) => void`, `(e: { run, site, record: StepRecord }) => void` | At the start and end of every module | Observe |
+| `onModuleStart`, `onModuleEnd` | `(e: { run, site }) => void`, `(e: { run, site, record: StepRecord }) => void` | At the start and end of every module; `onModuleEndAt`, a `Selector[]`, narrows the ends ([below](#the-modules-whose-end-a-plugin-gets)) | Observe |
 | `invocationEnv` | `(e: { run, site, env }) => Record<string, string> \| void` | Before every invocation | Return the invocation's environment, or change `e.env` |
 | `onRunEnd` | `(t: Trace) => Warning[] \| RunEnd \| void` | Once a flow run's outcome is decided, however the run ended | Return warnings to add to the run, each `{ code, message }`. A `RunEnd`, `{ warnings?, answer? }`, also gives a flow run its answer ([The run-end answer](#the-run-end-answer)). |
 | `onRunSettled` | `(t: Trace) => void` | Once every invocation of the run has settled | Release what step code could still reach |
@@ -725,12 +725,37 @@ declare less in `traceDetail`:
 | `traceDetail.onRunEnd` or `.onRunSettled` | What the hook gets |
 |---|---|
 | `"full"`, the default | The whole `Trace` |
-| `"summary"` | A `TraceSummary`: the run's own fields, without the steps, child flows, spans, platform calls and the result |
+| `"summary"` | A `TraceSummary`: the run's own fields, without the steps, child flows, spans and platform calls. It has `result` only when the run's `status` is `"failure"` or `"canceled"`: the run's error |
 | `"none"` | A `TraceNone`: the run's id and status |
 
 A hook that declares less types its argument as `TraceSummary` or
 `TraceNone`. The declaration refuses a level for a hook that the plugin
 lacks, and a key or a level that does not exist.
+
+#### The modules whose end a plugin gets
+
+By default `onModuleEnd` gets the record of every module, and each record
+carries the module's arguments and result from the engine to the host. A
+plugin that reads few of them names those modules in `onModuleEndAt`, a
+list of [selectors](../../docs/glossary.md#selector). The engine then
+sends only their records:
+
+```ts
+export default {
+  onModuleEndAt: [{ flow: "f/orders/import", module: "save" }],
+  onModuleEnd: ({ site, record }) => keep(site.path, record.result),
+  // With what it needs kept above, onRunEnd can do without the steps.
+  traceDetail: { onRunEnd: "summary" },
+  onRunEnd: (trace) => report(trace.status),
+};
+```
+
+- A module that one selector matches is sent once, whatever the number of
+  selectors that match it: every iteration, branch and attempt of it, as
+  without the list.
+- The declaration refuses an empty list, and a list without `onModuleEnd`.
+  The engine refuses a selector that it refuses elsewhere.
+- The trace keeps every record, whatever the list names.
 
 #### The run-end answer
 

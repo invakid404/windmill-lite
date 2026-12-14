@@ -1043,9 +1043,11 @@ answered by a `host_reply`.
    calls of the run's steps included.
    - **Run-end trace detail.** The declaration's `trace_detail` may
      ask less for `on_run_end` or `on_run_settled`. `summary` is the
-     run's own fields, its warnings and deviations, without its result,
-     records, child flows, spans or platform calls. `none` is the run's
-     id and status.
+     run's own fields, its warnings and deviations, without its records,
+     child flows, spans or platform calls. It has the run's result only
+     when the run failed or was canceled: the result is then its error,
+     which says why. Any other result can be large, and the run's caller
+     gets it. `none` is the run's id and status.
    - The full trace stays the default, and a plugin that declares nothing
      gets it. It costs about 3 µs per KB for every run, written by the
      engine and parsed by the host, and is 2 to 4 KB per step. The engine
@@ -1054,6 +1056,14 @@ answered by a `host_reply`.
    - The engine refuses, with `plugin_mismatch`, a level for a hook the
      plugin does not declare, or a level other than `full`, `summary` or
      `none`.
+   - **The modules `on_module_end` is for.** Each `on_module_end` carries
+     a module's whole record, so by default every step's arguments and
+     result cross to the host once more. The declaration's
+     `on_module_end_at` is a list of selectors: the engine then sends the
+     call only for a module that one of them matches. The engine refuses,
+     with `plugin_mismatch`, an empty list, a list without
+     `on_module_end`, and a selector it refuses elsewhere. A filter in the
+     harness would save nothing, since the record has crossed by then.
 5. **The step API.** Step code reaches its run's latch and signal through
    `wl` on `globalThis` (H4, H5), which needs no import, so a script that
    guards it (`globalThis.wl?.latch(e)`) still runs on Windmill.

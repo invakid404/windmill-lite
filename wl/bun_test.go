@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -646,6 +647,63 @@ export default {
 	}
 	if len(tr.Spans) == 0 || tr.Deviations == nil {
 		t.Errorf("spans %v, deviations %v: want the run's timings and its (empty) deviations", tr.Spans, tr.Deviations)
+	}
+}
+
+// TestPluginModuleEndAtBun checks onModuleEndAt and a run end's summary on a
+// real TypeScript plugin: its onModuleEnd gets the record of the module it
+// names and of no other, whole, and its onRunEnd a trace without records.
+func TestPluginModuleEndAtBun(t *testing.T) {
+	bun := bunOrSkip(t)
+	out, runtimeDir := buildBundle(t, bun)
+	plugin := filepath.Join(t.TempDir(), "plugin.ts")
+	src := `const ends: unknown[] = [];
+export default {
+  onModuleEnd({ site, record }) { ends.push({ path: site.path, record }) },
+  onModuleEndAt: [{ flow: "f/t/trace", module: "b" }],
+  onRunEnd(trace) { return [{ code: "ts_ends", message: JSON.stringify({ keys: Object.keys(trace), ends }) }] },
+  traceDetail: { onRunEnd: "summary" },
+};
+`
+	if err := os.WriteFile(plugin, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, Plugin: plugin, Variables: map[string]Variable{"u/t/v": {Value: "first"}, "u/t/w": {Value: "other"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	res, err := rt.Run(context.Background(), "f/t/trace", nil, RunOptions{})
+	if err != nil || res.Status != StatusSuccess {
+		t.Fatalf("%v %v", res, err)
+	}
+	var got struct {
+		Keys []string
+		Ends []struct {
+			Path   string
+			Record json.RawMessage
+		}
+	}
+	for _, w := range res.Warnings {
+		if w.Code == "ts_ends" {
+			if err := json.Unmarshal([]byte(w.Message), &got); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(got.Ends) != 1 || got.Ends[0].Path != "m:b" || len(res.Trace.Steps) < 2 {
+		t.Fatalf("the plugin's onModuleEnd got %+v of %d modules; want m:b alone", got.Ends, len(res.Trace.Steps))
+	}
+	rec, ok := res.Trace.Step(mustSite(t, "m:b"))
+	if !ok {
+		t.Fatal("no record of m:b")
+	}
+	want, _ := json.Marshal(recordJSON(rec))
+	if same, err := jsonEqual(got.Ends[0].Record, want); err != nil || !same {
+		t.Errorf("m:b's record:\n  plugin %s\n  trace  %s", got.Ends[0].Record, want)
+	}
+	if slices.Contains(got.Keys, "steps") || slices.Contains(got.Keys, "result") || !slices.Contains(got.Keys, "may_have_mutated") {
+		t.Errorf("the plugin's onRunEnd got the fields %q, want the summary's", got.Keys)
 	}
 }
 
