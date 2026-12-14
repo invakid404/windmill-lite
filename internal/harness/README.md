@@ -61,6 +61,7 @@ the code.
 | `pool.go` | `Pool`: routing, lag, the cap, tainting and recycling, recycle triggers, the bound on live processes, replacement, `Close` |
 | `util.go` | The log tail, diagnostics lines and the kill-line budget, the recent settled invocations, the `serial` call queue, the stdout and stderr line writer, signal names |
 | `secrets.go` | `Secrets`, `NewSecrets`, `SecretMask`: the masking of a host's secret environment entries |
+| `screen.go` | The search that passes over a JSON value that cannot hold a secret, so that masking does not decode it |
 | `timings.go` | `SetTimesHook`, `InvocationTimes`: each invocation's clock readings, for benchmarks |
 | `doc.go` | The package comment |
 
@@ -388,8 +389,16 @@ masked with all of that mask. A long line's part is read after the end of
 what went out before it, as masked. After 32 rounds the text, or the
 part, is masked whole.
 
-They mask the text that the engine takes from the process and passes on
-as text of its own:
+`MaskJSON` reads a value in several spellings, as written, compact, stored
+and each string as decoded, which costs many times the value's size in
+time and memory. Most values hold no secret, so it first searches the
+value's bytes for a fragment of each secret, which any of those readings
+would show there. Without one, the value comes back as it is, not decoded.
+A value that has one is read in full. So is every value when a secret has
+no such fragment, as a number or a few hexadecimal digits have none.
+
+The `Secrets` mask the text that the engine takes from the process and
+passes on as text of its own:
 
 - its output lines, before they are forwarded or kept for errors. A line
   past 64 KiB goes in parts, each ending before the first secret or escape
@@ -1180,6 +1189,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 |---|---|---|
 | `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). A false or null `process_only` capability is absent, and a wrong type refused (`TestHelloProcessOnlyFalseIsAbsent`). | |
 | `secrets_test.go` | A line past 64 KiB goes out in parts that hold no piece of a secret (`TestLineWriterCutsNoSecret`). The cases: a secret cut in two where a part must go, and a secret that ends there while a longer one that starts with it goes on. Also a percent-encoded secret cut after an escape, inside one and after its `%` | |
+| `screen_test.go` | The search that spares `MaskJSON` a value with no secret. `TestScreenClearsNoSecret` compares it with the full masking on random secrets and values from a fixed seed; `TestScreenSpellings` goes through the spellings of a secret one by one; `TestScreenNeedsAFragment` checks the secrets that allow no search; `TestMaskJSONClearsWithoutDecoding` bounds the memory for a value with none | |
 | `args_test.go` | `scriptArgs`: the two internal keys dropped, a key written with an escape included, every other member's raw text and place kept. Arguments with nothing to drop, or that are not an object, stay unchanged | |
 | `conn_test.go` | The writer's ordering rules, the barrier behind open run streams (with a `pong` still overtaking them), and the exchange matcher. `TestFlushWritesTheFrameItself` and `TestFlushKeepsFramesWholeAndInOrder` (a sender's own write, under `-race`, on a 4 KiB socket buffer) | |
 | `host_test.go` | A host on a socketpair: the handshake's parent check, a host gone before its hello, runs and their invocations, `run_cancel`, a lost host (also with a gap, `hostLostGap`), the watchdog, and the 502 for a bad platform answer | |
