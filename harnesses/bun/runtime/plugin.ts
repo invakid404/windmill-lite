@@ -122,8 +122,10 @@ export type Trace = {
 };
 
 /** A run's trace without its per-step parts: what a run-end hook that
- * declares "summary" gets (traceDetail). */
-export type TraceSummary = Omit<Trace, "result" | "result_nested" | "steps" | "children" | "spans" | "platform_calls">;
+ * declares "summary" gets (traceDetail). It has result, and result_nested,
+ * only for a run whose status is "failure" or "canceled": the run's error,
+ * with result_origin set, or what the flow's failure module returned. */
+export type TraceSummary = Omit<Trace, "steps" | "children" | "spans" | "platform_calls">;
 
 /** What a run-end hook that declares "none" gets (traceDetail). */
 export type TraceNone = Pick<Trace, "run" | "status">;
@@ -175,6 +177,11 @@ export type Plugin = {
   /** H6: observers of every module. */
   onModuleStart?: (e: { run: string; site: Site }) => MaybePromise<void>;
   onModuleEnd?: (e: { run: string; site: Site; record: StepRecord }) => MaybePromise<void>;
+  /** H6: the modules whose end onModuleEnd gets, those that one of these
+   * selectors matches; every module when absent. The engine sends a
+   * module's whole record for each call, so a hook that reads few modules
+   * names them here. */
+  onModuleEndAt?: Selector[];
   /** H12: returns the invocation's environment, or changes e.env and
    * returns nothing. */
   invocationEnv?: (e: { run: string; site: Site; env: Record<string, string> }) => MaybePromise<Record<string, string> | void>;
@@ -285,6 +292,11 @@ export function declaration(p: Plugin): Record<string, unknown> {
     if (p[key] === undefined) continue;
     fn(key, p[key]);
     d[name] = true;
+  }
+  if (p.onModuleEndAt !== undefined) {
+    if (!Array.isArray(p.onModuleEndAt) || p.onModuleEndAt.length === 0) throw new Error("windmill-lite plugin: onModuleEndAt is a list of at least one selector");
+    if (p.onModuleEnd === undefined) throw new Error("windmill-lite plugin: onModuleEndAt without onModuleEnd");
+    d.on_module_end_at = p.onModuleEndAt.map((s, i) => selector(`onModuleEndAt[${i}]`, s));
   }
   if (p.traceDetail !== undefined) {
     if (!p.traceDetail || typeof p.traceDetail !== "object") throw new Error("windmill-lite plugin: traceDetail is an object");

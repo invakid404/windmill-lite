@@ -116,6 +116,130 @@ func TestHooksInterceptRewriteObserve(t *testing.T) {
 	}
 }
 
+// TestHooksModuleEndAt checks that OnModuleEndAt narrows OnModuleEnd (H6) to
+// the modules its selectors match, iterations included, and nothing else:
+// the other hooks, the trace and the run's status stay as they are, an
+// error latches the run only where the hook is called, and a selector is
+// checked as every other is.
+func TestHooksModuleEndAt(t *testing.T) {
+	rt := openHooks(t)
+	one := Selector{Flow: "f/h/loop", Module: module("", "y").Module, Iterations: []int{1}}
+	for _, tc := range []struct {
+		name, flow string
+		at         []Selector
+		want       []string
+	}{
+		{"every module", "f/h/main", nil, []string{"m:a", "m:b", "m:c"}},
+		{"an empty list is every module", "f/h/main", []Selector{}, []string{"m:a", "m:b", "m:c"}},
+		{"two modules", "f/h/main", []Selector{module("f/h/main", "c"), module("f/h/main", "a")}, []string{"m:a", "m:c"}},
+		{"a module twice is called once", "f/h/main", []Selector{module("f/h/main", "a"), module("f/h/main", "a")}, []string{"m:a"}},
+		{"another flow's module", "f/h/main", []Selector{module("f/h/loop", "x")}, nil},
+		{"a container and one iteration", "f/h/loop", []Selector{module("f/h/loop", "l"), one}, []string{"m:l", "m:l/i:1/m:y"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var started int
+			var ended []string
+			res, err := rt.Run(context.Background(), tc.flow, nil, RunOptions{Hooks: &Hooks{
+				OnModuleStart: func(context.Context, RunHandle, Site) error {
+					mu.Lock()
+					defer mu.Unlock()
+					started++
+					return nil
+				},
+				OnModuleEnd: func(_ context.Context, _ RunHandle, s Site, rec StepRecord) error {
+					mu.Lock()
+					defer mu.Unlock()
+					if rec.Site.String() != s.Path.String() || rec.Result.IsZero() {
+						t.Errorf("%s: the record %+v is not the site's", s.Path, rec)
+					}
+					ended = append(ended, s.Path.String())
+					return nil
+				},
+				OnModuleEndAt: tc.at,
+			}})
+			if err != nil || res.Status != StatusSuccess {
+				t.Fatalf("%v %v", res, err)
+			}
+			slices.Sort(ended)
+			if !slices.Equal(ended, tc.want) {
+				t.Errorf("ended %q, want %q", ended, tc.want)
+			}
+			if started != len(res.Trace.Steps) || started < 3 {
+				t.Errorf("%d modules started, %d records: want every module in both", started, len(res.Trace.Steps))
+			}
+		})
+	}
+	stop := errors.New("stop here")
+	res, err := rt.Run(context.Background(), "f/h/main", nil, RunOptions{Hooks: &Hooks{
+		OnModuleEnd:   func(context.Context, RunHandle, Site, StepRecord) error { return stop },
+		OnModuleEndAt: []Selector{module("f/h/main", "b")},
+	}})
+	if err != nil || res.Status != StatusLatched || !errors.Is(res.Latched, stop) {
+		t.Fatalf("%v %v: want the run latched", res, err)
+	}
+	if _, ok := res.Trace.Step(conformance.SitePath{}.Child(conformance.Module("b"))); !ok {
+		t.Error("the run latched before b, whose end alone the hook gets")
+	}
+	if _, err := rt.Run(context.Background(), "f/h/dup", nil, RunOptions{Hooks: &Hooks{OnModuleEndAt: []Selector{module("f/h/dup", "d")}}}); !errors.Is(err, ErrAmbiguousSelector) {
+		t.Errorf("%v; want an ambiguous selector refused", err)
+	}
+}
+
+// TestHooksTraceDetail checks that a run-end hook whose detail is the
+// summary gets a trace without the per-step parts, with the error of a run
+// that failed and no other result, while the run's own trace and the other
+// run-end hook of the same run, which takes the full trace, keep everything.
+func TestHooksTraceDetail(t *testing.T) {
+	rt := openHooks(t)
+	fail := []Interceptor{{Selector: module("f/h/main", "c"), Static: nil, Func: func(context.Context, Call) (Outcome, bool, error) {
+		return Outcome{Failed: true, Result: json.RawMessage(`{"name":"Boom","message":"no"}`)}, true, nil
+	}}}
+	for _, tc := range []struct {
+		name      string
+		intercept []Interceptor
+		status    string
+		result    string
+	}{
+		{"success", nil, StatusSuccess, ""},
+		{"failure", fail, StatusFailure, "Boom"},
+	} {
+		for _, at := range []string{"end", "settled"} {
+			t.Run(tc.name+" "+at, func(t *testing.T) {
+				var end *Trace
+				settledWith := make(chan *Trace, 1)
+				h := &Hooks{
+					Intercept:    tc.intercept,
+					OnRunEnd:     func(_ context.Context, tr *Trace) []Warning { end = tr; return nil },
+					OnRunSettled: func(tr *Trace) { settledWith <- tr },
+				}
+				if at == "end" {
+					h.runEndDetail = traceSummary
+				} else {
+					h.runSettledDetail = traceSummary
+				}
+				res, err := rt.Run(context.Background(), "f/h/main", json.RawMessage(`{"in":1}`), RunOptions{Hooks: h})
+				if err != nil || string(res.Status) != tc.status {
+					t.Fatalf("%v %v", res, err)
+				}
+				short, full := end, <-settledWith
+				if at == "settled" {
+					short, full = full, short
+				}
+				if len(short.Steps)+len(short.Children)+len(short.Spans)+len(short.PlatformCalls) != 0 || short.RunID != res.ID || short.Status != res.Trace.Status {
+					t.Errorf("the summary is %+v", short)
+				}
+				if got := string(short.Result.Producer()); (tc.result == "") != short.Result.IsZero() || !strings.Contains(got, tc.result) {
+					t.Errorf("the summary's result is %q, want %q in it", got, tc.result)
+				}
+				if len(full.Steps) != 3 || full.Result.IsZero() || len(res.Trace.Steps) != 3 || res.Trace.Result.IsZero() {
+					t.Errorf("the other hook got %d records, the run returned %d: want the whole trace in both", len(full.Steps), len(res.Trace.Steps))
+				}
+			})
+		}
+	}
+}
+
 // H8: haltBefore ends the run halted before a matching module starts, and
 // haltAfter once it has its final outcome. A hook's error and a Latch end
 // the run latched with it (H5). Interception narrowed to an iteration

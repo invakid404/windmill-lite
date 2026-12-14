@@ -262,7 +262,7 @@ A `RunRequest` holds:
 | `identity`, `resources`, `variables` | The run's own workspace and user, and its own values by path ([H13](0008-host-hooks.md#the-hooks)), in place of the runtime's |
 | `hooks` | The broker id of the host's hooks service, and the hooks that it answers for this run ([Hooks across the plugin boundary](#hooks-across-the-plugin-boundary)) |
 | `pin`, `limits` | Whether the run keeps one harness process, and its own limits ([Process affinity and limits](#process-affinity-and-limits)) |
-| `trace` | How much of the trace the result carries: `none` (the default), `summary` or `full`, the levels of a host plugin's run-end hooks |
+| `trace` | How much of the trace the result carries: `none` (the default), `summary` or `full`, the levels of a host plugin's run-end hooks ([0004](0004-harness-protocol.md)) |
 
 A `RunResult` holds:
 

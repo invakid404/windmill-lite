@@ -74,6 +74,7 @@ type pluginDecl struct {
 	FatalErrorNames  []string   `json:"fatal_error_names"`
 	OnModuleStart    bool       `json:"on_module_start"`
 	OnModuleEnd      bool       `json:"on_module_end"`
+	OnModuleEndAt    []Selector `json:"on_module_end_at"`
 	InvocationEnv    bool       `json:"invocation_env"`
 	OnRunEnd         bool       `json:"on_run_end"`
 	OnRunSettled     bool       `json:"on_run_settled"`
@@ -155,6 +156,16 @@ func newPlugin(decl jsonval.Value, prog *ir.Program, call hostCaller, timeout ti
 		if err := check(fmt.Sprintf("writeCapable[%d]", i), s); err != nil {
 			return nil, err
 		}
+	}
+	for i, s := range p.decl.OnModuleEndAt {
+		if err := check(fmt.Sprintf("onModuleEndAt[%d]", i), s); err != nil {
+			return nil, err
+		}
+	}
+	if at := p.decl.OnModuleEndAt; at != nil && len(at) == 0 {
+		return nil, errors.New("the host plugin's on_module_end_at has no selector")
+	} else if at != nil && !p.decl.OnModuleEnd {
+		return nil, errors.New("the host plugin's on_module_end_at names modules for on_module_end, which it does not declare")
 	}
 	declared := map[string]bool{"on_run_end": p.decl.OnRunEnd, "on_run_settled": p.decl.OnRunSettled}
 	for _, hook := range slices.Sorted(maps.Keys(p.decl.TraceDetail)) {
@@ -303,6 +314,7 @@ func (p *plugin) goHooks() *Hooks {
 		}
 	}
 	if p.decl.OnModuleEnd {
+		h.OnModuleEndAt = p.decl.OnModuleEndAt
 		h.OnModuleEnd = func(ctx context.Context, run RunHandle, site Site, rec StepRecord) error {
 			return p.do(ctx, "on_module_end", run.ID(), &site, map[string]any{"record": recordJSON(rec)}, nil)
 		}
@@ -323,6 +335,7 @@ func (p *plugin) goHooks() *Hooks {
 			return nil
 		}
 	}
+	h.runEndDetail, h.runSettledDetail = p.decl.TraceDetail["on_run_end"], p.decl.TraceDetail["on_run_settled"]
 	if p.decl.OnRunEnd {
 		h.OnRunEnd = func(ctx context.Context, t *Trace) []Warning {
 			var r struct {
@@ -598,12 +611,38 @@ func (p *plugin) tracePayload(hook string, t *Trace) map[string]any {
 	return map[string]any{"trace": traceJSON(t)}
 }
 
+// shorten is t without what detail leaves out of a run-end hook's payload
+// (tracePayload): its records, child flows, spans and platform calls for
+// summary and none, and its result where the payload has none. t itself is
+// not changed.
+func shorten(t *Trace, detail string) *Trace {
+	if detail != traceSummary && detail != traceNone {
+		return t
+	}
+	c := *t
+	c.Steps, c.Children, c.Spans, c.PlatformCalls = nil, nil, nil, nil
+	if detail == traceNone || !summarizesResult(t) {
+		c.Result = jsonval.Value{}
+	}
+	return &c
+}
+
+// summarizesResult reports whether the summary of t has its result: that
+// of a run that failed or was canceled, so that a hook can say why without
+// the full trace. It is the run's error, or what the flow's failure module
+// returned. A successful run's result can be large, and the run's caller
+// gets it.
+func summarizesResult(t *Trace) bool {
+	return t.Status == conformance.RunFailure || t.Status == conformance.RunCanceled
+}
+
 // traceSummaryJSON is a run's trace without its per-step parts: the run's
 // own fields (its id, bundle, module state, shared code, status, the
 // origin of its result, whether it may have mutated, whether it was
 // cached, its latch, the cause of its cancellation), its warnings and its
-// deviations; not its result, its records, its child flows, its spans or
-// its platform calls.
+// deviations, and the result of a run that failed or was canceled
+// (summarizesResult); not any other result, its records, its child flows,
+// its spans or its platform calls.
 func traceSummaryJSON(t *Trace) map[string]any {
 	ws := []any{}
 	for _, w := range t.Warnings {
@@ -622,7 +661,20 @@ func traceSummaryJSON(t *Trace) map[string]any {
 	if t.CancelCause != "" {
 		m["cancel_cause"] = t.CancelCause
 	}
+	if summarizesResult(t) {
+		addResult(m, t)
+	}
 	return m
+}
+
+// addResult adds t's result to m, the payload of its trace, if it has one.
+func addResult(m map[string]any, t *Trace) {
+	if r := payloadText(t.Result); r != nil {
+		m["result"] = r
+	}
+	if len(t.ResultNested) > 0 {
+		m["result_nested"] = t.ResultNested
+	}
 }
 
 // traceJSON is a run's trace as onRunEnd and onRunSettled see it by
@@ -657,12 +709,7 @@ func traceJSON(t *Trace) map[string]any {
 		calls = append(calls, e)
 	}
 	m["steps"], m["children"], m["spans"], m["platform_calls"] = steps, children, spans, calls
-	if r := payloadText(t.Result); r != nil {
-		m["result"] = r
-	}
-	if len(t.ResultNested) > 0 {
-		m["result_nested"] = t.ResultNested
-	}
+	addResult(m, t)
 	return m
 }
 
@@ -702,9 +749,9 @@ func (rt *Runtime) withPlugin(h *Hooks, rd *harness.RunData) *Hooks {
 
 // mergeHooks are a's hooks followed by b's: interceptions, rewrites, halts,
 // write-capable selectors and fatal names in that order (the first
-// matching interception answers), and both observers, first-write
-// signals (a veto from either vetoes), environment hooks and run-end
-// hooks, a's first.
+// matching interception answers), and both observers, each at the modules
+// it observes, first-write signals (a veto from either vetoes),
+// environment hooks and run-end hooks, a's first.
 func mergeHooks(a, b *Hooks) *Hooks {
 	m := &Hooks{
 		Intercept:       slices.Concat(a.Intercept, b.Intercept),
@@ -713,20 +760,22 @@ func mergeHooks(a, b *Hooks) *Hooks {
 		HaltAfter:       slices.Concat(a.HaltAfter, b.HaltAfter),
 		WriteCapable:    slices.Concat(a.WriteCapable, b.WriteCapable),
 		FatalErrorNames: slices.Concat(a.FatalErrorNames, b.FatalErrorNames),
+		OnModuleEndAt:   slices.Concat(a.OnModuleEndAt, b.OnModuleEndAt),
 	}
 	m.OnModuleStart = both(a.OnModuleStart, b.OnModuleStart)
 	m.BeforeFirstWrite = both(a.BeforeFirstWrite, b.BeforeFirstWrite)
 	if a.OnModuleEnd != nil || b.OnModuleEnd != nil {
 		m.OnModuleEnd = func(ctx context.Context, r RunHandle, s Site, rec StepRecord) error {
-			for _, f := range []func(context.Context, RunHandle, Site, StepRecord) error{a.OnModuleEnd, b.OnModuleEnd} {
-				if f != nil {
-					if err := f(ctx, r, s, rec); err != nil {
+			for _, h := range []*Hooks{a, b} {
+				if h.observesEnd(s) {
+					if err := h.OnModuleEnd(ctx, r, s, rec); err != nil {
 						return err
 					}
 				}
 			}
 			return nil
 		}
+		m.endEverywhere = a.observesEveryEnd() || b.observesEveryEnd()
 	}
 	if a.InvocationEnv != nil || b.InvocationEnv != nil {
 		m.InvocationEnv = func(ctx context.Context, r RunHandle, s Site, env map[string]string) error {
@@ -750,8 +799,10 @@ func mergeHooks(a, b *Hooks) *Hooks {
 			}
 			return ws
 		}
+		m.runEndDetail = widest(a.OnRunEnd != nil, a.runEndDetail, b.OnRunEnd != nil, b.runEndDetail)
 	}
 	if a.OnRunSettled != nil || b.OnRunSettled != nil {
+		m.runSettledDetail = widest(a.OnRunSettled != nil, a.runSettledDetail, b.OnRunSettled != nil, b.runSettledDetail)
 		m.OnRunSettled = func(t *Trace) {
 			for _, f := range []func(*Trace){a.OnRunSettled, b.OnRunSettled} {
 				if f != nil {
@@ -761,6 +812,19 @@ func mergeHooks(a, b *Hooks) *Hooks {
 		}
 	}
 	return m
+}
+
+// widest is the trace detail that serves two run-end hooks, each if it is
+// there: the only one's, the one they share, or else the full trace, of
+// which each hook takes its own part.
+func widest(aThere bool, a string, bThere bool, b string) string {
+	switch {
+	case !bThere || a == b:
+		return a
+	case !aThere:
+		return b
+	}
+	return ""
 }
 
 // both chains two observers of one shape, a's first, stopping at an error.

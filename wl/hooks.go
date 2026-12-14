@@ -101,6 +101,9 @@ type Hooks struct {
 	// and iterations included; OnModuleEnd gets the site's record.
 	OnModuleStart func(ctx context.Context, run RunHandle, site Site) error
 	OnModuleEnd   func(ctx context.Context, run RunHandle, site Site, rec StepRecord) error
+	// OnModuleEndAt narrows OnModuleEnd to the modules that one of these
+	// selectors matches. Empty, it observes every module.
+	OnModuleEndAt []Selector
 	// InvocationEnv (H12) sets or deletes variables of the job environment
 	// of each invocation, before it runs (ADR 0007).
 	InvocationEnv func(ctx context.Context, run RunHandle, site Site, env map[string]string) error
@@ -134,6 +137,26 @@ type Hooks struct {
 	// is a deviation the trace records ("H7"), because Windmill has no such
 	// rule (FX-28).
 	FatalErrorNames []string
+
+	// runEndDetail and runSettledDetail are how much of the trace OnRunEnd
+	// and OnRunSettled read, as a host plugin declares it (trace_detail),
+	// so that the rest of it is never masked for them. Empty is the full
+	// trace.
+	runEndDetail, runSettledDetail string
+	// endEverywhere says that OnModuleEnd observes every module whatever
+	// OnModuleEndAt holds: merged hooks (mergeHooks) of which one does. The
+	// selectors stay, so that each is still checked.
+	endEverywhere bool
+}
+
+// observesEnd reports whether OnModuleEnd is called at s.
+func (h *Hooks) observesEnd(s Site) bool {
+	return h.OnModuleEnd != nil && (h.observesEveryEnd() || anyMatch(h.OnModuleEndAt, s))
+}
+
+// observesEveryEnd reports whether OnModuleEnd is called at every module.
+func (h *Hooks) observesEveryEnd() bool {
+	return h.OnModuleEnd != nil && (h.endEverywhere || len(h.OnModuleEndAt) == 0)
 }
 
 // FatalError is the latch of a module that failed with one of
@@ -269,6 +292,11 @@ func engineHooks(h *Hooks, prog *ir.Program) (*hooks, error) {
 	}
 	for i, s := range h.WriteCapable {
 		if err := check(fmt.Sprintf("Hooks.WriteCapable[%d]", i), s); err != nil {
+			return nil, err
+		}
+	}
+	for i, s := range h.OnModuleEndAt {
+		if err := check(fmt.Sprintf("Hooks.OnModuleEndAt[%d]", i), s); err != nil {
 			return nil, err
 		}
 	}
@@ -511,7 +539,7 @@ func (x *hooks) OnModuleStart(ctx context.Context, r engine.Run, s engine.Site) 
 }
 
 func (x *hooks) OnModuleEnd(ctx context.Context, r engine.Run, s engine.Site, rec engine.StepRecord) error {
-	if x.h.OnModuleEnd == nil {
+	if !x.h.observesEnd(s) {
 		return nil
 	}
 	return x.h.OnModuleEnd(ctx, r, s, maskRecord(x.secrets, rec))
@@ -529,7 +557,7 @@ func (x *hooks) OnRunEnd(ctx context.Context, t *engine.Trace) []engine.Warning 
 		x.endCalls()
 		return nil
 	}
-	c := maskTrace(x.secrets, x.withCalls(t))
+	c := maskTrace(x.secrets, shorten(x.withCalls(t), x.h.runEndDetail))
 	runIDs.Store(c, t.RunID)
 	defer runIDs.Delete(c)
 	return x.h.OnRunEnd(ctx, c)
@@ -537,7 +565,7 @@ func (x *hooks) OnRunEnd(ctx context.Context, t *engine.Trace) []engine.Warning 
 
 func (x *hooks) OnRunSettled(t *engine.Trace) {
 	if x.h.OnRunSettled != nil {
-		c := maskTrace(x.secrets, x.withCalls(t))
+		c := maskTrace(x.secrets, shorten(x.withCalls(t), x.h.runSettledDetail))
 		runIDs.Store(c, t.RunID)
 		defer runIDs.Delete(c)
 		if x.pin != nil {

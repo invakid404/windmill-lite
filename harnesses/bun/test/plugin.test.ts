@@ -41,6 +41,19 @@ describe("declaration", () => {
     expect(() => declaration({ onRunEnd: () => [], traceDetail: { onRunSettled: "none" } })).toThrow("without onRunSettled");
   });
 
+  test("declares the modules whose end onModuleEnd gets", () => {
+    const onModuleEnd = () => undefined;
+    expect(declaration({ onModuleEnd, onModuleEndAt: [{ flow: "f/x", module: "a", extra: 1 } as never, { script: "f/x/b" }] })).toEqual({
+      on_module_end: true,
+      on_module_end_at: [{ flow: "f/x", module: "a" }, { script: "f/x/b" }],
+    });
+    expect(declaration({ onModuleEnd, onModuleEndAt: undefined })).toEqual({ on_module_end: true });
+    expect(() => declaration({ onModuleEnd, onModuleEndAt: [] })).toThrow("at least one selector");
+    expect(() => declaration({ onModuleEnd, onModuleEndAt: { script: "s" } as never })).toThrow("at least one selector");
+    expect(() => declaration({ onModuleEnd, onModuleEndAt: ["s"] as never })).toThrow("onModuleEndAt[0]: a selector is an object");
+    expect(() => declaration({ onModuleEndAt: [{ script: "s" }] })).toThrow("without onModuleEnd");
+  });
+
   test("refuses an interception with both or neither of static and fn, and a hook that is no function", () => {
     expect(() => declaration({ intercept: [{ selector: { script: "s" }, static: 1, fn: () => undefined }] })).toThrow("exactly one");
     expect(() => declaration({ intercept: [{ selector: { script: "s" } }] })).toThrow("exactly one");
