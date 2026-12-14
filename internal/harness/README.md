@@ -397,8 +397,8 @@ would show there. Without one, the value comes back as it is, not decoded.
 A value that has one is read in full. So is every value when a secret has
 no such fragment, as a number or a few hexadecimal digits have none.
 
-They mask the text that the engine takes from the process and passes on
-as text of its own:
+The `Secrets` mask the text that the engine takes from the process and
+passes on as text of its own:
 
 - its output lines, before they are forwarded or kept for errors. A line
   past 64 KiB goes in parts, each ending before the first secret or escape
