@@ -53,6 +53,9 @@ type Secrets struct {
 	// structure, so that it can span the strings of a JSON text written
 	// with spaces between them.
 	structural bool
+	// screen passes over the JSON texts that cannot hold a secret, or is nil
+	// when the secrets allow no such check.
+	screen *screen
 }
 
 // NewSecrets returns the Secrets of values, leaving out empty values and
@@ -90,7 +93,7 @@ func NewSecrets(values []string) *Secrets {
 	}
 	slices.SortStableFunc(olds, func(a, b string) int { return len(b) - len(a) })
 	structural := slices.ContainsFunc(olds, func(o string) bool { return strings.ContainsAny(o, "\",:[]{}") })
-	return &Secrets{olds: olds, longest: len(olds[0]), docs: docs, structural: structural}
+	return &Secrets{olds: olds, longest: len(olds[0]), docs: docs, structural: structural, screen: newScreen(olds, docs)}
 }
 
 // decodeValue decodes exactly one JSON value, with json.Number for
@@ -587,7 +590,7 @@ var maskRounds = 32
 // so that its own edges are read too. After maskRounds rounds the parts
 // still active are masked by guard.
 func (s *Secrets) maskJSON(text []byte, pointers []string) ([]byte, bool) {
-	if s == nil || len(text) == 0 {
+	if s == nil || len(text) == 0 || s.screen.clears(text) {
 		return text, false
 	}
 	out, found, up := s.maskOnce(text, pointers, false)
