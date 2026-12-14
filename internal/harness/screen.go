@@ -20,7 +20,7 @@ import (
 //     few at its start that can be the end of an escape, such as the n of
 //     \n. So the rest of it (core) is in the string as decoded.
 //   - Where the string as decoded shows the secret through %XX escapes, the
-//     whole fragment is there once they are decoded (around).
+//     whole fragment is there once they are decoded (decodePercent).
 //
 // The text as written holds what its strings decode to, but where an escape
 // spells a character that a fragment, or a %XX escape, can hold (chars).
@@ -28,6 +28,9 @@ import (
 type screen struct {
 	fragments []fragment
 	chars     [128]bool
+	// spelled are the characters of the fragments, which a %XX escape must
+	// spell one of for a fragment to show only once decoded.
+	spelled [256]bool
 }
 
 // fragment is a piece of a secret that screen looks for: text, and core,
@@ -41,6 +44,7 @@ type fragment struct {
 // documents, docs, or nil when one of them has no fragment to look for.
 func newScreen(olds []string, docs []any) *screen {
 	c := &screen{}
+	seen := map[string]bool{}
 	add := func(texts ...string) bool {
 		var best fragment
 		for _, t := range texts {
@@ -51,7 +55,8 @@ func newScreen(olds []string, docs []any) *screen {
 		if len(best.core) == 0 {
 			return false
 		}
-		if !slices.ContainsFunc(c.fragments, func(f fragment) bool { return bytes.Equal(f.text, best.text) }) {
+		if !seen[string(best.text)] {
+			seen[string(best.text)] = true
 			c.fragments = append(c.fragments, best)
 		}
 		return true
@@ -73,7 +78,7 @@ func newScreen(olds []string, docs []any) *screen {
 	}
 	for _, f := range c.fragments {
 		for _, b := range f.text {
-			c.chars[b] = true
+			c.chars[b], c.spelled[b] = true, true
 		}
 	}
 	return c
@@ -141,50 +146,40 @@ func (c *screen) clears(text []byte) bool {
 			return false
 		}
 	}
+	dec := c.decodePercent(text)
+	return dec == nil || !slices.ContainsFunc(c.fragments, func(f fragment) bool { return bytes.Contains(dec, f.text) })
+}
+
+// decodePercent returns text with each %XX escape that spells a character of
+// a fragment replaced by that character, or nil when it has none. Every
+// other escape stays as written, and only parts the text.
+func (c *screen) decodePercent(text []byte) []byte {
+	var out []byte
+	last := 0
 	for i := 0; ; {
 		j := bytes.IndexByte(text[i:], '%')
-		if j < 0 {
-			return true
+		if j < 0 || i+j+2 >= len(text) {
+			break
 		}
 		i += j
-		d, size := percentChar(text[i:])
-		if size == 3 && slices.ContainsFunc(c.fragments, func(f fragment) bool { return f.around(text, i, d) }) {
-			return false
-		}
-		i += size
-	}
-}
-
-// around reports whether the fragment is in text, its %XX escapes decoded,
-// with the escape at text[i], which spells d, as the first escape in it.
-func (f fragment) around(text []byte, i int, d byte) bool {
-	for k, b := range f.text {
-		if b != d || !bytes.HasSuffix(text[:i], f.text[:k]) {
+		if !isHex(text[i+1]) || !isHex(text[i+2]) {
+			i++
 			continue
 		}
-		rest, n := text[i:], k
-		for ; n < len(f.text) && len(rest) > 0; n++ {
-			b, size := percentChar(rest)
-			if b != f.text[n] {
-				break
+		char := unhex(text[i+1])<<4 | unhex(text[i+2])
+		i += 3
+		if c.spelled[char] {
+			if out == nil {
+				out = make([]byte, 0, len(text))
 			}
-			rest = rest[size:]
-		}
-		if n == len(f.text) {
-			return true
+			out = append(append(out, text[last:i-3]...), char)
+			last = i
 		}
 	}
-	return false
-}
-
-// percentChar returns the first byte of text, which is not empty, as it
-// reads with its %XX escapes decoded (decodeEscapes), and how many bytes
-// spell it.
-func percentChar(text []byte) (byte, int) {
-	if text[0] == '%' && len(text) > 2 && isHex(text[1]) && isHex(text[2]) {
-		return unhex(text[1])<<4 | unhex(text[2]), 3
+	if out == nil {
+		return nil
 	}
-	return text[0], 1
+	return append(out, text[last:]...)
 }
 
 // decodeChars returns the JSON text with each escape that spells one of

@@ -167,10 +167,21 @@ func TestScreenSpellings(t *testing.T) {
 		{"from the letter of an escape that only the compact text has", "nsynth-8b", `"` + b + `u000asynth-8b"`},
 		{"from an escape that only the compact text has", "u2028synth", `"` + b + "t\u2028synth\""},
 		{"from the digits of one", "28synth", `"` + b + "t\u2028synth\""},
+		{"from the b of an escape that only the compact text has", "bsynth", `"` + b + `u0008synth"`},
+		{"from its f", "fsynth", `"` + b + `u000csynth"`},
+		{"from its r", "rsynth", `"` + b + `u000dsynth"`},
+		{"from its t", "tsynth", `"` + b + `u0009synth"`},
+		{"from a digit that only the compact text writes as a small letter", "esynth", `"` + b + `u001Esynth"`},
+		{"from a digit that only the text as written has as a capital", "Fs/ynth", `"` + b + `u002Fs/ynth"`},
+		{"after an escaped backslash, which starts no escape", b + "u0041zz", `"` + b + b + `u0041z%7A"`},
 		{"percent-encoded", "synth-8b", `"%73ynth-8b"`},
+		{"percent-encoded, a small letter of it escaped", "k/synth", `"k%2` + b + `u0066synth"`},
+		{"percent-encoded with a small letter", "k/synth", `"k%2fsynth"`},
 		{"percent-encoded after the first character", "ssynth-8b", `"ss%79n%74h-8b"`},
 		{"percent-encoded, the escape itself escaped", "synth-8b", `"` + b + `u002573ynth-8b"`},
 		{"percent-encoded, its digits escaped", "synth-8b", `"%` + b + `u0037` + b + `u0033ynth-8b"`},
+		{"around a quote", `synth"x`, `"synth` + b + `"x"`},
+		{"around a tab", "synth\tx", `"synth` + b + `tx"`},
 		{"quoted inside a string", `a"synth`, `"a` + b + b + b + `"synth"`},
 		{"one line of two", "synth-1\nsynth-2", `"synth-2"`},
 		{"a document in another spelling", `{"id":1,"key":"synth"}`, `{ "key" : "s` + b + `u0079nth", "id" : 1.0 }`},
@@ -190,12 +201,36 @@ func TestScreenSpellings(t *testing.T) {
 	}
 }
 
+// TestScreenNeedsAFragment checks that a secret that can lie outside a
+// value's strings, or that has a document without a fragment, has no screen,
+// and that masking finds it: such a fragment would clear its text.
+func TestScreenNeedsAFragment(t *testing.T) {
+	for _, c := range []struct{ secret, text string }{
+		{"true,false", "[true, false]"},
+		{"2,-1", "[2, -1]"},
+		{"1E5", "[1E5]"},
+		{"1.5E+10,2", "[1.5E+10, 2]"},
+		{`":10,`, `{"a": 10, "b": 1}`},
+		{"[null]", "[ null ]"},
+		{"41", `"a41"`},
+		{`{"1":"synthetic-long","1":"2"}`, `{"1": "2"}`},
+	} {
+		sec := NewSecrets([]string{c.secret})
+		if sec.screen != nil {
+			t.Errorf("the secret %q has a screen, for %q", c.secret, sec.screen.fragments)
+		}
+		if !sec.HoldsJSON([]byte(c.text)) {
+			t.Errorf("masking finds no secret %q in %s", c.secret, c.text)
+		}
+	}
+}
+
 // TestMaskJSONClearsWithoutDecoding checks that a large value with no secret
 // in it, its strings full of escapes and %XX escapes as an email's are, is
-// returned itself for the memory of one copy of it at most, which decodes
-// the escapes that spell a secret's characters, such as the & of a URL:
-// decoding the value would take many times that. The secrets are a token, a
-// URL, a key of several lines and a JSON document.
+// returned itself for the memory of two copies of it at most, one for each
+// kind of escape that spells characters of the secret, as both do for a
+// URL's: decoding the value would take many times that. The secrets are a
+// token, a long one, a URL, a key of several lines and a JSON document.
 func TestMaskJSONClearsWithoutDecoding(t *testing.T) {
 	text := emailJSON()
 	for _, secret := range screenSecrets {
@@ -208,8 +243,8 @@ func TestMaskJSONClearsWithoutDecoding(t *testing.T) {
 		if !bytes.Equal(got, text) {
 			t.Fatalf("the secret %q: the value changed", secret)
 		}
-		if used := after.TotalAlloc - before.TotalAlloc; used > 3*uint64(len(text))/2 {
-			t.Errorf("the secret %q: masking a value of %d bytes allocated %d bytes; want about one copy at most", secret, len(text), used)
+		if used := after.TotalAlloc - before.TotalAlloc; used > 5*uint64(len(text))/2 {
+			t.Errorf("the secret %q: masking a value of %d bytes allocated %d bytes; want about two copies at most", secret, len(text), used)
 		}
 	}
 }
@@ -217,7 +252,8 @@ func TestMaskJSONClearsWithoutDecoding(t *testing.T) {
 // screenSecrets are secrets of the usual kinds, all made up.
 var screenSecrets = []string{
 	"synthetic-Zq81kfP0aVb7",
-	"postgres://synth:Pa55-word@db.example:5432/app?sslmode=require",
+	strings.Repeat("synthetic", 333),
+	"https://synth:Pa55-word@db.example:5432/app?a=1&sslmode=require",
 	"-----BEGIN SYNTHETIC KEY-----\nMIIsynthetic0Aq\nZZsynthetic1Bw==\n-----END SYNTHETIC KEY-----\n",
 	`{"type":"synthetic_account","id":7,"key":"-----BEGIN-----\nMIIsynthetic0Aq\n"}`,
 }
@@ -243,7 +279,7 @@ func emailJSON() []byte {
 // holds no secret, for each kind of secret.
 func BenchmarkMaskJSONNoSecret(b *testing.B) {
 	text := emailJSON()
-	for i, name := range []string{"token", "url", "lines", "document"} {
+	for i, name := range []string{"token", "long", "url", "lines", "document"} {
 		sec := NewSecrets([]string{screenSecrets[i]})
 		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(text)))
