@@ -188,8 +188,8 @@ func TestHooksModuleEndAt(t *testing.T) {
 
 // TestHooksTraceDetail checks that a run-end hook whose detail is the
 // summary gets a trace without the per-step parts, with the error of a run
-// that failed and no other result, while the run's own trace and a run-end
-// hook of the same run that takes the full trace keep everything.
+// that failed and no other result, while the run's own trace and the other
+// run-end hook of the same run, which takes the full trace, keep everything.
 func TestHooksTraceDetail(t *testing.T) {
 	rt := openHooks(t)
 	fail := []Interceptor{{Selector: module("f/h/main", "c"), Static: nil, Func: func(context.Context, Call) (Outcome, bool, error) {
@@ -204,28 +204,39 @@ func TestHooksTraceDetail(t *testing.T) {
 		{"success", nil, StatusSuccess, ""},
 		{"failure", fail, StatusFailure, "Boom"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var end *Trace
-			settled := make(chan *Trace, 1)
-			res, err := rt.Run(context.Background(), "f/h/main", json.RawMessage(`{"in":1}`), RunOptions{Hooks: &Hooks{
-				Intercept:    tc.intercept,
-				OnRunEnd:     func(_ context.Context, tr *Trace) []Warning { end = tr; return nil },
-				OnRunSettled: func(tr *Trace) { settled <- tr },
-				runEndDetail: traceSummary,
-			}})
-			if err != nil || string(res.Status) != tc.status {
-				t.Fatalf("%v %v", res, err)
-			}
-			if len(end.Steps)+len(end.Children)+len(end.Spans)+len(end.PlatformCalls) != 0 || end.RunID != res.ID || end.Status != res.Trace.Status {
-				t.Errorf("the summary is %+v", end)
-			}
-			if got := string(end.Result.Producer()); (tc.result == "") != end.Result.IsZero() || !strings.Contains(got, tc.result) {
-				t.Errorf("the summary's result is %q, want %q in it", got, tc.result)
-			}
-			if tr := <-settled; len(tr.Steps) != 3 || tr.Result.IsZero() || len(res.Trace.Steps) != 3 || res.Trace.Result.IsZero() {
-				t.Errorf("settled with %d records, the run returned %d: want the whole trace in both", len(tr.Steps), len(res.Trace.Steps))
-			}
-		})
+		for _, at := range []string{"end", "settled"} {
+			t.Run(tc.name+" "+at, func(t *testing.T) {
+				var end *Trace
+				settledWith := make(chan *Trace, 1)
+				h := &Hooks{
+					Intercept:    tc.intercept,
+					OnRunEnd:     func(_ context.Context, tr *Trace) []Warning { end = tr; return nil },
+					OnRunSettled: func(tr *Trace) { settledWith <- tr },
+				}
+				if at == "end" {
+					h.runEndDetail = traceSummary
+				} else {
+					h.runSettledDetail = traceSummary
+				}
+				res, err := rt.Run(context.Background(), "f/h/main", json.RawMessage(`{"in":1}`), RunOptions{Hooks: h})
+				if err != nil || string(res.Status) != tc.status {
+					t.Fatalf("%v %v", res, err)
+				}
+				short, full := end, <-settledWith
+				if at == "settled" {
+					short, full = full, short
+				}
+				if len(short.Steps)+len(short.Children)+len(short.Spans)+len(short.PlatformCalls) != 0 || short.RunID != res.ID || short.Status != res.Trace.Status {
+					t.Errorf("the summary is %+v", short)
+				}
+				if got := string(short.Result.Producer()); (tc.result == "") != short.Result.IsZero() || !strings.Contains(got, tc.result) {
+					t.Errorf("the summary's result is %q, want %q in it", got, tc.result)
+				}
+				if len(full.Steps) != 3 || full.Result.IsZero() || len(res.Trace.Steps) != 3 || res.Trace.Result.IsZero() {
+					t.Errorf("the other hook got %d records, the run returned %d: want the whole trace in both", len(full.Steps), len(res.Trace.Steps))
+				}
+			})
+		}
 	}
 }
 

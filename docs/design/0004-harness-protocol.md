@@ -1045,9 +1045,11 @@ answered by a `host_reply`.
      ask less for `on_run_end` or `on_run_settled`. `summary` is the
      run's own fields, its warnings and deviations, without its records,
      child flows, spans or platform calls. It has the run's result only
-     when the run failed or was canceled: the result is then its error,
-     which says why. Any other result can be large, and the run's caller
-     gets it. `none` is the run's id and status.
+     when the run failed or was canceled, since that result says why: it
+     is the run's error, with `result_origin` set, unless a failure module
+     answered, whose own result it then is. A successful run's result can
+     be large, and the run's caller gets it. `none` is the run's id and
+     status.
    - The full trace stays the default, and a plugin that declares nothing
      gets it. It costs about 3 µs per KB for every run, written by the
      engine and parsed by the host, and is 2 to 4 KB per step. The engine

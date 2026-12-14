@@ -628,9 +628,10 @@ func shorten(t *Trace, detail string) *Trace {
 }
 
 // summarizesResult reports whether the summary of t has its result: that
-// of a run that failed or was canceled, which is its error, so that a hook
-// can say why without the full trace. Any other result can be large, and
-// the run's caller gets it.
+// of a run that failed or was canceled, so that a hook can say why without
+// the full trace. It is the run's error, or what the flow's failure module
+// returned. A successful run's result can be large, and the run's caller
+// gets it.
 func summarizesResult(t *Trace) bool {
 	return t.Status == conformance.RunFailure || t.Status == conformance.RunCanceled
 }
@@ -639,9 +640,9 @@ func summarizesResult(t *Trace) bool {
 // own fields (its id, bundle, module state, shared code, status, the
 // origin of its result, whether it may have mutated, whether it was
 // cached, its latch, the cause of its cancellation), its warnings and its
-// deviations, and the error that a failed or canceled run has as its
-// result; not any other result, its records, its child flows, its spans or
-// its platform calls.
+// deviations, and the result of a run that failed or was canceled
+// (summarizesResult); not any other result, its records, its child flows,
+// its spans or its platform calls.
 func traceSummaryJSON(t *Trace) map[string]any {
 	ws := []any{}
 	for _, w := range t.Warnings {

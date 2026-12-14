@@ -725,7 +725,7 @@ declare less in `traceDetail`:
 | `traceDetail.onRunEnd` or `.onRunSettled` | What the hook gets |
 |---|---|
 | `"full"`, the default | The whole `Trace` |
-| `"summary"` | A `TraceSummary`: the run's own fields, without the steps, child flows, spans and platform calls. It has `result` only when the run's `status` is `"failure"` or `"canceled"`: the run's error |
+| `"summary"` | A `TraceSummary`: the run's own fields, without the steps, child flows, spans and platform calls. It has `result` only when the run's `status` is `"failure"` or `"canceled"`. That is the run's error, with `result_origin` set, or, when the flow's failure module answered, what that module returned |
 | `"none"` | A `TraceNone`: the run's id and status |
 
 A hook that declares less types its argument as `TraceSummary` or

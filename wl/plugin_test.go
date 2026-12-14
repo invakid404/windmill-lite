@@ -404,6 +404,11 @@ func TestPluginTraceDetail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", decl, err)
 		}
+		// The run's hooks know the detail too, so that what it leaves out is
+		// never masked.
+		if want := strings.Trim(tc.detail, `"`); p.hooks.runEndDetail != want || p.hooks.runSettledDetail != want {
+			t.Errorf("%s: the hooks take %q and %q", decl, p.hooks.runEndDetail, p.hooks.runSettledDetail)
+		}
 		p.hooks.OnRunEnd(context.Background(), tr)
 		p.hooks.OnRunSettled(tr)
 		for _, hook := range []string{"on_run_end", "on_run_settled"} {

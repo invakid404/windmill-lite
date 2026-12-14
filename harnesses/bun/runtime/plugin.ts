@@ -123,8 +123,8 @@ export type Trace = {
 
 /** A run's trace without its per-step parts: what a run-end hook that
  * declares "summary" gets (traceDetail). It has result, and result_nested,
- * only for a run whose status is "failure" or "canceled": the run's
- * error. */
+ * only for a run whose status is "failure" or "canceled": the run's error,
+ * with result_origin set, or what the flow's failure module returned. */
 export type TraceSummary = Omit<Trace, "steps" | "children" | "spans" | "platform_calls">;
 
 /** What a run-end hook that declares "none" gets (traceDetail). */
