@@ -34,6 +34,15 @@ type Dispatch struct {
 	// Host is the identity of the dispatching invocation's run (Job.Host),
 	// which the dispatched run takes: its workspace, as the user's.
 	Host Host
+	// Workspace is the workspace that the dispatch's path names,
+	// /w/{workspace}/jobs/run/…, which the facade has checked is the
+	// caller's own. A remote dispatcher starts the job in it.
+	Workspace string
+	// Mutated, when set, marks the dispatching invocation's run as one that
+	// may have made a write outside windmill-lite. A dispatcher that sends
+	// the dispatch to a real Windmill calls it once it has written the
+	// request, whatever comes back; the default dispatcher never calls it.
+	Mutated func()
 }
 
 // JobResult is the state of a dispatched job, as getResultMaybe and
@@ -63,6 +72,39 @@ type Dispatcher interface {
 	// workspace: a caller of another workspace scope finds no such job.
 	// A workspace of "" finds the job of any scope.
 	Result(ctx context.Context, id, workspace string) (JobResult, bool, error)
+}
+
+// Forwarded is the answer of a real Windmill to a call that windmill-lite
+// forwarded there (ADR 0007, remote dispatch): its status, its
+// Content-Type ("" when it sent none) and its body, which the facade
+// passes on to the step unchanged.
+type Forwarded struct {
+	Status      int
+	ContentType string
+	Body        []byte
+}
+
+// RemoteDispatcher starts on a real Windmill the dispatches whose target
+// the host sends there, a target that is not a root of the bundle, and
+// forwards the job reads and result polls of the jobs that it started
+// there (ADR 0007, remote dispatch). The facade asks it only after the
+// Dispatcher refused a target with *NotInBundleError, so the bundle
+// decides first. It is safe for concurrent use.
+type RemoteDispatcher interface {
+	// Dispatch starts d on the real Windmill when the host sends d's target
+	// there, and returns Windmill's answer, whatever its status. It returns
+	// nil and no error, having sent nothing, for a target that the host does
+	// not send there. An error is an answer that never came, a *Error: 503
+	// when the request was not written, 504 when it was written and no
+	// answer came. d.Mutated is called once the request has been written.
+	Dispatch(ctx context.Context, d Dispatch) (*Forwarded, error)
+	// Forward sends a job read or result poll of the job id to the real
+	// Windmill: a GET of path, the step's own path under /api, escaped, with
+	// query, encoded. It does so only for an id that the dispatcher started
+	// in workspace for a dispatch of workspace scope scope, and returns nil
+	// and no error, having sent nothing, for any other. Its errors are
+	// Dispatch's.
+	Forward(ctx context.Context, id, workspace, scope, path, query string) (*Forwarded, error)
 }
 
 // NotInBundleError is a dispatch whose target is not a root of the bundle

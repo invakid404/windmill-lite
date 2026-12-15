@@ -149,6 +149,19 @@ export async function main(base: string) {
   return { job: e.WM_JOB_ID, root: e.WM_ROOT_FLOW_JOB_ID, status: r.status };
 }
 `,
+	"f/opt/remote.ts": `// Dispatches the script at path through the job API with the body
+// {"x":1}, as runScriptByPathAsync does, and returns the answer's status
+// and text.
+export async function main(path: string) {
+  const e = process.env;
+  const r = await fetch(e.BASE_URL + "/api/w/" + e.WM_WORKSPACE + "/jobs/run/p/" + path, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + e.WM_TOKEN, "Content-Type": "application/json" },
+    body: '{"x":1}',
+  });
+  return { status: r.status, body: await r.text() };
+}
+`,
 	"f/opt/data.flow/flow.yaml": `{"summary":"one step that returns its run's data","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/data","input_transforms":{}}}]}}`,
 	"f/opt/pinned.flow/flow.yaml": `{"summary":"three steps, each a script of its own","value":{"modules":[` +
 		`{"id":"a","value":{"type":"script","path":"f/opt/first","input_transforms":{}}},` +
@@ -166,6 +179,8 @@ export async function main(base: string) {
 		`"bytes":{"type":"javascript","expr":"flow_input.bytes"},"wait":{"type":"javascript","expr":"flow_input.wait"}}}}]}}`,
 	"f/opt/link.flow/flow.yaml": `{"summary":"one step that dispatches at a Windmill","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/link",` +
 		`"input_transforms":{"base":{"type":"javascript","expr":"flow_input.base"}}}}]}}`,
+	"f/opt/remote.flow/flow.yaml": `{"summary":"one step that dispatches through the job API","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/remote",` +
+		`"input_transforms":{"path":{"type":"javascript","expr":"flow_input.path"}}}}]}}`,
 }
 
 // inflightBranch is a branch of f/opt/inflight whose one step is
@@ -251,6 +266,7 @@ const runOptionContract = `roots:
   - flow: f/opt/echo
   - flow: f/opt/reserve
   - flow: f/opt/link
+  - flow: f/opt/remote
 host_modules: [f/opt/ctx.ts]
 plugin: f/opt/plugin.ts
 `

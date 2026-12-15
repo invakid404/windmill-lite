@@ -39,6 +39,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	trace := fs.Bool("trace", false, "print the run's steps and platform calls with the outcome")
 	quickJSOnly := fs.Bool("quickjs-only", false, "evaluate every expression the shortcuts and member paths do not answer in QuickJS, without the Go evaluator (ADR 0003)")
 	cpuprofile := fs.String("cpuprofile", "", "write a CPU profile of the engine to `file`, for go tool pprof")
+	remote := defineRemoteFlags(fs)
 	store := storeFlags(fs)
 	pos, ok := parse(fs, args)
 	if !ok {
@@ -55,6 +56,11 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "windmill-lite run: %v\n", err)
 		return 1
+	}
+	// The token is read first, and unset, whatever fails after.
+	remoteWindmill, err := remote.options()
+	if err != nil {
+		return fail(err)
 	}
 	stopProfile, err := startCPUProfile(*cpuprofile, stderr)
 	if err != nil {
@@ -76,6 +82,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		QuickJSOnly:    *quickJSOnly,
 		// 0 is the default, as in wl.
 		HarnessHelloTimeout: *hello,
+		RemoteWindmill:      remoteWindmill,
 	}
 	if opts.Variables, err = hostVariables(*variables); err != nil {
 		return fail(err)

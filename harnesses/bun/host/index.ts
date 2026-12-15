@@ -138,6 +138,24 @@ export type ConnectOptions = {
    * dispatcher's answers.
    * The engine gets it as -result-polls-for-all-jobs. */
   resultPollsForAllJobs?: boolean;
+  /** A real Windmill on which the engine starts the jobs that the host's
+   * steps dispatch to targets outside the bundle (ADR 0007, remote
+   * dispatch); none by default. The bundle decides first: a root of the
+   * bundle always runs here. A target that is not one goes to the real
+   * Windmill when one of dispatchTargets matches it: "*" for every such
+   * target, or a script's or a flow's path, in which each "*" stands for
+   * any characters but "/". The engine sends the step's arguments with
+   * token, which no step sees, without the step's own job ids as the
+   * job's links, and passes Windmill's answer to the step unchanged.
+   * timeoutMs bounds each request (default 30000). The engine gets url,
+   * dispatchTargets and timeoutMs as flags, and the token in its
+   * environment as WL_REMOTE_WINDMILL_TOKEN, never on its command line.
+   * connect() refuses (options) a url with user information, a query or a
+   * fragment, an empty token, no target and a timeoutMs that is not a
+   * whole number of 0 or more, before it starts the engine, and the engine
+   * refuses the host (engine_refused) for a value that wl refuses.
+   * Neither refusal repeats a value. */
+  remoteWindmill?: { url: string; token: string; dispatchTargets: string[]; timeoutMs?: number };
   /** Recycle triggers (none by default): health() reports the first that
    * trips, and onRecycle is called once with it ("rss", "modules" or
    * "retired"). A host that sees one drains and exits, and its supervisor
@@ -605,6 +623,35 @@ async function engineChecks(spawn: typeof import("node:child_process").spawn, o:
   }
 }
 
+type RemoteWindmill = { url: string; token: string; dispatchTargets: string[]; timeoutMs?: number };
+
+/** The remoteWindmill option, checked and copied, so that the engine's flags
+ * and environment come from the values checked here whatever the caller
+ * does to its object afterwards. A HostError options refuses a value that
+ * is not usable, and never repeats one: the url could hold a secret where
+ * it may not, and the token is one. */
+function remoteWindmillOf(r: unknown): RemoteWindmill | undefined {
+  if (r === undefined) return undefined;
+  if (r === null || typeof r !== "object" || Array.isArray(r)) {
+    throw new HostError("options", `remoteWindmill is an object of url, token and dispatchTargets; got ${r === null ? "null" : Array.isArray(r) ? "an array" : typeof r}`);
+  }
+  const { url, token, dispatchTargets, timeoutMs } = r as Record<string, unknown>;
+  if (typeof url !== "string" || url === "") throw new HostError("options", "remoteWindmill.url is a base URL, such as https://windmill.example.com");
+  if (/[@?#]/.test(url)) throw new HostError("options", "remoteWindmill.url is not a base URL: it has user information, a query or a fragment");
+  if (typeof token !== "string" || token === "") throw new HostError("options", "remoteWindmill.token is the real Windmill's token, a string that is not empty");
+  if (!Array.isArray(dispatchTargets) || dispatchTargets.length === 0) {
+    throw new HostError("options", 'remoteWindmill.dispatchTargets is an array of one or more target patterns, such as ["*"]');
+  }
+  const targets = [...dispatchTargets];
+  targets.forEach((target, i) => {
+    if (typeof target !== "string") throw new HostError("options", `remoteWindmill.dispatchTargets[${i}] is a string; got ${target === null ? "null" : typeof target}`);
+  });
+  if (timeoutMs !== undefined && !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 0)) {
+    throw new HostError("options", "remoteWindmill.timeoutMs is a whole number of milliseconds, 0 or more");
+  }
+  return { url, token, dispatchTargets: targets as string[], timeoutMs: timeoutMs as number | undefined };
+}
+
 function register(modules: Record<string, object> | undefined, listed: string[], diag: (line: string) => void) {
   const g = globalThis as Record<symbol, unknown>;
   const registry = (g[HOST_MODULES] ??= new Map<string, object>()) as Map<string, object>;
@@ -689,6 +736,15 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     if (/[@?#]/.test(origin)) throw new HostError("options", `foreignWindmillOrigins[${i}] is not an origin: it has user information, a query or a fragment`);
   });
   const foreignFlags = foreign.flatMap((origin) => ["-foreign-windmill", origin]);
+  const remote = remoteWindmillOf(o.remoteWindmill);
+  const remoteFlags =
+    remote === undefined
+      ? []
+      : [
+          ...["-remote-windmill", remote.url],
+          ...remote.dispatchTargets.flatMap((target) => ["-remote-windmill-target", target]),
+          ...(remote.timeoutMs === undefined ? [] : ["-remote-windmill-timeout", `${remote.timeoutMs}ms`]),
+        ];
   // Without collect, false: a host with no trigger takes no idle check.
   const whenIdle = collect !== undefined && (collect.policy ?? DEFAULT_COLLECT_POLICY) === "idle";
   // The host's stderr as Bun has it: a step's context must never take a
@@ -770,6 +826,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     ...(o.skipArgsFile ? ["-skip-args-file"] : []),
     ...(o.resultPollsForAllJobs ? ["-result-polls-for-all-jobs"] : []),
     ...foreignFlags,
+    ...remoteFlags,
     ...(store ? ["-resource-store", store.kind] : []),
     ...(store?.kind === "redis" && store.prefix !== undefined ? ["-redis-prefix", store.prefix] : []),
     ...(store?.kind === "redis" && store.allowEviction ? ["-redis-allow-eviction"] : []),
@@ -790,9 +847,18 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
       [...(o.engineArgs ?? []), "host", ...hostFlags],
       {
         stdio: ["ignore", "inherit", "inherit", "pipe", "pipe"],
-        // The Redis URL reaches the engine only in its environment: a
-        // command line shows in ps.
-        ...(store?.kind === "redis" ? { env: { ...process.env, WL_REDIS_URL: store.url } } : {}),
+        // The Redis URL and the real Windmill's token reach the engine
+        // only in its environment: a command line shows in ps. The engine
+        // reads each once and unsets it.
+        ...(store?.kind === "redis" || remote !== undefined
+          ? {
+              env: {
+                ...process.env,
+                ...(store?.kind === "redis" ? { WL_REDIS_URL: store.url } : {}),
+                ...(remote !== undefined ? { WL_REMOTE_WINDMILL_TOKEN: remote.token } : {}),
+              },
+            }
+          : {}),
       },
     );
   } catch (e) {

@@ -602,6 +602,9 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 	if rt.capped {
 		req.Deviations = append(req.Deviations, "D15")
 	}
+	if rt.remote != nil {
+		req.Deviations = append(req.Deviations, "D25")
+	}
 	switch {
 	case h != nil && extra != nil:
 		// Host mode's static intercepts answer first, then the hooks.

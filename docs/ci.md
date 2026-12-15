@@ -623,7 +623,7 @@ the test fails instead.
 | Variable | Value | Tests that need it |
 |---|---|---|
 | `WL_BUN` | The path of a Bun 1.4.3 executable | The harness, build and host-mode tests, in `internal/harness`, `internal/bundle`, `internal/oracle`, `internal/platform/facade`, `wl`, `cmd/windmill-lite` and `cmd/wltest` |
-| `WL_WINDMILL_CLIENT` | A directory whose `node_modules` holds `windmill-client@1.862.0` | The test that concurrent invocations each see their own `WM_*` environment variables, the test that the [platform facade](../internal/platform/facade/README.md) attributes each call to its step, and the test of the client with shared code in `cmd/wltest` |
+| `WL_WINDMILL_CLIENT` | A directory whose `node_modules` holds `windmill-client@1.862.0` | The test that concurrent invocations each see their own `WM_*` environment variables, the test that the [platform facade](../internal/platform/facade/README.md) attributes each call to its step, the test of the client with shared code in `cmd/wltest`, and the remote dispatch tests of `wl` and `cmd/windmill-lite` |
 | `WL_NODE` | A Node executable. CI uses Node 24.22.1, the Node of Windmill `v1.862.0`'s image | The step suite's runs of each CommonJS codebase bundle on Node, where Windmill runs it. Without it, the step suite runs on Bun only |
 
 `TestModuleZip` of [wl](../wl/README.md#tests) needs Git, and a Git work

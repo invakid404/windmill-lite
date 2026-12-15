@@ -192,6 +192,10 @@ starts. SIGINT and SIGTERM cancel the run.
 | `-resource-store` | `memory` or `redis` | `memory` | The store of the resources that steps write, such as the stock client's state. `memory` keeps them for the run only, a named [deviation](../../docs/design/0001-equivalence-contract.md#5-named-deviations) of the equivalence contract. `redis` keeps them on the Redis that the environment variable `WL_REDIS_URL` names ([Choosing a resource store](../../docs/resource-stores.md)). |
 | `-redis-prefix` | A prefix | `windmill-lite:` | The prefix of the Redis store's keys, so deployments can share one Redis: one or more characters without a colon, then a colon, such as `app-1:` |
 | `-redis-allow-eviction` | None | Off | Starts on a Redis whose `maxmemory-policy` is `allkeys-*`, which can evict the store's entries, with a warning |
+| `-remote-windmill` | A base URL, such as `https://windmill.example.com` | None | A real [Windmill](../../docs/glossary.md#windmill) on which the steps' dispatches of targets outside the bundle start ([Remote dispatch](#remote-dispatch)) |
+| `-remote-windmill-target` | A target pattern, such as `f/jobs/*`, or `*`; repeat the flag for each | None | The targets that go to `-remote-windmill` |
+| `-remote-windmill-timeout` | A duration | `30s` | How long each request to `-remote-windmill` waits for its answer |
+| `-remote-windmill-token-env` | An environment variable's name | `WL_REMOTE_WINDMILL_TOKEN` | The variable that holds the token of `-remote-windmill`, which the command reads once and unsets |
 | `-trace` | None | Off | Adds a summary of the [trace](../../docs/glossary.md#trace) to the outcome |
 | `-quickjs-only` | None | Off | Turns the Go evaluator of [expressions](../../docs/glossary.md#expression) off: every expression that the shortcuts and member paths do not answer runs in QuickJS-ng |
 | `-cpuprofile` | A file | None | Writes a CPU profile of the engine to the file ([Profiling](#profiling)) |
@@ -247,6 +251,36 @@ A resources file maps each path to the resource's `resource_type` and
   Redis cannot be reached, or its `maxmemory-policy` is `allkeys-*` without
   `-redis-allow-eviction`. The error names the server by its address,
   never by the URL, which holds the password.
+- `-remote-windmill` is set and its token's variable is not, or
+  `-remote-windmill-target` or `-remote-windmill-timeout` is set without
+  it, or wl refuses one of the remote dispatch settings
+  ([Remote dispatch](#remote-dispatch)).
+
+### Remote dispatch
+
+With `-remote-windmill`, a step's dispatch of a target that is not a root
+of the bundle, and that a `-remote-windmill-target` pattern matches,
+starts on that Windmill, as `RemoteWindmill` in
+[wl](../../wl/README.md#remote-dispatch) does. `run` and `host` take the
+same flags.
+
+```sh
+export WL_REMOTE_WINDMILL_TOKEN=...   # the Windmill token, never a flag
+windmill-lite run f/app/main --bundle app.wlb -identity identity.json \
+  -remote-windmill https://windmill.example.com \
+  -remote-windmill-target 'f/jobs/*' -remote-windmill-target u/admin/report
+```
+
+- **The token** comes from the environment variable that
+  `-remote-windmill-token-env` names, `WL_REMOTE_WINDMILL_TOKEN` by
+  default: a command line shows in `ps`. The command reads it once, before
+  anything else, and unsets it, so no process that it starts inherits it.
+  No error, outcome or diagnostic line holds it.
+- **The workspace** of each request is the run's, so `-identity` sets the
+  real Windmill's workspace (`run` takes the identity of `host` too:
+  [job identity](../../wl/README.md#job-identity)).
+- **A pattern** is `*`, for every target that is not a root, or a path in
+  which `*` stands for any characters but `/`. Quote it in the shell.
 
 With the bundle of the `build` example, from the root of the same
 checkout:
@@ -337,6 +371,7 @@ The host that starts it passes:
 | `-skip-args-file` | None | Off | The host states that its own code never reads `args.json`. Then, for a bundle none of whose scripts can read it, the engine writes no `args.json` for a step. |
 | `-identity` | A file | None: windmill-lite's placeholders | The job identity of every job, a JSON object of the optional strings `workspace`, `username`, `email`, `permissioned_as`, `base_url` and `worker_group` ([job identity](../../wl/README.md#job-identity)). A run frame's `identity` replaces the fields that it sets for that run. |
 | `-foreign-windmill` | An origin, such as `https://windmill.example.com`; repeat the flag for each | None | A real [Windmill](../../docs/glossary.md#windmill) that the host's steps call through their own client. A step's dispatch there loses its links to the step's own job ids ([wl](../../wl/README.md#job-ids-on-a-real-windmill)). |
+| `-remote-windmill`, `-remote-windmill-target`, `-remote-windmill-timeout`, `-remote-windmill-token-env` | As for `run` | As for `run` | A real Windmill on which the host's steps' dispatches of targets outside the bundle start, as for `run` ([Remote dispatch](#remote-dispatch)). The Bun host SDK's `remoteWindmill` sets them, and passes the token in `WL_REMOTE_WINDMILL_TOKEN`. |
 | `-result-polls-for-all-jobs` | None | Off | The host's steps' result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). |
 | `-quickjs-only` | None | Off | As for `run`: the Go evaluator of expressions is off |
 | `-check-bundle` | A digest | None | Checks the bundle directory as host mode opens it, before the handshake: a directory, not an archive, against its manifest, `-digest`, this digest and this engine's version. Then it exits, 0 or 1, without connecting. The Bun host SDK runs it, with its other flags, before it loads a bundle's own plugin. |
@@ -348,7 +383,7 @@ The engine refuses the host in the handshake, with one of these codes:
 |---|---|
 | `workdir_not_writable` | `--workdir` is not a directory that the engine can write. |
 | `workdir_mismatch` | `--workdir` is not the directory that the host's hello names. |
-| `engine_refused` | The bundle does not open, another engine version built it, or a file of `-variables`, `-resources`, `-identity` or `-cpuprofile` does not open, or the `-identity` file is not an identity. Or the resource store does not start: `-resource-store` names a store other than `memory` or `redis`, or the Redis store fails as for `run`. Or a `-foreign-windmill` value is not an origin that [wl accepts](../../wl/README.md#job-ids-on-a-real-windmill). The message gives the reason, and never repeats a `-foreign-windmill` value. |
+| `engine_refused` | The bundle does not open, another engine version built it, or a file of `-variables`, `-resources`, `-identity` or `-cpuprofile` does not open, or the `-identity` file is not an identity. Or the resource store does not start: `-resource-store` names a store other than `memory` or `redis`, or the Redis store fails as for `run`. Or `wl` refuses a `-foreign-windmill` [origin](../../wl/README.md#job-ids-on-a-real-windmill) or a [remote dispatch](#remote-dispatch) flag. The message gives the reason, never an origin, URL or token. |
 
 The other codes of the handshake, such as `version_mismatch`, are the
 host SDK's errors
@@ -467,6 +502,7 @@ whose digest passed.
 | `pool` | An object of `min`, `max`, `cap`, `lag_threshold_ms`, `recycle_timeout_ms`, `recycle` (`rss`, `samples`, `modules`, `unsettled_run_ms`, `held_age_ms`), `max_live`, `pin_runs` and `warm_start` | One process, no cap | A warm runtime's pool (`Pool` in [wl](../../wl/README.md#options)), with its bound on live processes (`MaxLive`) and pinned runs for every run (`PinRuns`). Its settings in milliseconds lie between −9,223,372,036,854 and 9,223,372,036,854, and `unsettled_run_ms` and `held_age_ms` are 0 or more. A process that trips `unsettled_run_ms` or `held_age_ms` writes a line on standard error that names it and the bound. The line is best effort: one that would wait behind 64 others, of any pool, is dropped, and a later line counts it |
 | `result_polls_for_all_jobs` | `true` or `false` | `false` | As `host -result-polls-for-all-jobs` |
 | `foreign_windmill_origins` | An array of origins, such as `https://windmill.example.com` | None | As `host -foreign-windmill`: a step's dispatch to one of them loses windmill-lite's job ids (`ForeignWindmillOrigins` in `wl`) |
+| `remote_windmill` | `{"url", "token_env", "dispatch_targets", "timeout_ms"}` | None | A real Windmill on which steps' dispatches of targets outside the bundle start (`RemoteWindmill` in [wl](../../wl/README.md#remote-dispatch)). `token_env` names the variable of the engine's environment that holds the token, and `dispatch_targets` is an array of target patterns; both are required, as is `url`. `timeout_ms` is from 0 to 9,223,372,036,854; 0 or none means 30000. A `token` field refuses the start |
 | `max_message_bytes` | A positive number | 536870912 | The largest gRPC message that the engine sends or receives |
 | `bytes_total` | A number of bytes, 0 or more | 0: none | The runtime's byte total, which every run's reservations share, beside each run's own budget (`Limits.Bytes` in `wl`) |
 | `labels` | An object of strings | None | Names and values that `GetBuildInfo` echoes |
@@ -494,6 +530,8 @@ as much (`AdmissionTimeout` in
   engine's environment. A secret `value`
   refuses the start, naming the field and not the value, and so does a
   store's `url`, which may hold a password: a Redis store gives `url_env`.
+  The token of `remote_windmill` is always a reference, `token_env`, and a
+  `token` field refuses the start the same way.
 - **Read once.** The engine reads each named variable once, at start,
   however many references name it, and then unsets it. A variable that is
   not set fails the start, naming it.
@@ -653,6 +691,7 @@ benchmarks.
 | `runcmd.go` | `run`, through [wl](../../wl/README.md), and the outcome's JSON form; the resource store's flags, which `host` shares, and the store they open |
 | `selfcheck.go` | `selfcheck` and its three probes |
 | `host.go` | `host`, through `wl` in host mode |
+| `remote.go` | The remote dispatch flags of `run` and `host`, and the token's read from the environment |
 | `plugin.go` | `plugin`: its configuration, its checks, and the go-plugin server of [internal/host](../../internal/host/README.md) |
 | `umask_unix.go`, `umask_other.go` | `plugin`'s umask of `0077` on Unix, and its refusal on other systems |
 | `rss_linux.go`, `rss_darwin.go`, `rss_other.go` | The engine's current resident set size, for `engine_recycle_rss`: `VmRSS` on Linux, `task_info` through cgo on macOS, and an error elsewhere |
@@ -672,7 +711,8 @@ gives the setup.
 | `runcmd_test.go` | `run`'s usage errors, which exit with status 2. Arguments, a bundle or a profile file that do not open exit with status 1, and print nothing on standard output. A synthetic folder's flow, run `warm` and `fresh`, reads a host's secret through its arguments. A run that succeeds exits 0 with its result, trace and CPU profile, a run that fails exits 1, and a run without the harness runtime does not start. |
 | `runcmd_test.go`, the hello bound | A negative `-harness-hello-timeout`, or one that is not a duration, is a usage error. With a bound of 1 ms, which no harness process meets, a run exits with status 1, `warm` and `fresh`, and the error names the setting. |
 | `runcmd_test.go`, the resource store | On `-resource-store memory`, each run starts without the state the last one wrote. An unknown store, `redis` without `WL_REDIS_URL`, an unreachable Redis or Sentinel, and URLs that do not parse do not start; each runs in an engine process of its own, whose whole standard error holds no password. With `WL_TEST_REDIS_URL` ([wl/redisstore](../../wl/redisstore/README.md#tests)), two engine processes on one Redis share the state: the second's create is refused as taken, and it reads the first's value. |
-| `host_test.go`, `argsfile_test.go`, `readcache_test.go`, `tracedetail_test.go`, `foreign_test.go`, `resultpolls_test.go` | Host mode end to end, on the Bun host `testdata/host/host.ts` ([Host-mode tests](#host-mode-tests)) |
+| `remote_test.go`, the flags and `run` | `TestRemoteFlags`, without Bun: the token comes from its variable, which is unset once read, under either name. A missing token, and a target or timeout without `-remote-windmill`, are refused, naming no value; `run` unsets the variable even when it fails. `TestRunRemoteWindmill`, with Bun and the stock client: `run` of wl's fixture `wl/testdata/remote` sends the dispatch and the job reads to a stand-in with the token. It prints no token, and a pattern that names a root fails the command. |
+| `host_test.go`, `argsfile_test.go`, `readcache_test.go`, `tracedetail_test.go`, `foreign_test.go`, `remote_test.go`, `resultpolls_test.go` | Host mode end to end, on the Bun host `testdata/host/host.ts` ([Host-mode tests](#host-mode-tests)) |
 | `plugin_test.go`, `runoptions_test.go`, `drain_test.go`, `broker_test.go`, `harnessenv_test.go`, `processonly_test.go`, `lifetime_test.go` | `plugin` end to end, through `wl/plugin` ([Plugin tests](#plugin-tests)) |
 | `runendanswer_test.go` | The run-end answer of a host plugin's `onRunEnd`: through `plugin` and `wl/plugin` ([Plugin tests](#plugin-tests)), and in host mode on `testdata/pluginhost/host.ts` ([Host-mode tests](#host-mode-tests)) |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. `run` of its flow returns the value that the plugin's wrapper put into the host-provided module, made with the entry's path alias, `define` and asset (`TestRunCodebasePlugin`). Host mode on `testdata/pluginhost/host.ts`: `TestHostBundledCodebasePlugin` ([Host-mode tests](#host-mode-tests)) |
@@ -760,6 +800,7 @@ How these tests run:
 | `TestReadCacheHostCalls` | On the plugin host, the read cache makes one call of the plugin's hook for each run and path, and every step sees the first read's value. Without it, each read is a call, as on Windmill. A value that holds `$WM_JOB_ID` resolves for each step's own job either way. |
 | `TestHostArgsFileSharedReader`, `TestHostArgsFileHookReader` | By default, a step that reads `args.json` while the eight-step chain runs reads the chain's latest arguments, and a plugin's `onRunEnd` reads the run's last invocation's arguments. |
 | `TestHostForeignWindmillLinks` | The SDK's `foreignWindmillOrigins` reach the host's steps through the engine. On the cases of [wl's fixture](../../wl/README.md#tests), a step's dispatch to the listed loopback server loses the step's own job ids, from the stock client and from a native step, and every other request keeps them. Without the option, every request keeps them. It also needs `WL_WINDMILL_CLIENT`. |
+| `TestHostRemoteDispatch` | The SDK's `remoteWindmill` reaches the engine as the `-remote-windmill` flags, with the token in its environment. On the cases of [wl's fixture](../../wl/README.md#tests) `wl/testdata/remote`, the host's steps' dispatches, polls and job reads reach a stand-in for the real Windmill as in `warm`. Each run lists `D25` and its `mayHaveMutated`, and no step's environment, result or host output holds the token. It also needs `WL_WINDMILL_CLIENT`. |
 | `TestHostSkipArgsFile`, `TestHostSkipArgsFileOption` | The engine leaves `args.json` out only for a bundle with no reader whose host opted in. The SDK's `skipArgsFile` reaches the engine. |
 | `TestHostResultPollsOption` | The SDK's `resultPollsForAllJobs` reaches the engine: on the result-polls fixture's flow, a step's polls of its run's jobs get the recorded answers, and without the option they answer 501, which fails the step. |
 | `TestHostArgsFileReaders` | Steps that read `args.json` through a host-provided module, or by a file name that they build, read their own arguments back. |
@@ -793,6 +834,7 @@ signal it.
 | `TestPluginShutdownWhileStarting` | go-plugin's shutdown call, with the runtime's open held, ends the engine within 10 seconds of the call's start. With the runtime opened and the engine held before it serves (`WL_TEST_PLUGIN_HOLD_PUBLISH`), the engine closes the runtime, whose temporary data directory is then gone, before it exits. |
 | `TestPluginHealthMethods` | `Check` and `List` answer the engine's state for the three names, while it starts and once it serves. Another name answers `NOT_FOUND` to `Check` and `SERVICE_UNKNOWN` to `Watch`. A `Watch` opened while the engine starts receives `NOT_SERVING`, then `SERVING`, then `NOT_SERVING` after SIGTERM, which the test sends to the process id that the engine's test hook writes (`WL_TEST_PLUGIN_PID`). |
 | `TestPluginNonRootFlow` | A flow that only a root calls by path runs, as `wl`'s `Runtime.Run` runs it. |
+| `TestPluginRemoteWindmill` | With `remote_windmill`, a matched dispatch reaches a stand-in with the token from `token_env`, and the run has `may_have_mutated` and `D25`. An unmatched target fails the step with the 501. `config_digest` is the file's, and nothing the engine reports or prints holds the token. A `token` field, a missing or unknown field, a negative timeout and an unset variable refuse the start, and a root as a pattern or a URL with a query fail it after the handshake. |
 | `TestPluginRefusalDetail` | Each of those refusals, the one while the engine starts included, carries the `RUN_NOT_STARTED` detail, so `Client.Run` reports `ErrNotStarted`. A run that started and failed, or was canceled, answers its result. |
 | `TestPluginBrokerHooks` | A configuration with a provider set to `broker` starts. Through `RunWithHooks`, the provider's mandatory site gets the answer of the run's hooks, and so does an interception. |
 | `TestPluginTokenBoundDrains` | With the bound of gone tokens lowered to 2 (`WL_TEST_PLUGIN_TOKEN_BOUND`), the engine serves after one `gone` answer, and after the second answers health `NOT_SERVING` and names its bound on standard error. |

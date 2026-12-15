@@ -285,8 +285,11 @@ shape with `bundle` ([Errors and refusals](#errors-and-refusals)):
 5. It starts the engine as `<engine> host --bundle <bundle> --workdir
    <workdir> --kill-after <ms>ms`, then `-read-cache`, `-skip-args-file`,
    `-result-polls-for-all-jobs`, a `-foreign-windmill` flag for each
-   origin, and `engineFlags`, as the
-   options ask (`engine_start`). The
+   origin, the `-remote-windmill` flags of `remoteWindmill`, and
+   `engineFlags`, as the options ask (`engine_start`). The engine's
+   environment is the host's, with `WL_REDIS_URL` for a Redis store and
+   `WL_REMOTE_WINDMILL_TOKEN` for `remoteWindmill`: neither value is ever on
+   the command line. The
    [`host` command](../../cmd/windmill-lite/README.md#host) describes
    those flags. For a bundle with a plugin of its own, it first runs the
    same command with `-check-bundle` and the digest of the manifest it read.
@@ -330,6 +333,7 @@ sees them.
 | `skipArgsFile` | `boolean` | `false` | States that the host's own code, its plugin included, never reads `args.json`. For a bundle none of whose scripts can read it, the engine then writes none. |
 | `identity` | `Identity` | windmill-lite's placeholders, such as the workspace `windmill-lite` | The job identity of every job ([Job identity](#job-identity)) |
 | `foreignWindmillOrigins` | `string[]` | None | The origins of real Windmill instances that the host's steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own job ids ([wl](../../wl/README.md#job-ids-on-a-real-windmill)). `connect()` refuses a value with user information, a query or a fragment (`options`) before it starts the engine, and the engine refuses the host with `engine_refused` when a value is not an origin that `wl` accepts. Neither message repeats the value. |
+| `remoteWindmill` | `{ url, token, dispatchTargets, timeoutMs? }` | None | A real Windmill on which the host's steps' dispatches of targets outside the bundle start ([Remote dispatch](#remote-dispatch)). `url` is its base URL, `token` a Windmill token, `dispatchTargets` the target patterns, such as `["f/jobs/*"]`, and `timeoutMs` bounds each request (default 30000). |
 | `resultPollsForAllJobs` | `boolean` | `false` | A step's result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that the host's steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). The engine gets it as `-result-polls-for-all-jobs`. |
 | `recycle` | `{ rss?: number; samples?: number; modules?: number; retired?: { max: number; count: () => number } }` | None | Recycle triggers ([Recycle a host](#recycle-a-host)) |
 | `onRecycle` | `(reason: string) => void` | None | Called once, with the first trigger that trips |
@@ -357,6 +361,47 @@ that steps write, such as the stock client's state
 - **Refusals:** `connect()` refuses any other kind, and a `redis` store
   without a `url`, with `options`. An engine that cannot start the store
   refuses the host with `engine_refused`, and the message gives the reason.
+
+### Remote dispatch
+
+The option `remoteWindmill` names a real Windmill on which the host's
+steps' dispatches of targets outside the bundle start, as `RemoteWindmill`
+does in [wl](../../wl/README.md#remote-dispatch):
+
+```ts
+const host = await connect({
+  engine: resolve("windmill-lite-darwin-arm64"),
+  bundle: resolve("bundle"),
+  workdir: process.cwd(),
+  identity: { workspace: "prod" },
+  remoteWindmill: {
+    url: "https://windmill.example.com",
+    token: process.env.WINDMILL_TOKEN!,
+    dispatchTargets: ["f/jobs/*", "u/admin/report"],
+  },
+});
+```
+
+- **`dispatchTargets`** are the target patterns: a path, in which `*`
+  stands for any characters but `/`, or `*` alone, for every target that
+  is not a root of the bundle. The bundle's roots always run in the
+  engine.
+- **`timeoutMs`** bounds each request to that Windmill (default 30000).
+- **The workspace** of each request is the run's: connect's or the run's
+  `identity` sets it ([Job identity](#job-identity)).
+- **The token** reaches the engine only in its environment, as
+  `WL_REMOTE_WINDMILL_TOKEN`, and no step sees it. The URL and the
+  patterns become the engine's `-remote-windmill`,
+  `-remote-windmill-target` and `-remote-windmill-timeout` flags.
+- **Refusals:** before it starts the engine, `connect()` refuses with
+  `options`:
+  - a `url` with user information, a query or a fragment;
+  - an empty token;
+  - no target, or one that is not a string;
+  - a `timeoutMs` that is not a whole number of 0 or more.
+
+  The engine refuses the host with `engine_refused` for a value that `wl`
+  refuses. Neither message repeats a value.
 
 ### Job identity
 

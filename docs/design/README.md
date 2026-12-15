@@ -907,7 +907,8 @@ last column names the open request that asks for it.
    them: the loader is written from the `SY-` findings, and the manifest guard
    rejects these packages until the question is answered. Running the `wmill`
    CLI as a black box for the oracle is unaffected.
-3. **Hybrid dispatch under the CE terms**
-   ([Q-OF-7](../semantics/openflow.md#q-of-7)(b)): does a client that delegates
-   steps to a user's own Windmill count as "wrapping" it? The remote adapter
-   of hybrid dispatch waits for this answer; nothing else does.
+
+Whether calling a user's own Windmill through its API counts as "wrapping"
+under the CE terms is answered, by the maintainer's decision: it is
+ordinary API use ([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). Remote
+dispatch relies on it, and hybrid dispatch will.

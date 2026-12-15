@@ -185,6 +185,7 @@ the configuration names no plugin of its own.
 | `pool` | A `warm` pool's size, cap, bound on live processes, pinned runs, recycle triggers and warm start ([harness protocol](0004-harness-protocol.md#pooling-processes-the-engine-spawns)) | one process, no cap |
 | `result_polls_for_all_jobs` | Whether the result polls answer for every job of a live run that the job read answers for ([platform interface](0007-platform-interface.md#services)) | off |
 | `foreign_windmill_origins` | The origins of real Windmill instances, whose requests from steps lose windmill-lite's job ids ([platform interface](0007-platform-interface.md#async-dispatch)) | none |
+| `remote_windmill` | A real Windmill on which steps' dispatches of targets outside the bundle start: its URL, the reference to its token (`token_env`), the target patterns and the timeout of each request ([platform interface](0007-platform-interface.md#remote-dispatch)) | none |
 | `engine_recycle_rss` | The engine's own resident set, in bytes, at which it stops serving | off |
 | `drain_timeout_ms` | How long a drain lets the runs in flight go on | 60000 |
 | `harness_hello_timeout_ms` | How long the engine waits for the hello of each harness process that it spawns, which comes once the process has loaded the bundle's host-provided modules and host plugin | 10000 |
@@ -195,9 +196,9 @@ the configuration names no plugin of its own.
 
 - **Secrets by reference.** A secret variable's value names a variable of
   the engine's environment (`value_env`), and so do a secret entry of
-  `harness_env` and the resource store's URL (`url_env`), which may hold a
-  credential. A secret written in the
-  file refuses the start, naming the field but not the value.
+  `harness_env`, the resource store's URL (`url_env`), which may hold a
+  credential, and the real Windmill's token (`token_env`). A secret written
+  in the file refuses the start, naming the field but not the value.
 - **Reading them.** The engine reads each reference once, at start, and
   writes the value to no file, build information or diagnostic. A variable
   that is not set fails the start, naming the variable. A resource reaches a

@@ -57,10 +57,10 @@ from the client API findings of the
 | `routes.go`, `routes.json` | The route table and its matching |
 | `transport.go` | The two origins, and the harness's handler (`Platform`) |
 | `executor.go` | `Executor`: a step executor that registers each invocation and applies the 501 policy |
-| `jobs.go` | The root lookup, the job reads, flow user state, the result polls and the restart route |
+| `jobs.go` | The root lookup, the job reads, flow user state, the result polls and the restart route, and the forwarding of a remote job's reads |
 | `providers.go` | The resource and variable reads, a read's `job_id`, and the variable update |
 | `resources.go` | The writes of state |
-| `dispatch.go` | The dispatch routes |
+| `dispatch.go` | The dispatch routes, and the remote dispatch of a target not in the bundle |
 | `objects.go` | The object store's job helpers |
 | `errors.go` | `Error`: an API error as a reply |
 | `extract.go` | The web framework's rejections, and the content type of a handler's text answer |
@@ -327,9 +327,11 @@ is `engine.Dispatcher`.
     the same as a run in progress, except that with `get_started=true`
     `started` is `false`. Windmill answers an id with no job row so, while
     `getCompletedJobResult` answers it `404`.
-- **A target that is not a root of the bundle**, and every target when there
-  is no dispatcher, answers `501` with the body `dispatch target not in
-  bundle: <target>` ([restrictions](../../../docs/design/0001-equivalence-contract.md#5a-restrictions)).
+- **A target that is not a root of the bundle**, a hash included, and every
+  target when there is no dispatcher, goes to the remote dispatcher when
+  there is one (below). A target that it does not take answers `501` with
+  the body `dispatch target not in bundle: <target>`
+  ([restrictions](../../../docs/design/0001-equivalence-contract.md#5a-restrictions)).
   The 501 policy quotes it as the step's error. The stock client's async
   helpers take that body for a job id
   ([WA-V5](../../../docs/semantics/client-api.md#wa-v5)).
@@ -358,6 +360,32 @@ is `engine.Dispatcher`.
   from 0 to 9223372036854775807 (a signed 64-bit integer that is not
   negative), such as `0` or `1`; an empty value keeps the default.
   An invalid value, such as `-1` or `1.5`, answers `400`.
+
+### Remote dispatch
+
+With `platform.Services.Remote` set, the facade sends to a real Windmill
+what the bundle does not run
+([remote dispatch](../../../docs/design/0007-platform-interface.md#remote-dispatch)):
+
+- **A dispatch** that the dispatcher refused with `NotInBundleError` goes
+  to `Remote.Dispatch`, with the workspace of the call's path and the
+  caller's run's mark of a write. Its answer, a job id or Windmill's own
+  error, reaches the step unchanged: status, content type and body.
+- **A job read, a result poll or the root lookup** (`getJob`,
+  `getJobArgs`, `getCompletedJobResultMaybe`, `getCompletedJobResult`,
+  `getRootJobId`) of a valid UUID, in the caller's own workspace, goes to
+  `Remote.Forward` with the step's path and query first. The remote
+  dispatcher answers only for a job that it started, for a run of the
+  caller's workspace scope; for any other id the route answers as above.
+- **A forwarded 501** is Windmill's, so the call's record does not mark it
+  unsupported, and the 501 policy leaves it alone.
+- **An error** of the remote dispatcher, a `*platform.Error`, is the
+  step's answer as text: `503` when the request was never written, `504`
+  when it was and no answer came.
+- **The request ends with the step.** A handler's context ends when the
+  call's transport gives up; a forwarded request also ends when the
+  caller's invocation does (`Caller`'s invocation context, from the
+  executor).
 
 ### Objects
 
@@ -662,6 +690,7 @@ CI sets all three in its Go jobs
 | `services_test.go` | — | On both transports: the root lookup and its `400`s, the workspace of a token (`TestTokenWorkspace`), and flow user state with its rejections. On the intercepted path: dispatch with a fake dispatcher, the result polls and their refusals, and the object routes |
 | `resultpolls_test.go` | — | `TestResultPollsFlowJobs`: the result polls of a live flow run's jobs that no step dispatched, without `ResultPollsForAllJobs` (each `501`) and with it (the recorded answers, the run's result as it is). Also the `501` of a refused job and of an ended run's job, another workspace and an unknown id. `TestResultPollsOneLookup`: a registry that forgets or registers the id right after its lookup. `TestResultPollsReusedRoot`: a root id that a new run takes right after the lookup that found its run ended |
 | `workspace_test.go` | — | A job of another workspace: the job lookups when the registry's entry for an id changes between two lookups (`TestJobLookupsAgainstARegistrationChange`), and a job record listing the checked registration's state. A run that ends during a read; a step whose hook gives it another workspace's job id; a flow user state write's order of checks; a read's `job_id`; with `ResultPollsForAllJobs`, the result polls of another workspace's jobs (`TestResultPollsWorkspace`) |
+| `remote_test.go` | — | `TestRemoteDispatch`: dispatches that the bundle refuses, a hash's too, reach a fake remote dispatcher with the path's workspace and the write mark. Its answer, a forwarded 501 that is not unsupported, and its 503 reach the step; a target that it does not take keeps the 501, and a root never reaches it. `TestRemoteWithinInvocation`: a request ends with its invocation. `TestRemoteForward`: a remote job's five job routes go there with the step's path and query; no other id or workspace does |
 | `jobreads_test.go` | — | `TestJobReadRoutes`: the job reads of a live run's jobs, a UUID in upper case, the 404 texts, the framework's `400`, and the 501 of an ended run's job while the root lookup still answers. `TestUnservedJobRoutes`: the `jobs_u` routes that stay unserved |
 | `providers_test.go` | — | The resource and variable reads on both transports; a facade with no services; a read's `job_id` (`TestReadWithAJobID`); the variable update and its refusals (`TestVariableUpdate`); a run's own providers next to the facade's (`TestCallerPlatform`) |
 | `resources_test.go` | — | The writes of state against the oracle's recording of `client-api/state` (`TestStateRoutes`, `TestStateValuesAndPaths`); the writes that answer 501 and the 422s (`TestStateWriteRefusals`); no store (`TestStateWritesWithoutAStore`); a failing store's 500 and warning (`TestStoreFailureAnswers`) |

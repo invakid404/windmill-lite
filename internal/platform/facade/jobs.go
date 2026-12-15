@@ -64,10 +64,13 @@ const noRows = "no rows returned by a query that expected to return at least one
 // [WA-19]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-19
 // [WA-V1]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-v1
 // [WA-4]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-4
-func (f *Facade) rootJobID(_ context.Context, c *Call) Reply {
+func (f *Facade) rootJobID(ctx context.Context, c *Call) Reply {
 	id, refused := pathUUID(c, "id", "id")
 	if refused != nil {
 		return *refused
+	}
+	if rep, ok := f.forward(ctx, c, id); ok {
+		return rep
 	}
 	if ownWorkspace(c) {
 		if root, ok := f.platform.RootJobIn(id, callerScope(c)); ok {
@@ -91,8 +94,8 @@ func (f *Facade) rootJobID(_ context.Context, c *Call) Reply {
 //
 // [WA-19]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-19
 // [WA-4]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-4
-func (f *Facade) getJob(_ context.Context, c *Call) Reply {
-	return f.jobRead(c, "Job not found at name ", f.platform.GetJobIn)
+func (f *Facade) getJob(ctx context.Context, c *Call) Reply {
+	return f.jobRead(ctx, c, "Job not found at name ", f.platform.GetJobIn)
 }
 
 // getJobArgs answers getJobArgs, GET /w/{ws}/jobs_u/get_args/{id}
@@ -104,19 +107,23 @@ func (f *Facade) getJob(_ context.Context, c *Call) Reply {
 // getJob does.
 //
 // [WA-19]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-19
-func (f *Facade) getJobArgs(_ context.Context, c *Call) Reply {
-	return f.jobRead(c, "Job Args not found at name ", f.platform.GetJobArgsIn)
+func (f *Facade) getJobArgs(ctx context.Context, c *Call) Reply {
+	return f.jobRead(ctx, c, "Job Args not found at name ", f.platform.GetJobArgsIn)
 }
 
 // jobRead answers a job read of a live run: the id checked as the web
-// framework checks it, the 404 whose text starts with notFound for a job
-// of no run or of another workspace, the 501 of a job windmill-lite does
-// not answer for, or read's answer, which checks the job's workspace
-// scope on the registry entry that it answers from.
-func (f *Facade) jobRead(c *Call, notFound string, read func(id, scope string) ([]byte, error)) Reply {
+// framework checks it, the real Windmill's answer for a job that the
+// remote dispatcher started there (forward), the 404 whose text starts
+// with notFound for a job of no run or of another workspace, the 501 of a
+// job windmill-lite does not answer for, or read's answer, which checks
+// the job's workspace scope on the registry entry that it answers from.
+func (f *Facade) jobRead(ctx context.Context, c *Call, notFound string, read func(id, scope string) ([]byte, error)) Reply {
 	id, refused := pathUUID(c, "id", "id")
 	if refused != nil {
 		return *refused
+	}
+	if rep, ok := f.forward(ctx, c, id); ok {
+		return rep
 	}
 	if !ownWorkspace(c) {
 		return Error{Variant: "NotFound", Message: notFound + id}.Reply()
@@ -191,6 +198,9 @@ func (f *Facade) resultMaybe(ctx context.Context, c *Call) Reply {
 		Completed bool            `json:"completed"`
 		Result    json.RawMessage `json:"result"`
 	}
+	if rep, ok := f.forward(ctx, c, id); ok {
+		return rep
+	}
 	out.Result = json.RawMessage("null")
 	asked := c.Query.Get("get_started") == "true"
 	r, ok, err := f.dispatched(ctx, c, id)
@@ -247,6 +257,9 @@ func (f *Facade) result(ctx context.Context, c *Call) Reply {
 	if refused != nil {
 		return *refused
 	}
+	if rep, ok := f.forward(ctx, c, id); ok {
+		return rep
+	}
 	r, ok, err := f.dispatched(ctx, c, id)
 	classified := false
 	if err == nil && !ok {
@@ -263,6 +276,30 @@ func (f *Facade) result(ctx context.Context, c *Call) Reply {
 		return text(501, UnsupportedPrefix+c.Route.Name())
 	}
 	return Error{Variant: "NotFound", Message: "Completed Job not found at name " + id}.Reply()
+}
+
+// forward answers a job read or result poll of a job that the remote
+// dispatcher started on a real Windmill (platform.RemoteDispatcher) with
+// that Windmill's answer, unchanged: the call goes there with the step's
+// path and query, for a job started in the workspace of c's path by a run
+// of the caller's workspace scope. It returns false, having sent nothing,
+// for any other id, which the route then answers as it always does. The
+// request ends when the step's invocation does.
+func (f *Facade) forward(ctx context.Context, c *Call, id string) (Reply, bool) {
+	r := f.platform.Remote
+	if r == nil || !ownWorkspace(c) {
+		return Reply{}, false
+	}
+	ctx, done := c.Caller.within(ctx)
+	defer done()
+	fw, err := r.Forward(ctx, id, c.Params["workspace"], callerScope(c), c.Path, c.Query.Encode())
+	switch {
+	case err != nil:
+		return answer(nil, err), true
+	case fw == nil:
+		return Reply{}, false
+	}
+	return forwardedReply(fw), true
 }
 
 // dispatched returns the state of a run the dispatcher started, looked up

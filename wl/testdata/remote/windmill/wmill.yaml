@@ -1,0 +1,4 @@
+defaultTs: bun
+codebases:
+  - relative_path: f/rt/cb
+    includes: ["f/rt/cb/**"]
