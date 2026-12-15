@@ -1,6 +1,7 @@
 // Makes the call that call names through the stock client, which sends it
 // to the job API of windmill-lite, and returns what the call returned as
-// out. This
+// out, and its whole environment, which must not hold the real Windmill's
+// token. This
 // directory is a codebase, so the build inlines the client from its
 // node_modules, which the tests copy in.
 import * as wmill from "windmill-client";
@@ -32,5 +33,5 @@ export async function main(call: string) {
     default:
       throw new Error(`no call ${call}`);
   }
-  return { out };
+  return { out, env: JSON.stringify(process.env) };
 }

@@ -39,6 +39,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	trace := fs.Bool("trace", false, "print the run's steps and platform calls with the outcome")
 	quickJSOnly := fs.Bool("quickjs-only", false, "evaluate every expression the shortcuts and member paths do not answer in QuickJS, without the Go evaluator (ADR 0003)")
 	cpuprofile := fs.String("cpuprofile", "", "write a CPU profile of the engine to `file`, for go tool pprof")
+	identity := identityFlag(fs)
 	remote := defineRemoteFlags(fs)
 	store := storeFlags(fs)
 	pos, ok := parse(fs, args)
@@ -90,6 +91,9 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if opts.Resources, err = hostResources(*resources); err != nil {
 		return fail(err)
 	}
+	if opts.Identity, err = readIdentity(*identity); err != nil {
+		return fail(err)
+	}
 	resourceStore, closeStore, err := store.open(stderr)
 	if err != nil {
 		return fail(err)
@@ -109,7 +113,9 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	out := runOutput{ID: res.ID, Status: res.Status, Result: res.Result, MayHaveMutated: res.MayHaveMutated, Warnings: []runWarning{}}
+	// A script's writes cannot be seen: it may have made some once its
+	// invocation was sent, as the host's run result says too.
+	out := runOutput{ID: res.ID, Status: res.Status, Result: res.Result, MayHaveMutated: res.MayHaveMutated || res.Started, Warnings: []runWarning{}}
 	for _, w := range res.Warnings {
 		out.Warnings = append(out.Warnings, runWarning{Code: w.Code, Message: w.Message})
 	}
@@ -238,6 +244,24 @@ func readJSON(name string, v any) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
+}
+
+// identityFlag defines -identity, the job identity of run and host.
+func identityFlag(fs *flag.FlagSet) *string {
+	return fs.String("identity", "", "a JSON `file` of the runtime's job identity: workspace, username, email, permissioned_as, base_url, worker_group, each optional")
+}
+
+// readIdentity reads the -identity file at path; the zero identity, the
+// defaults, without one.
+func readIdentity(path string) (wl.Identity, error) {
+	if path == "" {
+		return wl.Identity{}, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return wl.Identity{}, err
+	}
+	return wl.DecodeIdentity(data)
 }
 
 // runOutput is what `run` prints. Its trace is a summary for debugging, not

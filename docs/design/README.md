@@ -908,7 +908,7 @@ last column names the open request that asks for it.
    rejects these packages until the question is answered. Running the `wmill`
    CLI as a black box for the oracle is unaffected.
 
-Whether calling a user's own Windmill through its API counts as "wrapping"
-under the CE terms is answered, by the maintainer's decision: it is
-ordinary API use ([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). Remote
-dispatch relies on it, and hybrid dispatch will.
+Calling a user's own Windmill through its API is not "wrapping" under the
+CE terms but ordinary API use, as the licensing reference records
+([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). Remote dispatch relies on
+it, and hybrid dispatch will.

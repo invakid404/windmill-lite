@@ -55,6 +55,8 @@ if (env.WL_PLUGIN_CASES) {
     onRunEnd: async (t) => [...((await end(t)) ?? []), { code: "plugin_scope", message: scopes.store.getStore()?.tenant ?? "" }],
   };
 }
+// The steps run in this process and read its environment: the token leaves
+// it before connect, as the SDK's README shows.
 const remoteWindmill = env.WL_REMOTE_WINDMILL ? JSON.parse(env.WL_REMOTE_WINDMILL) : undefined;
 delete env.WL_REMOTE_WINDMILL;
 let host;

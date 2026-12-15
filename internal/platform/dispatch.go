@@ -38,10 +38,16 @@ type Dispatch struct {
 	// /w/{workspace}/jobs/run/…, which the facade has checked is the
 	// caller's own. A remote dispatcher starts the job in it.
 	Workspace string
+	// Query is the dispatch's query string as the step sent it, escaped,
+	// which a remote dispatcher forwards: each parameter as sent, an empty
+	// tag or a scheduled_in_secs of 0 included, but for a parent_job or
+	// root_job that names one of the step's own jobs.
+	Query string
 	// Mutated, when set, marks the dispatching invocation's run as one that
-	// may have made a write outside windmill-lite. A dispatcher that sends
-	// the dispatch to a real Windmill calls it once it has written the
-	// request, whatever comes back; the default dispatcher never calls it.
+	// may have made a write outside windmill-lite. The facade sets it only
+	// on a dispatch that it hands to the remote dispatcher, which calls it
+	// once the request may have been sent, whatever comes back. A local
+	// dispatch carries none, so it holds no reference to the run.
 	Mutated func()
 }
 
@@ -94,9 +100,11 @@ type RemoteDispatcher interface {
 	// Dispatch starts d on the real Windmill when the host sends d's target
 	// there, and returns Windmill's answer, whatever its status. It returns
 	// nil and no error, having sent nothing, for a target that the host does
-	// not send there. An error is an answer that never came, a *Error: 503
-	// when the request was not written, 504 when it was written and no
-	// answer came. d.Mutated is called once the request has been written.
+	// not send there. An error is an answer that never came or that no
+	// step may get, a *Error: 503 when nothing was sent, 504 when the
+	// request may have been sent and no whole answer came, 502 for an
+	// answer that holds the token or that a step's reply cannot carry.
+	// d.Mutated is called once the request may have been sent.
 	Dispatch(ctx context.Context, d Dispatch) (*Forwarded, error)
 	// Forward sends a job read or result poll of the job id to the real
 	// Windmill: a GET of path, the step's own path under /api, escaped, with

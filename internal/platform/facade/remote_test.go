@@ -2,6 +2,7 @@ package facade
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,14 @@ type fakeRemote struct {
 	// ended.
 	block bool
 	ended chan error
+	// entered is each dispatch's context as it was when the dispatch
+	// began: its error and its deadline.
+	entered []entered
+}
+
+type entered struct {
+	err      error
+	deadline time.Time
 }
 
 func (r *fakeRemote) Dispatch(ctx context.Context, d platform.Dispatch) (*platform.Forwarded, error) {
@@ -34,6 +43,8 @@ func (r *fakeRemote) Dispatch(ctx context.Context, d platform.Dispatch) (*platfo
 	}
 	r.mu.Lock()
 	r.dispatched = append(r.dispatched, d)
+	dl, _ := ctx.Deadline()
+	r.entered = append(r.entered, entered{context.Cause(ctx), dl})
 	answer, fail, block := r.answer, r.fail, r.block
 	r.mu.Unlock()
 	if block {
@@ -85,7 +96,7 @@ func TestRemoteDispatch(t *testing.T) {
 		t.Fatalf("the remote got %+v", remote.dispatched)
 	}
 	g := remote.dispatched[0]
-	if g.Kind != platform.DispatchScript || g.Target != "f/remote/x" || g.Workspace != "ws" || string(g.Args) != `{"x":1}` || g.ParentJob != uid("job-a") || g.Tag != "t1" || g.Caller["WM_JOB_ID"] != uid("job-a") || g.Mutated == nil {
+	if g.Kind != platform.DispatchScript || g.Target != "f/remote/x" || g.Workspace != "ws" || string(g.Args) != `{"x":1}` || g.ParentJob != uid("job-a") || g.Tag != "t1" || g.Query != "parent_job="+uid("job-a")+"&tag=t1" || g.Caller["WM_JOB_ID"] != uid("job-a") || g.Mutated == nil {
 		t.Errorf("the remote dispatch %+v", g)
 	} else if g.Mutated(); mutated.Load() != 1 {
 		t.Errorf("Mutated does not mark the caller's run")
@@ -113,12 +124,18 @@ func TestRemoteDispatch(t *testing.T) {
 		t.Errorf("the policy's message %q", message)
 	}
 
-	// A target that the bundle runs never reaches the remote.
+	// A target that the bundle runs never reaches the remote, and its
+	// dispatch holds no mark of a write, nor so the run.
 	remote.fail = nil
 	local.err = nil
 	n := len(remote.dispatched)
 	if rep := intercept(f, "inv-a", "POST", base+"p/f/remote/local", nil, nil); rep.Status != 201 || string(rep.Body) != "00000000-0000-4000-8000-00000000d150" || len(remote.dispatched) != n {
 		t.Errorf("a root of the bundle: %d %s, the remote got %d", rep.Status, rep.Body, len(remote.dispatched)-n)
+	}
+	for _, d := range local.got {
+		if d.Mutated != nil {
+			t.Errorf("the local dispatch of %s carries Mutated", d.Target)
+		}
 	}
 
 	// Without a local dispatcher, every target goes to the remote.
@@ -159,6 +176,55 @@ func TestRemoteWithinInvocation(t *testing.T) {
 		t.Fatal("the request did not end with its invocation")
 	}
 	<-done
+}
+
+// The query reaches the remote dispatcher as the step sent it: an empty
+// tag, a scheduled_in_secs of 0 or 007 and a repeated parameter stay as
+// they are, in order.
+func TestRemoteDispatchQuery(t *testing.T) {
+	remote := &fakeRemote{}
+	f := newFacade(t, Config{Platform: &platform.Services{Remote: remote}})
+	f.Register("inv-a", "run-a", env("job-a", "root-a", "tok-a"))
+	for _, q := range []string{"", "tag=", "scheduled_in_secs=0", "scheduled_in_secs=007&tag=a%20b", "tag=x&tag=y"} {
+		u := f.WarmOrigin() + "/api/w/ws/jobs/run/p/f/remote/x"
+		if q != "" {
+			u += "?" + q
+		}
+		if rep := intercept(f, "inv-a", "POST", u, nil, nil); rep.Status != 201 {
+			t.Errorf("?%s: %d %s", q, rep.Status, rep.Body)
+			continue
+		}
+		if got := remote.dispatched[len(remote.dispatched)-1].Query; got != q {
+			t.Errorf("?%s reached the remote as ?%s", q, got)
+		}
+	}
+}
+
+// A step whose invocation has ended sends nothing: the call's context is
+// ended before the remote dispatcher sees it, and it carries the
+// invocation's deadline.
+func TestRemoteAfterInvocation(t *testing.T) {
+	remote := &fakeRemote{}
+	f := newFacade(t, Config{Platform: &platform.Services{Remote: remote}})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	stop := errors.New("the step ended")
+	cancel(stop)
+	s := f.register("inv-a", "run-a", env("job-a", "root-a", "tok-a"), nil, nil, ctx, nil)
+	defer s.End()
+	intercept(f, "inv-a", "POST", f.WarmOrigin()+"/api/w/ws/jobs/run/p/f/remote/x", nil, nil)
+	if len(remote.entered) != 1 || remote.entered[0].err != stop {
+		t.Errorf("a dispatch after its invocation ended began with %+v, want %v", remote.entered, stop)
+	}
+
+	deadline := time.Now().Add(time.Hour)
+	dctx, dcancel := context.WithDeadline(context.Background(), deadline)
+	defer dcancel()
+	s2 := f.register("inv-b", "run-b", env("job-b", "root-b", "tok-b"), nil, nil, dctx, nil)
+	defer s2.End()
+	intercept(f, "inv-b", "POST", f.WarmOrigin()+"/api/w/ws/jobs/run/p/f/remote/x", nil, nil)
+	if len(remote.entered) != 2 || !remote.entered[1].deadline.Equal(deadline) {
+		t.Errorf("the call's deadline %+v, want the invocation's %v", remote.entered, deadline)
+	}
 }
 
 // The job reads and result polls of a job that the remote dispatcher

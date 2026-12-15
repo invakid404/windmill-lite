@@ -467,22 +467,35 @@ step's path, which is its run's workspace. So the run's workspace, as the
 host's identity sets it, must be the real Windmill's.
 
 - The body is the step's, byte for byte, as `application/json`.
-- `tag` and `scheduled_in_secs` go as the step sent them.
+- The query goes as the step sent it, each parameter in its place and
+  spelling: an empty `tag` and a `scheduled_in_secs` of 0 stay.
 - `parent_job` and `root_job` are removed when their value is one of the
   step's own job ids, its `WM_JOB_ID` or `WM_ROOT_FLOW_JOB_ID`, which name
-  no job there. Any other value goes as the step sent it.
+  no job there, in any spelling of the UUID that the job API takes. Any
+  other value goes as the step sent it.
 - The token goes as the bearer token. The job belongs to the token's user.
 - Redirects are not followed: the step gets the redirect as the answer, and
   the token goes nowhere else.
-- The request is sent once. A run request is not idempotent, so a retry
-  could start the job twice.
+- The request is sent at most once. A run request is not idempotent, so a
+  retry could start the job twice. The body cannot be rewound, so no
+  transport replays it, and the runtime's own client speaks HTTP/1.1, on
+  a connection of its own for each dispatch. A host's own HTTP client must
+  not replay a request either.
 
 **The answer.** Windmill's status, content type and body reach the step
 unchanged: a job id, or Windmill's own error. A 501 from Windmill is
 Windmill's, not an unsupported call of windmill-lite's, so the 501 policy
-leaves it alone. The runtime remembers each job id that Windmill answered
-with a 2xx status, the latest 4,096, with the workspace of the request and
-the workspace scope of the run that dispatched it.
+leaves it alone.
+
+- **Answers that never reach the step**, which gets a 502 instead: one
+  that holds the token, which the step must never see, and one larger
+  than a step's reply carries in a message of the
+  [harness protocol](0004-harness-protocol.md). That is about 384 MiB,
+  once the body's base64 encoding is counted.
+- **The remembered jobs.** The runtime remembers each job id that
+  Windmill answered with a 2xx status, under the workspace of the request
+  and the workspace scope of the run that dispatched it: the latest 4,096
+  of each scope, and 65,536 in all.
 
 **Polls and job reads.** The result polls (`get_result_maybe`,
 `get_result`), the job reads (`jobs_u/get`, `jobs_u/get_args`) and the root
@@ -497,18 +510,22 @@ run:
 
 | What happened | Status | Body starts with |
 |---|---|---|
-| The request was never written, such as a refused connection | 503 | `remote windmill unavailable: jobs/run/…` |
-| The request was written and no whole answer came, such as a dropped connection or the timeout | 504 | `remote windmill: dispatch outcome unknown: jobs/run/…` |
-| A forwarded poll or read got no answer | 503 or 504 | `remote windmill: no answer: …` |
-| The answer was larger than 512 MiB | 502 | `remote windmill: the answer to …` |
+| Nothing was sent, such as a refused connection, or the step had already ended | 503 | `remote windmill unavailable: …` |
+| A dispatch may have been sent and no whole answer came, such as a dropped connection, a write that failed part way, or the timeout | 504 | `remote windmill: dispatch outcome unknown: jobs/run/…` |
+| A forwarded poll or read may have been sent and no whole answer came | 504 | `remote windmill: no answer: …` |
+| The answer holds the token, or is larger than a step's reply carries | 502 | `remote windmill: the answer to …` |
 
 - Each request waits 30 s by default, a host setting, and never longer
-  than the dispatching step: it ends when the step's invocation ends.
-- Once the request has been written, the run reports `MayHaveMutated`, as
-  the job may have started. No host hook approves it first: the
-  `BeforeFirstWrite` gate ([host hooks](0008-host-hooks.md)) applies to
-  the launch of write-capable steps, and the dispatching step has already
-  launched.
+  than the dispatching step: it ends when the step's invocation ends, and
+  a step that has ended sends nothing.
+- A request may have been sent from the moment the runtime has a
+  connection to the real Windmill: a write that fails part way can still
+  start the job. From then on, the run reports `MayHaveMutated`. No host
+  hook approves it first: the `BeforeFirstWrite` gate
+  ([host hooks](0008-host-hooks.md)) applies to the launch of
+  write-capable steps, and the dispatching step has already launched. A
+  root script's run reports `Started` instead, as for any write of a
+  script.
 
 **The token.** Only the engine holds it. No step, harness process, error,
 trace or diagnostic line sees it, and it is never in a file or on a
@@ -523,8 +540,9 @@ command line:
   covers every setting but the token's value.
 
 **The trace.** The step's call record holds the route and Windmill's
-status. The job that Windmill started is a root of its own there, and
-windmill-lite never cancels it: deviation
+status. The job that Windmill started is a root of its own there, unless
+the step named another parent or root, and windmill-lite never cancels
+it: deviation
 [D25](0001-equivalence-contract.md#5-named-deviations), which each flow
 run's trace lists while the setting is on.
 
@@ -564,7 +582,7 @@ Two modes, both behind interfaces in the core:
    tree stay local (the reference's design-note mode (a); policy case WA-51/b).
 
 Calling a user's own Windmill through its API is ordinary API use, not
-"wrapping" under the CE terms: the maintainer's decision
+"wrapping" under the CE terms, as the licensing reference records
 ([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). The package that talks to a
 real Windmill, `internal/platform/remote`, serves remote dispatch
 (§Remote dispatch); step delegation and the proxied platform are not built
@@ -777,8 +795,10 @@ yet.
     detached from the call and from the dispatching run, at once or after
     `scheduled_in_secs`; `Close` cancels what still runs. `tag` is
     recorded and has no effect; `scheduled_for`, `cache_ttl` and `job_id`,
-    which no stock helper sends, answer 501. A hash names no root, since a
-    bundle records no script hash, so `jobs/run/h` is always refused.
+    which no stock helper sends, answer 501.
+  - **A hash** names no root, since a bundle records no script hash. So
+    the default dispatcher refuses every `jobs/run/h`, which then goes to
+    remote dispatch when that is on (§Remote dispatch).
   - **A dispatched job's identity** follows its links, as the oracle
     recorded for a script that `runScriptByPath` dispatched
     (`conformance/flows/client-api/dispatch`, run `identity`): its parent
@@ -795,11 +815,11 @@ yet.
     dispatched flow as their parent and the `root_job` as their innermost
     scope and effective root; dispatched without them (`runFlowAsync`), it
     is its own root and scope, a separate run.
-  - **The refusal.** A target that is not a root answers `501` with the
-    body `dispatch target not in bundle: <path>`, and the 501 policy's
-    error now quotes the first unsupported call's answer, so the step fails
-    with `UnsupportedPlatformCall`, `dispatch target not in bundle:
-    <path>`, as
+  - **The refusal.** A target that is not a root, and that remote
+    dispatch does not take, answers `501` with the body
+    `dispatch target not in bundle: <path>`. The 501 policy's error
+    quotes the first unsupported call's answer, so the step fails with
+    `UnsupportedPlatformCall`, `dispatch target not in bundle: <path>`, as
     [§5a of the equivalence contract](0001-equivalence-contract.md#5a-restrictions)
     says.
   - **The polls around it.** A result poll whose id is not a UUID answers

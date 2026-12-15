@@ -265,9 +265,18 @@ func TestRunRemoteWindmill(t *testing.T) {
 		t.Fatal("cases.json has no case named native fetch and the job reads")
 	}
 	c := cases.Cases[i]
+	// The run's identity names the real Windmill's workspace, where every
+	// request goes.
+	identity := filepath.Join(t.TempDir(), "identity.json")
+	if err := os.WriteFile(identity, []byte(`{"workspace":"acme"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for j := range c.Requests {
+		c.Requests[j].Path = strings.Replace(c.Requests[j].Path, "/api/w/windmill-lite/", "/api/w/acme/", 1)
+	}
 	t.Setenv(remoteTokenEnv, cases.Token)
 	var stdout, stderr bytes.Buffer
-	args := []string{"run", c.Flow, "--bundle", out, "--args", string(c.Args), "-bun", bun, "-harness-runtime", runtime, "-trace", "-remote-windmill", server.URL}
+	args := []string{"run", c.Flow, "--bundle", out, "--args", string(c.Args), "-bun", bun, "-harness-runtime", runtime, "-trace", "-identity", identity, "-remote-windmill", server.URL}
 	for _, p := range cases.Targets {
 		args = append(args, "-remote-windmill-target", p)
 	}
@@ -279,7 +288,7 @@ func TestRunRemoteWindmill(t *testing.T) {
 		Result         struct{ Out json.RawMessage }
 		MayHaveMutated bool `json:"may_have_mutated"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || res.Status != "success" {
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || res.Status != "success" || !res.MayHaveMutated {
 		t.Fatalf("the output %s: %v", stdout.String(), err)
 	}
 	var got, want any
@@ -291,6 +300,22 @@ func TestRunRemoteWindmill(t *testing.T) {
 	checkSeen(t, server.take(), c.Requests, cases.DispatchID, cases.Token)
 	if strings.Contains(stdout.String()+stderr.String(), cases.Token) {
 		t.Errorf("the command's output holds the token")
+	}
+
+	// A root script that dispatches to the real Windmill may have made a
+	// write there, which its run reports.
+	stdout.Reset()
+	stderr.Reset()
+	t.Setenv(remoteTokenEnv, cases.Token)
+	args = []string{"run", "f/rt/fetch", "-kind", "script", "--bundle", out, "--args", `{"target":"f/remote/script"}`, "-bun", bun, "-harness-runtime", runtime, "-identity", identity, "-remote-windmill", server.URL, "-remote-windmill-target", "f/remote/*"}
+	if code := run(args, &stdout, &stderr); code != 0 {
+		t.Fatalf("a root script: exit %d: %s", code, stderr.String())
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || res.Status != "success" || !res.MayHaveMutated {
+		t.Errorf("a root script's dispatch: %s %v, want may_have_mutated", stdout.String(), err)
+	}
+	if seen := server.take(); len(seen) == 0 || seen[0].Path != "/api/w/acme/jobs/run/p/f/remote/script" {
+		t.Errorf("a root script's dispatch went to %+v", seen)
 	}
 
 	t.Setenv(remoteTokenEnv, cases.Token)
@@ -350,8 +375,10 @@ func TestHostRemoteDispatch(t *testing.T) {
 				if !jsonValuesEqual(got, want) {
 					t.Errorf("the step read %s, want %s", step.Out, c.Out)
 				}
-				if strings.Contains(step.Env, cases.Token) {
-					t.Errorf("the step's environment holds the token")
+				// The stock client's step is an ordinary Bun step and the
+				// other a native one: each reads the host's environment.
+				if step.Env == "" || strings.Contains(step.Env, cases.Token) {
+					t.Errorf("the step's environment is empty or holds the token")
 				}
 			}
 			checkSeen(t, server.take(), c.Requests, cases.DispatchID, cases.Token)

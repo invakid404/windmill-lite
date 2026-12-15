@@ -8,14 +8,18 @@ package remote
 
 import (
 	"bytes"
+	"container/list"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,19 +27,25 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/invakid404/windmill-lite/internal/harness"
 	"github.com/invakid404/windmill-lite/internal/platform"
 )
 
 // DefaultTimeout bounds each request when Config.Timeout is zero.
 const DefaultTimeout = 30 * time.Second
 
-// MaxJobs is how many of the jobs that it started a Dispatcher remembers,
-// the latest ones, for the job reads and result polls that it forwards.
-const MaxJobs = 4096
+// MaxJobs is how many of the jobs that it started a Dispatcher remembers
+// for each workspace scope, the latest ones, for the job reads and result
+// polls that it forwards; MaxJobsTotal bounds them across every scope,
+// where the oldest of all goes first.
+const (
+	MaxJobs      = 4096
+	MaxJobsTotal = 16 * MaxJobs
+)
 
-// maxAnswer bounds the body of an answer that the dispatcher passes on:
-// 512 MiB, the largest message of the harness protocol (ADR 0004).
-const maxAnswer = 512 << 20
+// maxContentType bounds the content type of an answer that the dispatcher
+// passes on, which travels in the step's reply beside the body.
+const maxContentType = 4 << 10
 
 // Config configures a Dispatcher.
 type Config struct {
@@ -53,8 +63,16 @@ type Config struct {
 	Timeout time.Duration
 	// Client, when set, sends the requests, such as one with a proxy or
 	// its own TLS settings. The dispatcher uses a copy that never follows
-	// a redirect. nil means a client of the dispatcher's own.
+	// a redirect. Its transport must not send a request again on its own:
+	// the dispatcher gives a dispatch's body no GetBody, so that Go's
+	// transports cannot replay it once read, but a transport that buffers
+	// the body itself could. nil means a client of the dispatcher's own,
+	// over HTTP/1.1, which sends each dispatch on a connection of its own.
 	Client *http.Client
+	// MaxAnswer bounds the body of an answer that the dispatcher passes on
+	// to a step; zero means the largest body that a step's reply carries
+	// in a message of the harness protocol (harness.MaxPlatformBody).
+	MaxAnswer int64
 }
 
 // CheckURL returns the base URL of a real Windmill as Config.URL takes it,
@@ -142,31 +160,59 @@ type Dispatcher struct {
 	client  *http.Client
 	// own is the transport of the dispatcher's own client, which Close
 	// releases; nil with Config.Client.
-	own *http.Transport
+	own       *http.Transport
+	maxAnswer int64
+	// tokenForms are the token and its form inside a JSON string, which no
+	// answer that reaches a step may hold.
+	tokenForms []string
 
 	mu sync.Mutex
-	// jobs are the jobs that the dispatcher started, by id; order their
-	// ids, oldest first from next on, at most MaxJobs.
-	jobs  map[string]job
-	order []string
-	next  int
+	// jobs are the jobs that the dispatcher started, each in its scope's
+	// list, oldest first, and in all, oldest first.
+	jobs   map[jobKey]*remembered
+	scopes map[scopeKey]*list.List
+	all    *list.List
 }
 
-// job is a job that the dispatcher started: the workspace that its
+// scopeKey is the scope of a remembered job: the workspace that its
 // request named, and the workspace scope of the run that dispatched it.
-type job struct{ workspace, scope string }
+type scopeKey struct{ workspace, scope string }
+
+// jobKey is a remembered job: its id in its scope.
+type jobKey struct {
+	scopeKey
+	id string
+}
+
+// remembered is a job's place in its scope's list and in the list of all.
+type remembered struct {
+	inScope, inAll *list.Element
+}
 
 // New returns the dispatcher of c, whose fields its caller has checked.
 func New(c Config) *Dispatcher {
-	d := &Dispatcher{base: c.URL, token: c.Token, targets: append([]string(nil), c.Targets...), timeout: c.Timeout, jobs: map[string]job{}}
+	d := &Dispatcher{base: c.URL, token: c.Token, targets: append([]string(nil), c.Targets...), timeout: c.Timeout, maxAnswer: c.MaxAnswer,
+		jobs: map[jobKey]*remembered{}, scopes: map[scopeKey]*list.List{}, all: list.New()}
 	if d.timeout <= 0 {
 		d.timeout = DefaultTimeout
+	}
+	if d.maxAnswer <= 0 {
+		d.maxAnswer = harness.MaxPlatformBody(0)
+	}
+	if d.token != "" {
+		json := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(d.token)
+		d.tokenForms = []string{d.token}
+		for _, f := range []string{json, strings.ReplaceAll(json, "/", `\/`)} {
+			if !slices.Contains(d.tokenForms, f) {
+				d.tokenForms = append(d.tokenForms, f)
+			}
+		}
 	}
 	var client http.Client
 	if c.Client != nil {
 		client = *c.Client
 	} else {
-		d.own = http.DefaultTransport.(*http.Transport).Clone()
+		d.own = ownTransport()
 		client.Transport = d.own
 	}
 	// A redirect would carry the token to another location: its answer
@@ -174,6 +220,23 @@ func New(c Config) *Dispatcher {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	d.client = &client
 	return d
+}
+
+// ownTransport is the transport of the dispatcher's own client, made here
+// rather than cloned from http.DefaultTransport, which a program may have
+// replaced: HTTP/1.1 only, whose transport never sends a request again on
+// a connection of its own, with Go's usual proxy, dial and TLS settings.
+func ownTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
 }
 
 // Close releases the idle connections of the dispatcher's own client.
@@ -228,23 +291,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, dx platform.Dispatch) (*platf
 		segs[i] = url.PathEscape(s)
 	}
 	route := "jobs/run/" + kinds[dx.Kind] + "/" + strings.Join(segs, "/")
-	q := url.Values{}
-	if dx.Tag != "" {
-		q.Set("tag", dx.Tag)
-	}
-	if dx.ScheduledInSecs > 0 {
-		q.Set("scheduled_in_secs", strconv.FormatInt(dx.ScheduledInSecs, 10))
-	}
-	own := func(id string) bool { return id == dx.Caller["WM_JOB_ID"] || id == dx.Caller["WM_ROOT_FLOW_JOB_ID"] }
-	if dx.ParentJob != "" && !own(dx.ParentJob) {
-		q.Set("parent_job", dx.ParentJob)
-	}
-	if dx.RootJob != "" && !own(dx.RootJob) {
-		q.Set("root_job", dx.RootJob)
+	own := func(id string) bool {
+		return sameJob(id, dx.Caller["WM_JOB_ID"]) || sameJob(id, dx.Caller["WM_ROOT_FLOW_JOB_ID"])
 	}
 	u := d.base + "/api/w/" + url.PathEscape(ws) + "/" + route
-	if len(q) > 0 {
-		u += "?" + q.Encode()
+	if q := runQuery(dx, own); q != "" {
+		u += "?" + q
 	}
 	fw, err := d.send(ctx, http.MethodPost, u, dx.Args, route, "dispatch outcome unknown", dx.Mutated)
 	if err != nil {
@@ -252,10 +304,94 @@ func (d *Dispatcher) Dispatch(ctx context.Context, dx platform.Dispatch) (*platf
 	}
 	if fw.Status >= 200 && fw.Status < 300 {
 		if id, ok := canonicalUUID(strings.TrimSpace(string(fw.Body))); ok {
-			d.remember(id, job{workspace: ws, scope: dx.Host.EffectiveWorkspace()})
+			d.remember(jobKey{scopeKey{ws, dx.Host.EffectiveWorkspace()}, id})
 		}
 	}
 	return fw, nil
+}
+
+// runQuery is the query string of dx's request: dx.Query as the step sent
+// it, each parameter in its place and spelling, without a parent_job or a
+// root_job that own says is one of the step's own jobs. Without dx.Query,
+// it is made from dx's fields: a tag that is not empty, a positive
+// scheduled_in_secs, and the links that are not the step's own.
+func runQuery(dx platform.Dispatch, own func(string) bool) string {
+	link := func(key, value string) bool { return (key == "parent_job" || key == "root_job") && own(value) }
+	if dx.Query != "" {
+		var kept []string
+		for _, pair := range strings.Split(dx.Query, "&") {
+			k, v, _ := strings.Cut(pair, "=")
+			key, kerr := url.QueryUnescape(k)
+			value, verr := url.QueryUnescape(v)
+			if kerr == nil && verr == nil && link(key, value) {
+				continue
+			}
+			kept = append(kept, pair)
+		}
+		return strings.Join(kept, "&")
+	}
+	q := url.Values{}
+	if dx.Tag != "" {
+		q.Set("tag", dx.Tag)
+	}
+	if dx.ScheduledInSecs > 0 {
+		q.Set("scheduled_in_secs", strconv.FormatInt(dx.ScheduledInSecs, 10))
+	}
+	if dx.ParentJob != "" && !link("parent_job", dx.ParentJob) {
+		q.Set("parent_job", dx.ParentJob)
+	}
+	if dx.RootJob != "" && !link("root_job", dx.RootJob) {
+		q.Set("root_job", dx.RootJob)
+	}
+	return q.Encode()
+}
+
+// sameJob reports whether a link names the job whose id is own: the same
+// UUID in any of its spellings (upper case, without hyphens, in braces or
+// as a URN), or, for an id that is not a UUID, the same text. An empty own
+// names no job.
+func sameJob(link, own string) bool {
+	if own == "" {
+		return false
+	}
+	a, aok := uuidDigits(link)
+	b, bok := uuidDigits(own)
+	if aok && bok {
+		return a == b
+	}
+	return link == own
+}
+
+// uuidDigits returns the 32 hex digits of a UUID in lower case, in the
+// spellings that the facade takes as a job id: hyphenated in any case, 32
+// digits without hyphens, or hyphenated in braces or after urn:uuid:.
+func uuidDigits(s string) (string, bool) {
+	simple := true
+	switch {
+	case len(s) >= 2 && s[0] == '{' && s[len(s)-1] == '}':
+		s, simple = s[1:len(s)-1], false
+	case strings.HasPrefix(s, "urn:uuid:"):
+		s, simple = s[len("urn:uuid:"):], false
+	}
+	if len(s) == 36 {
+		if c, ok := canonicalUUID(s); ok {
+			return strings.ReplaceAll(c, "-", ""), true
+		}
+		return "", false
+	}
+	if !simple || len(s) != 32 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isHex(s[i]) {
+			return "", false
+		}
+	}
+	return strings.ToLower(s), true
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 // Forward sends a job read or result poll of a job that the dispatcher
@@ -265,9 +401,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, dx platform.Dispatch) (*platf
 // Any other id gets nil, with nothing sent.
 func (d *Dispatcher) Forward(ctx context.Context, id, workspace, scope, path, query string) (*platform.Forwarded, error) {
 	d.mu.Lock()
-	j, ok := d.jobs[id]
+	_, ok := d.jobs[jobKey{scopeKey{workspace, scope}, id}]
 	d.mu.Unlock()
-	if !ok || j.workspace != workspace || j.scope != scope || !strings.HasPrefix(path, "/api/") {
+	if !ok || !strings.HasPrefix(path, "/api/") {
 		return nil, nil
 	}
 	u := d.base + path
@@ -280,54 +416,84 @@ func (d *Dispatcher) Forward(ctx context.Context, id, workspace, scope, path, qu
 
 // send makes one request and reads its answer, within the dispatcher's
 // timeout and ctx. Its errors are those of platform.RemoteDispatcher,
-// which name route and why, never the token: 503 when the request was not
-// written, 504 with unknown in the text when it was and no whole answer
-// came, 502 for an answer beyond maxAnswer. wrote is called once the
-// request has been written, or once an answer has come; nil for none.
+// which name route and why, never the token: 503 when the request was
+// never sent, 504 with unknown in the text when it may have been and no
+// whole answer came, 502 for an answer that a step's reply cannot carry or
+// that holds the token.
+//
+// The request may have been sent once the client has a connection to the
+// real Windmill: from then on, a write that fails part way, or an answer
+// that never comes, leaves the outcome unknown, and wrote is called, once;
+// nil for none. Before that, a context that has ended, a failed dial, a
+// proxy or a TLS handshake that fails, nothing was sent. A POST goes on a
+// connection of its own, never one that an earlier request left open, with
+// a body that has no GetBody, so that no transport of Go's sends it again.
 func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, route, unknown string, wrote func()) (*platform.Forwarded, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
+	}
 	errTimeout := fmt.Errorf("no answer within %s", d.timeout)
 	ctx, cancel := context.WithTimeoutCause(ctx, d.timeout, errTimeout)
 	defer cancel()
-	var written atomic.Bool
+	var sent atomic.Bool
 	mark := func() {
-		if written.CompareAndSwap(false, true) && wrote != nil {
+		if sent.CompareAndSwap(false, true) && wrote != nil {
 			wrote()
 		}
 	}
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) {
-		if i.Err == nil {
-			mark()
-		}
-	}})
-	var rd io.Reader
-	if body != nil {
-		rd = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, rd)
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { mark() }})
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
+	}
+	if len(body) > 0 {
+		// No GetBody: a transport cannot replay what it has read.
+		req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	}
 	req.Header.Set("Authorization", "Bearer "+d.token)
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
+		req.Close = true
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		if written.Load() {
+		if sent.Load() {
 			return nil, d.failure(504, "remote windmill: "+unknown+": "+route, ctx, err)
 		}
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
 	}
 	defer resp.Body.Close()
 	mark()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, d.maxAnswer+1))
+	ctype := resp.Header.Get("Content-Type")
 	switch {
 	case err != nil:
 		return nil, d.failure(504, "remote windmill: "+unknown+": "+route, ctx, err)
-	case len(b) > maxAnswer:
-		return nil, &platform.Error{Variant: "Generic", Status: 502, Message: fmt.Sprintf("remote windmill: the answer to %s exceeds %d MiB", route, maxAnswer>>20)}
+	case int64(len(b)) > d.maxAnswer || len(ctype) > maxContentType:
+		return nil, &platform.Error{Variant: "Generic", Status: 502, Message: fmt.Sprintf("remote windmill: the answer to %s exceeds %d bytes, the most that a step's reply carries", route, d.maxAnswer)}
+	case d.holdsToken(b) || d.holdsToken([]byte(ctype)):
+		return nil, &platform.Error{Variant: "Generic", Status: 502, Message: "remote windmill: the answer to " + d.mask(route) + " holds the token, which no step may see"}
 	}
-	return &platform.Forwarded{Status: resp.StatusCode, ContentType: resp.Header.Get("Content-Type"), Body: b}, nil
+	return &platform.Forwarded{Status: resp.StatusCode, ContentType: ctype, Body: b}, nil
+}
+
+// holdsToken reports whether b holds the token, as it is or as it reads
+// inside a JSON string.
+func (d *Dispatcher) holdsToken(b []byte) bool {
+	for _, f := range d.tokenForms {
+		if bytes.Contains(b, []byte(f)) {
+			return true
+		}
+	}
+	return false
+}
+
+// mask replaces the token wherever text holds it.
+func (d *Dispatcher) mask(text string) string {
+	if d.token == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, d.token, "[token]")
 }
 
 // failure is the error of a request that got no answer: the text what,
@@ -345,29 +511,46 @@ func (d *Dispatcher) failure(status int, what string, ctx context.Context, err e
 			why = "the step's call ended before the answer came"
 		}
 	}
-	msg := what + ": " + why
-	if d.token != "" {
-		msg = strings.ReplaceAll(msg, d.token, "[token]")
-	}
+	msg := d.mask(what + ": " + why)
 	return &platform.Error{Variant: "Generic", Status: status, Message: msg}
 }
 
-// remember keeps the job id, forgetting the oldest once MaxJobs are kept.
-func (d *Dispatcher) remember(id string, j job) {
+// remember keeps the job k, its scope's latest: past MaxJobs in its
+// scope, the scope's oldest goes, and past MaxJobsTotal in all, the oldest
+// of all. A job kept already stays where it is.
+func (d *Dispatcher) remember(k jobKey) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.jobs[id]; ok {
-		d.jobs[id] = j
+	if _, ok := d.jobs[k]; ok {
 		return
 	}
-	if len(d.order) < MaxJobs {
-		d.order = append(d.order, id)
-	} else {
-		delete(d.jobs, d.order[d.next])
-		d.order[d.next] = id
-		d.next = (d.next + 1) % MaxJobs
+	scope := d.scopes[k.scopeKey]
+	if scope == nil {
+		scope = list.New()
+		d.scopes[k.scopeKey] = scope
 	}
-	d.jobs[id] = j
+	if scope.Len() >= MaxJobs {
+		d.forget(scope.Front().Value.(jobKey))
+	} else if d.all.Len() >= MaxJobsTotal {
+		d.forget(d.all.Front().Value.(jobKey))
+	}
+	if d.scopes[k.scopeKey] == nil {
+		// forget dropped the scope's list, which held its last job.
+		d.scopes[k.scopeKey] = scope
+	}
+	d.jobs[k] = &remembered{inScope: scope.PushBack(k), inAll: d.all.PushBack(k)}
+}
+
+// forget drops the job k, and its scope's list once empty.
+func (d *Dispatcher) forget(k jobKey) {
+	r := d.jobs[k]
+	delete(d.jobs, k)
+	d.all.Remove(r.inAll)
+	scope := d.scopes[k.scopeKey]
+	scope.Remove(r.inScope)
+	if scope.Len() == 0 {
+		delete(d.scopes, k.scopeKey)
+	}
 }
 
 // canonicalUUID returns s, a UUID in its hyphenated form, in lower case,
@@ -383,8 +566,7 @@ func canonicalUUID(s string) (string, bool) {
 			if c != '-' {
 				return "", false
 			}
-		case '0' <= c && c <= '9', 'a' <= c && c <= 'f', 'A' <= c && c <= 'F':
-		default:
+		case !isHex(c):
 			return "", false
 		}
 	}

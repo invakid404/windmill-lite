@@ -81,16 +81,29 @@ type Caller struct {
 // within returns ctx, the context of one of c's calls, ended also when c's
 // invocation ends, and the function that releases it. A call that the
 // facade forwards to a real Windmill takes it, so that its request is
-// cancelled with the step that made it.
+// cancelled with the step that made it. It carries the invocation's
+// deadline when that comes first, and it is already ended when the
+// invocation is, so that nothing is sent for a step that has ended.
 func (c *Caller) within(ctx context.Context) (context.Context, context.CancelFunc) {
 	if c.ctx == nil {
 		return context.WithCancel(ctx)
 	}
+	var release context.CancelFunc = func() {}
+	if d, ok := c.ctx.Deadline(); ok {
+		if own, set := ctx.Deadline(); !set || d.Before(own) {
+			ctx, release = context.WithDeadlineCause(ctx, d, context.DeadlineExceeded)
+		}
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
+	if c.ctx.Err() != nil {
+		// AfterFunc would cancel on a goroutine of its own, later.
+		cancel(context.Cause(c.ctx))
+	}
 	stop := context.AfterFunc(c.ctx, func() { cancel(context.Cause(c.ctx)) })
 	return ctx, func() {
 		stop()
 		cancel(nil)
+		release()
 	}
 }
 
@@ -102,11 +115,13 @@ type Call struct {
 	Route  *Route
 	Params map[string]string
 	Method string
-	// Path is the request's path, escaped as sent; Query its query.
-	Path    string
-	Query   url.Values
-	Headers map[string]string
-	Body    []byte
+	// Path is the request's path, escaped as sent; Query its query, and
+	// RawQuery the query string as sent.
+	Path     string
+	Query    url.Values
+	RawQuery string
+	Headers  map[string]string
+	Body     []byte
 }
 
 // Reply is the answer to a call. Status is a final HTTP status.
@@ -572,7 +587,7 @@ func (f *Facade) route(req request, byID string, intercepted bool) func(context.
 	}
 	rec.Inv, rec.Registration = e.caller.ID, RegistrationKey(e.token)
 	e.calls = append(e.calls, rec)
-	call := &Call{Caller: &e.caller, Method: req.method, Path: rec.Path, Query: u.Query(), Headers: rec.Headers, Body: req.body}
+	call := &Call{Caller: &e.caller, Method: req.method, Path: rec.Path, Query: u.Query(), RawQuery: u.RawQuery, Headers: rec.Headers, Body: req.body}
 	api, isAPI := strings.CutPrefix(rec.Path, "/api/")
 	var h Handler
 	if isAPI {

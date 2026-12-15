@@ -58,7 +58,7 @@ func (f *Facade) dispatch(kind platform.DispatchKind, param string) Handler {
 			Caller:    c.Caller.Env,
 			Host:      c.Caller.Host,
 			Workspace: c.Params["workspace"],
-			Mutated:   c.Caller.mutated,
+			Query:     c.RawQuery,
 		}
 		if s := c.Query.Get("scheduled_in_secs"); s != "" {
 			n, err := strconv.ParseInt(s, 10, 64)
@@ -93,6 +93,8 @@ func (f *Facade) startRemote(ctx context.Context, c *Call, d platform.Dispatch) 
 	}
 	ctx, done := c.Caller.within(ctx)
 	defer done()
+	// Only a dispatch that may go to a real Windmill can mark the run.
+	d.Mutated = c.Caller.mutated
 	fw, err := r.Dispatch(ctx, d)
 	switch {
 	case err != nil:

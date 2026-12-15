@@ -88,10 +88,10 @@ wave proceed in parallel. Coding can begin a wave earlier against frozen
 interfaces. A milestone's "Needs merged" lists everything its exit gate
 needs, not only what its code imports, so an exit gate never depends on a
 later milestone. **External gates** are inputs from outside the repository's
-code: S1 is a request to the semantics team listed in the [README](README.md),
-and H-b is the human decision on hybrid dispatch under the CE terms, which
-the maintainer made: calling a user's own Windmill through its API is
-ordinary API use ([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). **MVP** marks what the first
+code: S1 is a request to the semantics team listed in the [README](README.md).
+Calling a user's own Windmill through its API, as `internal/platform/remote`
+does, is ordinary API use under the CE terms
+([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). **MVP** marks what the first
 host integration needs. Engine milestones are numbered N and platform
 milestones PF, so that no milestone id looks like a deviation id of
 [0001](0001-equivalence-contract.md).
@@ -153,7 +153,7 @@ milestones PF, so that no milestone id looks like a deviation id of
 | F3b | **host-mode integration gate** | F2b, F2c, F3a, E1 | on Bun 1.3.10, with a public test supervisor that only restarts on exit: the flow suite in `warm` and in host mode; the never-settling-step, watchdog, `watchdog/finite-cpu` (host mode) and resource-release tests of [0004](0004-harness-protocol.md); the H11 policy case | 11 | yes |
 | F8a | **the shared module-code record** ([0013](0013-shared-module-code.md)): each option for memory that grows with the step modules a process loads, measured on a public synthetic reproduction and on a closure shaped like a host's; a design milestone | F3b, F3h | the record, with each option measured on both fixtures, in host mode or, where the runtime cannot load its layout yet, in a loader model; the synthetic reproduction as a host-mode test in three layouts (per-script, one shared instance, the shared-code prototype); the embedder-shaped closure as a test behind `WL_MEMORY_PROBE`; a Codex review of the record | 12 | yes |
 | F8b | **shared code** ([0013](0013-shared-module-code.md)): one closure per build group, an instance per step module in `warm` and host mode, the manifest and trace fields, D18; the runtime keeps only the metadata fields it reads | F8a | 0013's D18 step and build cases in `warm`, host mode and `fresh`; the flow suite in `warm` and host mode from bundles built with shared code; 0013's memory gate (the embedder-shaped closure at most 650 MiB peak with 34 modules and eight concurrent runs over 1,000 runs, at most 16 MiB per further module; the synthetic reproduction at most 1.5 MiB per further module) | 13 | yes |
-| R1 | `internal/platform/remote`: remote dispatch, then hybrid dispatch's step delegation and proxied platform | PF3, **H-b** (answered) | remote dispatch: `TestRemoteDispatch` (wl) and `TestHostRemoteDispatch` (cmd/windmill-lite) against a stand-in Windmill | — | no |
+| R1 | `internal/platform/remote`: remote dispatch, then hybrid dispatch's step delegation and proxied platform | PF3 | remote dispatch: `TestRemoteDispatch` (wl) and `TestHostRemoteDispatch` (cmd/windmill-lite) against a stand-in Windmill | — | no |
 
 **Further harnesses** (Python, then Deno, Go, Bash) and the remaining
 `later` findings are a programme, not a milestone. It is planned through
@@ -169,8 +169,7 @@ host's memory budget needs shared code
   waves after the contracts, before the engine milestones build on them.
 - A host whose flows use native steps also waits for the semantics team's
   request on native steps and for the native boundary mode.
-- Nothing else waits on an external gate: the human decision that hybrid
-  dispatch waited for is made.
+- Nothing else waits on an external gate.
 
 **Deferred out of the first edition:** a wazero (no-cgo) expression backend
 ([where semantics live](0003-semantics-placement.md)), and the further

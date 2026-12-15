@@ -25,21 +25,21 @@ The package uses only Go's standard library.
 
 | File | What it holds |
 |---|---|
-| `remote.go` | `Config`, `Dispatcher`, `New`, `CheckURL`, `CheckTarget`, `Matches`, `DefaultTimeout`, `MaxJobs` |
+| `remote.go` | `Config`, `Dispatcher`, `New`, `CheckURL`, `CheckTarget`, `Matches`, `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` |
 | `remote_test.go` | The tests ([Tests](#tests)) |
 
 ## Public surface
 
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
-| `Config` | struct | The base URL, the token, the target patterns, the timeout of each request and an optional `*http.Client` | `wl` |
+| `Config` | struct | The base URL, the token, the target patterns, the timeout of each request, an optional `*http.Client` and an optional bound on an answer's body | `wl`; tests |
 | `New`, `Dispatcher` | function, struct | The dispatcher of a checked `Config`, safe for concurrent use | `wl` |
 | `Dispatcher.Dispatch`, `Dispatcher.Forward` | methods | `platform.RemoteDispatcher`: start a dispatch, forward a job read or poll | the facade |
 | `Dispatcher.Sends` | method | Whether a pattern matches a dispatch's target | `Dispatch`; tests |
 | `Dispatcher.Close` | method | Releases the idle connections of its own client | `wl` (`Runtime.Close`) |
 | `CheckURL` | function | Checks a base URL and returns it without a trailing slash, or why it refuses it | `wl` |
 | `CheckTarget`, `Matches` | functions | Check a target pattern, and match one against a target | `wl`, `Dispatcher` |
-| `DefaultTimeout`, `MaxJobs` | constants | 30 s for each request when `Config.Timeout` is zero; 4,096 remembered jobs | `wl`'s docs; tests |
+| `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` | constants | 30 s for each request when `Config.Timeout` is zero; 4,096 remembered jobs in each scope, and 65,536 in all | `wl`'s docs; tests |
 
 ## Settings
 
@@ -79,15 +79,34 @@ matches the target. Otherwise it sends one request:
   is the one in the step's path, and each segment of the target is
   escaped as a path segment.
 - The body is the step's, byte for byte, typed `application/json`.
-- The query has the step's `tag` and its `scheduled_in_secs` when they are
-  set, and its `parent_job` and `root_job` unless their value is the
-  step's `WM_JOB_ID` or `WM_ROOT_FLOW_JOB_ID`.
+- The query is the step's own query string (`Dispatch.Query`), each
+  parameter in its place and spelling, an empty `tag` or a
+  `scheduled_in_secs` of `0` or `007` included.
+- Only a `parent_job` or a `root_job` that names the step's `WM_JOB_ID`
+  or `WM_ROOT_FLOW_JOB_ID` is removed. It names that job in any spelling
+  of its UUID that the facade takes as a job id: upper case, 32 digits
+  without hyphens, or hyphenated in braces or after `urn:uuid:`. An id
+  that is not a UUID must match as text.
 - `Authorization: Bearer <token>`.
 - The client never follows a redirect: `CheckRedirect` returns
   `http.ErrUseLastResponse`, and the redirect is the step's answer. The
   dispatcher copies a host's `*http.Client` to set it.
-- It is never retried. Go's transport retries a request only when nothing
-  of it was written, so a job never starts twice.
+
+**One attempt.** A dispatch is sent at most once, so a job never starts
+twice:
+
+- Its body has no `GetBody`, so none of Go's transports can send it again
+  once read, over HTTP/1.1 or HTTP/2. They send a request without a body
+  again only when the first attempt cannot have reached Windmill's
+  handler: nothing of it was written, or an HTTP/2 server refused its
+  stream.
+- It goes on a connection of its own (`Request.Close`).
+- The dispatcher's own client speaks HTTP/1.1 only, over a transport that
+  it makes rather than clones from `http.DefaultTransport`, which a
+  program may have replaced. It takes the proxy from the environment, as
+  Go's default does.
+- A host's `*http.Client` must keep to this too: its transport must not
+  send a request again on its own, as one that buffers the body could.
 
 `Forward` sends a `GET` of the step's own path and query, with the token,
 for an id that `Dispatch` remembered, in the same workspace and for a
@@ -100,10 +119,20 @@ Both methods return Windmill's answer whatever its status: the status, the
 `Content-Type` and the body, as a `platform.Forwarded`.
 
 - A `Dispatch` answer with a 2xx status whose body is a UUID is
-  remembered, in lower case, the form of the facade's job routes. The
-  table keeps the latest 4,096 (`MaxJobs`) and forgets the oldest.
-- An answer over 512 MiB, the largest message of the harness protocol,
-  fails with a 502.
+  remembered, in lower case, the form of the facade's job routes, under
+  its workspace and the dispatching run's workspace scope. Each scope
+  keeps its latest 4,096 (`MaxJobs`), so one scope's dispatches never
+  push out another's. Past 65,536 in all (`MaxJobsTotal`), the oldest of
+  all goes.
+- An answer that a step's reply cannot carry fails with a 502. The bound
+  is `Config.MaxAnswer`, by default `harness.MaxPlatformBody`: the largest
+  body that a reply carries in a message of the harness protocol. That is
+  512 MiB less 64 KiB for the rest of the reply, of which the body takes
+  three quarters, since it travels as base64: about 384 MiB. A content
+  type over 4 KiB fails too.
+- An answer that holds the token fails with a 502: in its body or its
+  content type, as it is or as it reads inside a JSON string. No step
+  sees the token, even when Windmill or a proxy before it echoes it.
 
 ## Errors
 
@@ -112,10 +141,11 @@ answers as text with their status.
 
 | When | Status | Text |
 |---|---|---|
-| The request was not written: no connection, a refused or reset one, a name that does not resolve | 503 | `remote windmill unavailable: <route>: <reason>` |
-| A dispatch was written and no whole answer came | 504 | `remote windmill: dispatch outcome unknown: <route>: <reason>` |
-| A forwarded read was written and no whole answer came | 504 | `remote windmill: no answer: <route>: <reason>` |
-| The answer was larger than 512 MiB | 502 | `remote windmill: the answer to <route> exceeds 512 MiB` |
+| Nothing was sent: the step's call had ended, no connection, a refused one, a name that does not resolve, a failed TLS handshake | 503 | `remote windmill unavailable: <route>: <reason>` |
+| A dispatch may have been sent and no whole answer came | 504 | `remote windmill: dispatch outcome unknown: <route>: <reason>` |
+| A forwarded read may have been sent and no whole answer came | 504 | `remote windmill: no answer: <route>: <reason>` |
+| The answer is larger than a step's reply carries | 502 | `remote windmill: the answer to <route> exceeds <n> bytes, the most that a step's reply carries` |
+| The answer holds the token | 502 | `remote windmill: the answer to <route> holds the token, which no step may see` |
 
 - The route is the request's path after its workspace, such as
   `jobs/run/p/f/jobs/a`.
@@ -125,10 +155,11 @@ answers as text with their status.
   answer came`.
 - The token is replaced with `[token]` wherever it appears in the text.
 
-**What counts as written.** `httptrace`'s `WroteRequest` without an error
-marks the request written; so does an answer, which can come before the
-whole body is written. From then on, the request's `Dispatch.Mutated` is
-called, once, and a failure is a 504.
+**What counts as sent.** A request may have been sent once the client has
+a connection to the real Windmill (`httptrace`'s `GotConn`), or an
+answer: a write that fails part way may have reached Windmill. From then
+on, the request's `Dispatch.Mutated` is called, once, and a failure is a
+504. Before then, nothing reached Windmill, and a failure is a 503.
 
 **Timeouts.** Each request, from its start to the end of its answer's
 body, has `Config.Timeout`, 30 s by default, and the facade ends it with
@@ -138,7 +169,10 @@ the step's invocation as well.
 
 | Question | Decision | Why |
 |---|---|---|
-| Is a dispatch retried? | Never | A run request is not idempotent: a retry could start the job twice |
+| Is a dispatch retried? | Never, by the dispatcher or its transport | A run request is not idempotent: a retry could start the job twice |
+| When is an outcome unknown? | From the moment a connection is in hand | A partial write can still start the job; only a failure before any byte goes is known to have changed nothing |
+| May an answer that holds the token reach the step? | No: it is a 502 | The token is the host's; steps never see it. Masking it in the body would change Windmill's answer, so the answer is refused instead |
+| How are the remembered jobs bounded? | In each workspace scope, and in all | One busy tenant's dispatches must not make another's jobs unknown, and memory stays bounded |
 | Is a redirect followed? | Never; the step gets it | The token would go to the redirect's location |
 | Are the polls answered from a `JobResult`? | No: they are forwarded, and Windmill's answer reaches the step unchanged | It keeps Windmill's own shapes, bytes and errors, the ones a step written for Windmill expects |
 | Is a remembered id scoped? | To the workspace of its request and the workspace scope of the run that dispatched it | A step of another workspace finds no such job, as with the local dispatcher |
@@ -150,12 +184,17 @@ server stands in for the real Windmill.
 
 | Test | What it checks |
 |---|---|
-| `TestDispatchRequest` | The method, the escaped path, the body byte for byte, the token, the content type, the tag and schedule, each kind of link removed or kept; an error answer passed through; `Mutated` called once |
+| `TestDispatchRequest` | The method, the escaped path, the body byte for byte, the token and the content type. The tag and schedule, and each kind of link removed or kept, in each spelling of a UUID. The step's query as sent, an empty tag and a zero schedule included. An error answer passed through; `Mutated` called once |
 | `TestTargets` | `Matches` on each form of pattern; a target that no pattern matches sends nothing |
 | `TestChecks` | `CheckTarget` and `CheckURL`, and that a refusal never repeats the value |
-| `TestDispatchFailures` | 503 with no server and no `Mutated`; 504 on a dropped connection, a timeout and the step's end, with `Mutated`; one request only; no token or URL in the text |
+| `TestDispatchFailures` | 503, with nothing sent and no `Mutated`: no server, and a call that had ended. 504, with `Mutated`: a dropped connection, a write that fails part way, a timeout and the step's end. One request only; no token or URL in the text |
+| `TestTokenInAnswer` | An answer that holds the token, in its body, its content type or a JSON string, is a 502 that does not, for a dispatch and a forwarded read |
+| `TestAnswerLimit` | An answer of the bound comes through, one byte more is the 502, a long content type fails, and the default bound is `harness.MaxPlatformBody` |
+| `TestSingleAttempt` | A transport that would replay a request cannot; a supplied HTTP/2 client sends a dispatch once; the own client speaks HTTP/1.1 to a server that offers HTTP/2 |
+| `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
 | `TestNoRedirect` | A redirect is the answer, and its location sees no request |
-| `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's id is remembered; a dropped read's 504; the table's bound |
+| `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
+| `TestRetention` | Each scope keeps its latest `MaxJobs`, and a busy scope does not push out another's jobs. The same id in two scopes is two jobs, and `MaxJobsTotal` drops the oldest of all. Dispatches and forwards from many scopes at once (run it with `-race`) |
 
 The end-to-end tests are wl's `TestRemoteDispatch` and cmd/windmill-lite's
 `TestRemoteFlags`, `TestRunRemoteWindmill`, `TestHostRemoteDispatch` and

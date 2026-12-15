@@ -104,7 +104,7 @@ type Invocation struct {
 	Budget Budget
 	// Mutated, when set, marks the invocation's run as one that may have
 	// made a write: the run's trace reports MayHaveMutated from then on.
-	// The platform facade calls it once it has written a step's dispatch
+	// The platform facade calls it once a step's dispatch may have been sent
 	// to a real Windmill (ADR 0007, remote dispatch). It is safe to call
 	// from any goroutine, at any time; a call after the run ended changes
 	// nothing. nil for a root script's job, whose run reports that its

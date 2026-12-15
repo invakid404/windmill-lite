@@ -313,7 +313,7 @@ is `engine.Dispatcher`.
 | Operation | Route | Answer |
 |---|---|---|
 | `runScriptByPath`, `runFlowByPath` | `POST /w/{ws}/jobs/run/p/{path}`, `POST /w/{ws}/jobs/run/f/{path}` | `201` `text/plain; charset=utf-8` with the new job's id. The body is the run's arguments. The query's `parent_job`, `root_job`, `tag` and `scheduled_in_secs` go to the dispatcher with the caller's job variables |
-| `runScriptByHash` | `POST /w/{ws}/jobs/run/h/{hash}` | Refused as a target not in the bundle: a windmill-lite bundle records no script hash, so no hash names a root |
+| `runScriptByHash` | `POST /w/{ws}/jobs/run/h/{hash}` | Refused by the local dispatcher as a target not in the bundle: a windmill-lite bundle records no script hash, so no hash names a root. With remote dispatch, it goes there (below) |
 | `getCompletedJobResultMaybe` | `GET /w/{ws}/jobs_u/completed/get_result_maybe/{id}` | What `waitJob` polls ([WA-V2](../../../docs/semantics/client-api.md#wa-v2)): a dispatched run's `started`, `success`, `completed` and `result`, with `200` in the cases below the table |
 | `getCompletedJobResult` | `GET /w/{ws}/jobs_u/completed/get_result/{id}` | A dispatched run's result once it has completed. Before that, for a UUID that names no job, and in another workspace: `404` `Not found: Completed Job not found at name <id>` ([WA-19](../../../docs/semantics/client-api.md#wa-19)) |
 
@@ -368,9 +368,12 @@ what the bundle does not run
 ([remote dispatch](../../../docs/design/0007-platform-interface.md#remote-dispatch)):
 
 - **A dispatch** that the dispatcher refused with `NotInBundleError` goes
-  to `Remote.Dispatch`, with the workspace of the call's path and the
-  caller's run's mark of a write. Its answer, a job id or Windmill's own
-  error, reaches the step unchanged: status, content type and body.
+  to `Remote.Dispatch`, with the workspace of the call's path, the query
+  string as the step sent it (`Dispatch.Query`) and the caller's run's
+  mark of a write. Its answer, a job id or Windmill's own error, reaches
+  the step unchanged: status, content type and body. Only such a dispatch
+  carries the mark: a local dispatch holds no reference to the caller's
+  run.
 - **A job read, a result poll or the root lookup** (`getJob`,
   `getJobArgs`, `getCompletedJobResultMaybe`, `getCompletedJobResult`,
   `getRootJobId`) of a valid UUID, in the caller's own workspace, goes to
@@ -380,12 +383,17 @@ what the bundle does not run
 - **A forwarded 501** is Windmill's, so the call's record does not mark it
   unsupported, and the 501 policy leaves it alone.
 - **An error** of the remote dispatcher, a `*platform.Error`, is the
-  step's answer as text: `503` when the request was never written, `504`
-  when it was and no answer came.
+  step's answer as text
+  ([internal/platform/remote](../remote/README.md#errors)):
+  - `503` when nothing was sent;
+  - `504` when the request may have been sent and no whole answer came;
+  - `502` for an answer that holds the token or that a reply cannot
+    carry.
 - **The request ends with the step.** A handler's context ends when the
   call's transport gives up; a forwarded request also ends when the
   caller's invocation does (`Caller`'s invocation context, from the
-  executor).
+  executor), and carries its deadline. A call of an invocation that has
+  already ended starts with its context ended, so nothing is sent.
 
 ### Objects
 
@@ -638,7 +646,7 @@ The facade answers the services' errors as Windmill's API does
 | 401 | `Not authorized: unknown windmill-lite invocation token` | A call names no live invocation |
 | 401 | `Not authorized: Unauthorized` | A token is used outside its job's workspace |
 | 501 | `Not implemented in windmill-lite: <METHOD> <route template>`, or a handler's reason after the route's name | A route that windmill-lite does not serve ([The 501 policy](#the-501-policy)) |
-| 501 | `dispatch target not in bundle: <target>` | A dispatch target that is not a root of the bundle |
+| 501 | `dispatch target not in bundle: <target>` | A dispatch target that is not a root of the bundle, and that no remote dispatcher takes |
 | 502 | `Bad gateway: windmill-lite: the handler of <route> failed: <panic>`, or `… answered status <n>` | A handler panics or answers a status outside 200 to 599 |
 | 413 | `Bad request: the request body exceeds windmill-lite's limit` | A TCP body larger than `MaxBody`; recorded nowhere |
 | 400 | `Bad request: the request body could not be read` | A TCP body that cannot be read; recorded nowhere |

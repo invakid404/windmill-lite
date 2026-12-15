@@ -702,12 +702,15 @@ polls for them with a `JobResult`
 ([WA-V2](../../docs/semantics/client-api.md#wa-v2)).
 
 - **A `Dispatch`** holds the target (a script's or a flow's path, or a
-  script's hash, by `DispatchKind`), the arguments, the query's
-  `parent_job`, `root_job`, `tag` and `scheduled_in_secs`, the caller's
-  job variables and the workspace of the call's path. Its `Host` is the
-  caller's run's host configuration, which the dispatched run takes. Its
-  `Mutated` marks the caller's run as one that may have made a write,
-  which only a remote dispatcher calls.
+  script's hash, by `DispatchKind`) and the arguments. It holds the
+  query's `parent_job`, `root_job`, `tag` and `scheduled_in_secs`, and
+  the query string as sent. It holds the caller's job variables and the
+  workspace of the call's path.
+  - Its `Host` is the caller's run's host configuration, which the
+    dispatched run takes.
+  - Its `Mutated` marks the caller's run as one that may have made a
+    write. The facade sets it only on a dispatch that it hands to the
+    remote dispatcher, which calls it.
 - **`Dispatcher.Result`** takes the caller's workspace scope, and answers
   only for a job that a run of that scope dispatched; `""` takes any.
 - **A `JobResult`** says whether the job has started and, once it has
@@ -726,8 +729,9 @@ polls for them with a `JobResult`
   - the real Windmill's answer as a `Forwarded` (status, content type
     and body), which the facade passes on unchanged;
   - nil for a target that it does not send there, which keeps the 501;
-  - a `*Error`: 503 when the request was not written, 504 when it was and
-    no answer came.
+  - a `*Error`: 503 when nothing was sent, 504 when the request may have
+    been sent and no whole answer came, 502 for an answer that holds its
+    token or that a step's reply cannot carry.
 
   Its `Forward` does the same for the job reads and result polls of a job
   that it started. `wl` sets it from `Options.RemoteWindmill`, with the

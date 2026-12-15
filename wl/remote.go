@@ -40,7 +40,10 @@ type RemoteWindmill struct {
 	Timeout time.Duration
 	// HTTPClient, when set, sends the requests, such as a client with a
 	// proxy or its own TLS settings. The runtime uses a copy that follows no
-	// redirect. nil means a client of the runtime's own.
+	// redirect. Its transport must not send a request again on its own: a
+	// dispatch's body cannot be rewound, so Go's transports never resend
+	// it, but one that buffers the body could. nil means a client of the
+	// runtime's own, over HTTP/1.1.
 	HTTPClient *http.Client
 }
 

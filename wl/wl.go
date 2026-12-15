@@ -209,14 +209,16 @@ type Options struct {
 	// The runtime sends the request with RemoteWindmill.Token, which no
 	// step sees, removes from it the step's own job ids, which name no job
 	// there, and passes Windmill's answer to the step unchanged: a job id,
-	// or Windmill's own error. It sends each request once. A request that
-	// was never written answers 503, and one that was written without an
-	// answer 504, outcome unknown. The run reports MayHaveMutated once a
-	// request has been written. The job reads and result polls of a job
-	// that the runtime started there, which it remembers for the latest
-	// 4,096, go to the same Windmill. The job is a root of its own there,
-	// and the runtime never cancels it, a deviation (D25 of ADR 0001) that
-	// each flow run's trace lists.
+	// or Windmill's own error. It sends each request at most once. A
+	// request that was never sent answers 503, and one that may have been
+	// sent without a whole answer 504, outcome unknown; an answer that holds
+	// the token, or that a step's reply cannot carry, 502. A flow run
+	// reports MayHaveMutated once a request may have been sent, and a
+	// script run Started. The job reads and result polls of a job that the
+	// runtime started there, which it remembers for the latest 4,096 of each
+	// workspace scope, go to the same Windmill. A job dispatched without a
+	// link left is a root of its own there, and the runtime never cancels
+	// it, a deviation (D25 of ADR 0001) that each flow run's trace lists.
 	//
 	// Open refuses, naming the field and never a value: a URL that is not
 	// http or https, or that has user information, a query or a fragment;

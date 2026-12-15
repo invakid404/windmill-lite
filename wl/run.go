@@ -294,8 +294,11 @@ type Result struct {
 	// Result is the final result in its stored form (FX-36): the flow's
 	// result, or a script's result or failure value.
 	Result json.RawMessage
-	// MayHaveMutated is true once the run launched its first write-capable
-	// step (ADR 0008 H3).
+	// MayHaveMutated is true once a flow run launched its first
+	// write-capable step (ADR 0008 H3), or once a step's dispatch may have
+	// been sent to a real Windmill (Options.RemoteWindmill). A script run
+	// leaves it false: Started says when its script, and so its
+	// dispatches, may have made a write.
 	MayHaveMutated bool
 	// Trace is the flow run's trace; nil for a script run.
 	Trace *Trace

@@ -369,6 +369,11 @@ steps' dispatches of targets outside the bundle start, as `RemoteWindmill`
 does in [wl](../../wl/README.md#remote-dispatch):
 
 ```ts
+// The host's steps run in this process and read its environment, so the
+// token leaves the environment before connect.
+const token = process.env.WINDMILL_TOKEN!;
+delete process.env.WINDMILL_TOKEN;
+
 const host = await connect({
   engine: resolve("windmill-lite-darwin-arm64"),
   bundle: resolve("bundle"),
@@ -376,7 +381,7 @@ const host = await connect({
   identity: { workspace: "prod" },
   remoteWindmill: {
     url: "https://windmill.example.com",
-    token: process.env.WINDMILL_TOKEN!,
+    token,
     dispatchTargets: ["f/jobs/*", "u/admin/report"],
   },
 });
@@ -390,9 +395,17 @@ const host = await connect({
 - **The workspace** of each request is the run's: connect's or the run's
   `identity` sets it ([Job identity](#job-identity)).
 - **The token** reaches the engine only in its environment, as
-  `WL_REMOTE_WINDMILL_TOKEN`, and no step sees it. The URL and the
-  patterns become the engine's `-remote-windmill`,
-  `-remote-windmill-target` and `-remote-windmill-timeout` flags.
+  `WL_REMOTE_WINDMILL_TOKEN`; the host's own environment never gets it
+  from `connect()`. The URL and the patterns become the engine's
+  `-remote-windmill`, `-remote-windmill-target` and
+  `-remote-windmill-timeout` flags.
+- **The host's process is shared with its steps.** A step reads the
+  process environment, but for the variables of its invocation
+  ([the environment view](#inside-the-per-invocation-context)), so a token
+  left in a variable of the host's environment is a value that every step
+  can read. Delete that variable before `connect()`, as above. A step can
+  also reach what the host's code keeps in memory, such as the options
+  object: steps are trusted as the host's own code is.
 - **Refusals:** before it starts the engine, `connect()` refuses with
   `options`:
   - a `url` with user information, a query or a fragment;

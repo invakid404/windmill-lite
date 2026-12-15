@@ -23,6 +23,24 @@ const (
 	PartChunk = (MaxFrame - 1024) / 4 * 3
 )
 
+// platformReplyReserve is what a platform reply's message keeps for all
+// but its body: its envelope, its id and status, and headers of at most
+// 8 KiB in all.
+const platformReplyReserve = 64 << 10
+
+// MaxPlatformBody is the largest body of a platform reply whose message
+// fits in maxMessage bytes (zero means DefaultMaxMessage), with headers of
+// at most 8 KiB: the body travels as base64, four bytes for every three.
+// A facade that passes on a body it did not make, such as a real
+// Windmill's answer, refuses a longer one with an answer that fits, since
+// a reply that does not fit is never sent.
+func MaxPlatformBody(maxMessage int64) int64 {
+	if maxMessage <= 0 {
+		maxMessage = DefaultMaxMessage
+	}
+	return max(maxMessage-platformReplyReserve, 0) / 4 * 3
+}
+
 // appendFrame appends the frame carrying payload: its length as 4 bytes,
 // big-endian, then the payload.
 func appendFrame(dst, payload []byte) []byte {

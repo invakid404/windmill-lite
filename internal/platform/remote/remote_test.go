@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/invakid404/windmill-lite/internal/harness"
 	"github.com/invakid404/windmill-lite/internal/platform"
 )
 
@@ -28,8 +30,8 @@ const (
 
 // seen is a request as the stand-in received it.
 type seen struct {
-	Method, Path, RawPath, Auth, Type, Body string
-	Query                                   url.Values
+	Method, Path, RawPath, RawQuery, Auth, Type, Body, Proto string
+	Query                                                    url.Values
 }
 
 // standIn stands in for a real Windmill: it records each request and
@@ -46,7 +48,7 @@ func newStandIn(t *testing.T) *standIn {
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
-		s.seen = append(s.seen, seen{Method: r.Method, Path: r.URL.Path, RawPath: r.URL.EscapedPath(), Auth: r.Header.Get("Authorization"), Type: r.Header.Get("Content-Type"), Body: string(b), Query: r.URL.Query()})
+		s.seen = append(s.seen, seen{Method: r.Method, Path: r.URL.Path, RawPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery, Auth: r.Header.Get("Authorization"), Type: r.Header.Get("Content-Type"), Body: string(b), Proto: r.Proto, Query: r.URL.Query()})
 		answer := s.answer
 		s.mu.Unlock()
 		if answer != nil {
@@ -158,6 +160,34 @@ func TestDispatchRequest(t *testing.T) {
 	if r := s.take()[0]; len(r.Query) != 0 || r.Body != "" {
 		t.Errorf("a bare dispatch sent the query %v and the body %q", r.Query, r.Body)
 	}
+	// The step's own query goes as it sent it, but for the links to its
+	// own jobs, in whatever spelling of their UUID.
+	upper := strings.ToUpper(stepJob)
+	bare := strings.ReplaceAll(stepRun, "-", "")
+	for _, c := range []struct{ query, want string }{
+		{"tag=&scheduled_in_secs=0", "tag=&scheduled_in_secs=0"},
+		{"scheduled_in_secs=007&tag=a%20b&tag=c", "scheduled_in_secs=007&tag=a%20b&tag=c"},
+		{"parent_job=" + upper + "&root_job=%7B" + stepRun + "%7D&x=1", "x=1"},
+		{"parent_job=" + bare + "&root_job=%7B" + bare + "%7D", "root_job=%7B" + bare + "%7D"},
+		{"parent_job=urn:uuid:" + stepRun + "&root_job=" + other, "root_job=" + other},
+		{"parent_job=" + topJob, "parent_job=" + topJob},
+	} {
+		if _, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws", Query: c.query}); err != nil {
+			t.Fatal(err)
+		}
+		if r := s.take()[0]; r.RawQuery != c.want {
+			t.Errorf("the query ?%s went as ?%s, want ?%s", c.query, r.RawQuery, c.want)
+		}
+	}
+	// Without the step's query, a link to its job in another spelling is
+	// still its own.
+	if _, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws", ParentJob: upper, RootJob: "{" + stepRun + "}"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.take()[0]; r.RawQuery != "" {
+		t.Errorf("the step's own links went as ?%s", r.RawQuery)
+	}
+
 	// Windmill's error answers come back as they are.
 	s.setAnswer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -349,10 +379,223 @@ func TestDispatchFailures(t *testing.T) {
 		t.Errorf("the step's end: Mutated called %d times", mutated)
 	}
 
+	// The step's call has ended already: nothing is sent.
+	ctx, cancel = context.WithCancel(context.Background())
+	cancel()
+	_, err, mutated = run(d(hang.URL, 0), ctx)
+	check("an ended call", err, 503, "remote windmill unavailable: ")
+	if mutated != 0 || hits.Load() != 1 {
+		t.Errorf("an ended call: Mutated called %d times, the server hit %d times; want 0 and 1", mutated, hits.Load())
+	}
+
+	// A supplied transport that would send it whatever its context is
+	// never called.
+	var calls atomic.Int32
+	u, _ := CheckURL(hang.URL)
+	counted := New(Config{URL: u, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return http.DefaultTransport.RoundTrip(r.WithContext(context.Background()))
+	})}})
+	t.Cleanup(counted.Close)
+	_, err, mutated = run(counted, ctx)
+	check("an ended call, a supplied client", err, 503, "remote windmill unavailable: ")
+	if mutated != 0 || calls.Load() != 0 || hits.Load() != 1 {
+		t.Errorf("an ended call, a supplied client: Mutated %d, the transport called %d times, the server hit %d times", mutated, calls.Load(), hits.Load())
+	}
+
+	// The server takes part of the body and closes the connection: the
+	// write fails part way, and the request may have been acted on.
+	partial, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer partial.Close()
+	go func() {
+		for {
+			conn, err := partial.Accept()
+			if err != nil {
+				return
+			}
+			io.ReadFull(conn, make([]byte, 4096))
+			conn.(*net.TCPConn).SetLinger(0)
+			conn.Close()
+		}
+	}()
+	var pm atomic.Int32
+	big := []byte(`{"x":"` + strings.Repeat("a", 8<<20) + `"}`)
+	_, err = d("http://"+partial.Addr().String(), 0).Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/remote/" + token, Args: big, Caller: caller, Workspace: "ws", Mutated: func() { pm.Add(1) }})
+	check("a partial write", err, 504, "remote windmill: dispatch outcome unknown: ")
+	if pm.Load() != 1 {
+		t.Errorf("a partial write: Mutated called %d times, want 1", pm.Load())
+	}
+
 	// The token in a server's error text, which a transport error could
 	// quote, is masked too.
 	if err := d(closed, 0).failure(503, "remote windmill unavailable: x", context.Background(), fmt.Errorf("refused %s", token)); strings.Contains(err.Error(), token) {
 		t.Errorf("the error %q holds the token", err)
+	}
+}
+
+// No answer that holds the token reaches a step, as it is or inside a
+// JSON string, in the body or the content type, of a dispatch or a
+// forwarded read: it is a 502 that names the route, with the token
+// masked; the request was sent, so a dispatch's run is marked.
+func TestTokenInAnswer(t *testing.T) {
+	s := newStandIn(t)
+	d := dispatcher(t, s.URL, "*")
+	jsonToken := `wm-s3cr3t\/to\"ken`
+	d2 := New(Config{URL: d.base, Token: `wm-s3cr3t/to"ken`, Targets: []string{"*"}})
+	t.Cleanup(d2.Close)
+	for _, c := range []struct {
+		name  string
+		d     *Dispatcher
+		ctype string
+		body  string
+	}{
+		{"the body", d, "text/plain", "echo: " + token},
+		{"the content type", d, "text/plain; x=" + token, "fine"},
+		{"a JSON string", d2, "application/json", `{"auth":"Bearer ` + jsonToken + `"}`},
+	} {
+		s.setAnswer(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", c.ctype)
+			w.WriteHeader(201)
+			io.WriteString(w, c.body)
+		})
+		var mutated atomic.Int32
+		fw, err := c.d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/remote/" + token, Caller: caller, Workspace: "ws", Mutated: func() { mutated.Add(1) }})
+		var pe *platform.Error
+		if fw != nil || !errors.As(err, &pe) || pe.Status != 502 || !strings.HasPrefix(pe.Message, "remote windmill: the answer to jobs/run/p/f/remote/") || !strings.HasSuffix(pe.Message, " holds the token, which no step may see") || strings.Contains(pe.Message, c.d.token) || mutated.Load() != 1 {
+			t.Errorf("%s: %+v %v, Mutated %d", c.name, fw, err, mutated.Load())
+		}
+		id := strings.ToLower(newJob)
+		c.d.remember(jobKey{scopeKey{"ws", "scope"}, id})
+		fw, err = c.d.Forward(context.Background(), id, "ws", "scope", "/api/w/ws/jobs_u/get/"+id, "")
+		if fw != nil || !errors.As(err, &pe) || pe.Status != 502 || strings.Contains(pe.Message, token) {
+			t.Errorf("%s, a forwarded read: %+v %v", c.name, fw, err)
+		}
+	}
+}
+
+// An answer whose body a step's reply cannot carry is a 502 that it can;
+// one of the limit itself comes through. The limit is, by default, the
+// largest body that a reply carries in a message of the harness protocol.
+func TestAnswerLimit(t *testing.T) {
+	s := newStandIn(t)
+	u, _ := CheckURL(s.URL)
+	d := New(Config{URL: u, Token: token, Targets: []string{"*"}, MaxAnswer: 1000})
+	t.Cleanup(d.Close)
+	for _, n := range []int{1000, 1001} {
+		s.setAnswer(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); w.Write(make([]byte, n)) })
+		fw, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"})
+		var pe *platform.Error
+		switch {
+		case n == 1000 && (err != nil || len(fw.Body) != n):
+			t.Errorf("an answer of the limit: %v", err)
+		case n == 1001 && (!errors.As(err, &pe) || pe.Status != 502 || pe.Message != "remote windmill: the answer to jobs/run/p/f/a exceeds 1000 bytes, the most that a step's reply carries"):
+			t.Errorf("an answer past the limit: %+v %v", fw, err)
+		}
+	}
+	s.setAnswer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", strings.Repeat("t", maxContentType+1))
+		w.WriteHeader(201)
+	})
+	if _, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"}); err == nil {
+		t.Errorf("a content type past %d bytes came through", maxContentType)
+	}
+	if def := New(Config{URL: u, Token: token}); def.maxAnswer != harness.MaxPlatformBody(0) {
+		t.Errorf("the default limit %d, want %d", def.maxAnswer, harness.MaxPlatformBody(0))
+	}
+}
+
+// roundTripper is a function as a transport.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// replaying is a transport that sends a request again whenever it can
+// rewind its body, as Go's HTTP/2 transport does after a refused stream.
+type replaying struct{ next http.RoundTripper }
+
+func (r replaying) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.next.RoundTrip(req)
+	if err != nil || req.GetBody == nil {
+		return resp, err
+	}
+	resp.Body.Close()
+	body, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	again := req.Clone(req.Context())
+	again.Body = body
+	return r.next.RoundTrip(again)
+}
+
+// A dispatch is sent once: a supplied transport that would replay it
+// cannot, a supplied HTTP/2 client sends it once whole, and the
+// dispatcher's own client speaks HTTP/1.1 even to a server that offers
+// HTTP/2.
+func TestSingleAttempt(t *testing.T) {
+	s := newStandIn(t)
+	u, _ := CheckURL(s.URL)
+	d := New(Config{URL: u, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: replaying{http.DefaultTransport}}})
+	t.Cleanup(d.Close)
+	if _, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Args: []byte(`{"x":1}`), Caller: caller, Workspace: "ws"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.take(); len(got) != 1 {
+		t.Errorf("a replaying transport sent the dispatch %d times", len(got))
+	}
+
+	var seenProto []string
+	var mu sync.Mutex
+	h2 := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seenProto = append(seenProto, r.Proto+" "+string(b))
+		mu.Unlock()
+		w.WriteHeader(201)
+		io.WriteString(w, newJob)
+	}))
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	defer h2.Close()
+	hu, _ := CheckURL(h2.URL)
+	supplied := New(Config{URL: hu, Token: token, Targets: []string{"*"}, Client: h2.Client()})
+	t.Cleanup(supplied.Close)
+	if _, err := supplied.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Args: []byte(`{"x":2}`), Caller: caller, Workspace: "ws"}); err != nil {
+		t.Fatal(err)
+	}
+	own := New(Config{URL: hu, Token: token, Targets: []string{"*"}})
+	t.Cleanup(own.Close)
+	// Trust the server's certificate, as the dispatcher's own client
+	// would a real one's, and offer what it offers: no protocol by name.
+	own.own.TLSClientConfig = h2.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	own.own.TLSClientConfig.NextProtos = nil
+	if _, err := own.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Args: []byte(`{"x":3}`), Caller: caller, Workspace: "ws"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{`HTTP/2.0 {"x":2}`, `HTTP/1.1 {"x":3}`}; !slices.Equal(seenProto, want) {
+		t.Errorf("the server saw %q, want %q", seenProto, want)
+	}
+}
+
+// The dispatcher's own client does not take its settings from
+// http.DefaultTransport, which a program may have replaced with a
+// transport of another type.
+func TestReplacedDefaultTransport(t *testing.T) {
+	saved := http.DefaultTransport
+	http.DefaultTransport = replaying{saved}
+	defer func() { http.DefaultTransport = saved }()
+	s := newStandIn(t)
+	d := dispatcher(t, s.URL, "*")
+	if _, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.take(); len(got) != 1 {
+		t.Errorf("the stand-in saw %d requests", len(got))
 	}
 }
 
@@ -415,17 +658,27 @@ func TestForward(t *testing.T) {
 		t.Errorf("the stand-in saw %+v", got)
 	}
 
-	// An answer that is not 2xx, or not a job id, is not remembered.
+	// An answer that is not 2xx, or not a job id, is not remembered; a
+	// 201 with a job id, in the same scope, is.
+	scope := platform.Host{}.EffectiveWorkspace()
 	for _, a := range []struct {
 		status int
 		body   string
-	}{{400, "00000000-0000-4000-8000-0000000000b1"}, {201, "not a job"}} {
+		kept   bool
+	}{{400, "00000000-0000-4000-8000-0000000000b1", false}, {201, "00000000-0000-4000-8000-0000000000b2 and more", false}, {201, "00000000-0000-4000-8000-0000000000b3", true}} {
 		s.setAnswer(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(a.status); io.WriteString(w, a.body) })
-		d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"})
+		fw, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"})
+		if err != nil || fw == nil || fw.Status != a.status || string(fw.Body) != a.body {
+			t.Fatalf("the dispatch answered %d %q: %+v %v", a.status, a.body, fw, err)
+		}
+		bid := a.body[:36]
+		s.setAnswer(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "{}") })
+		fw, err = d.Forward(context.Background(), bid, "ws", scope, "/api/w/ws/jobs_u/completed/get_result_maybe/"+bid, "")
+		if err != nil || (fw != nil) != a.kept {
+			t.Errorf("after a %d %q, the poll of %s: %+v %v; want forwarded %t", a.status, a.body, bid, fw, err, a.kept)
+		}
 	}
-	if fw, _ := d.Forward(context.Background(), "00000000-0000-4000-8000-0000000000b1", "ws", "", path, ""); fw != nil {
-		t.Errorf("the id of a 400 answer was remembered")
-	}
+	s.take()
 
 	// A failed forward is 503 or 504 like a dispatch's, but it never
 	// mutates: it is a read.
@@ -439,17 +692,81 @@ func TestForward(t *testing.T) {
 		t.Errorf("a dropped poll: %v", err)
 	}
 
-	// The table keeps the latest MaxJobs.
-	d2 := dispatcher(t, s.URL, "*")
-	for i := 0; i <= MaxJobs; i++ {
-		d2.remember(fmt.Sprintf("00000000-0000-4000-8000-%012x", i), job{workspace: "ws"})
+}
+
+// The dispatcher keeps the latest MaxJobs jobs of each workspace scope:
+// one scope's dispatches never push out another's, the same id in two
+// scopes is two jobs, and MaxJobsTotal bounds all of them, the oldest of
+// all going first.
+func TestRetention(t *testing.T) {
+	jobID := func(i int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012x", i) }
+	key := func(scope string, i int) jobKey { return jobKey{scopeKey{"ws", scope}, jobID(i)} }
+	held := func(d *Dispatcher, k jobKey) bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		_, ok := d.jobs[k]
+		return ok
 	}
-	d2.mu.Lock()
-	n := len(d2.jobs)
-	_, first := d2.jobs["00000000-0000-4000-8000-000000000000"]
-	_, last := d2.jobs[fmt.Sprintf("00000000-0000-4000-8000-%012x", MaxJobs)]
-	d2.mu.Unlock()
-	if n != MaxJobs || first || !last {
-		t.Errorf("the table holds %d jobs, the first %t, the last %t; want %d, false, true", n, first, last, MaxJobs)
+	count := func(d *Dispatcher) (jobs, all, scopes int) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.jobs), d.all.Len(), len(d.scopes)
+	}
+
+	d := dispatcher(t, "http://127.0.0.1:1", "*")
+	d.remember(key("quiet", 0))
+	d.remember(key("busy", 0)) // the same id, another scope
+	for i := 1; i <= MaxJobs; i++ {
+		d.remember(key("busy", i))
+	}
+	if !held(d, key("quiet", 0)) {
+		t.Errorf("a busy scope pushed out another scope's job")
+	}
+	if held(d, key("busy", 0)) || !held(d, key("busy", 1)) || !held(d, key("busy", MaxJobs)) {
+		t.Errorf("the busy scope does not hold its latest %d", MaxJobs)
+	}
+	d.remember(key("busy", 1)) // again: it stays where it is
+	if n, all, scopes := count(d); n != MaxJobs+1 || all != n || scopes != 2 {
+		t.Errorf("%d jobs, %d in all, %d scopes; want %d, %d, 2", n, all, scopes, MaxJobs+1, MaxJobs+1)
+	}
+
+	// Across scopes, the total holds: the oldest of all goes first.
+	d = dispatcher(t, "http://127.0.0.1:1", "*")
+	for i := 0; i < MaxJobsTotal; i++ {
+		d.remember(key(fmt.Sprint("s", i%32), i))
+	}
+	d.remember(key("late", 0))
+	if held(d, key("s0", 0)) || !held(d, key("s1", 1)) || !held(d, key("late", 0)) {
+		t.Errorf("past MaxJobsTotal, the oldest of all did not go")
+	}
+	if n, all, _ := count(d); n != MaxJobsTotal || all != n {
+		t.Errorf("%d jobs, %d in all; want %d", n, all, MaxJobsTotal)
+	}
+
+	// Dispatches and forwards from many scopes at once.
+	s := newStandIn(t)
+	d = dispatcher(t, s.URL, "*")
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			host := platform.Host{Workspace: fmt.Sprint("scope-", g)}
+			for i := 0; i < 20; i++ {
+				fw, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws", Host: host})
+				if err != nil || fw.Status != 201 {
+					t.Errorf("a dispatch: %+v %v", fw, err)
+					return
+				}
+				id := strings.ToLower(newJob)
+				if _, err := d.Forward(context.Background(), id, "ws", host.Workspace, "/api/w/ws/jobs_u/get/"+id, ""); err != nil {
+					t.Errorf("a forward: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if n, all, scopes := count(d); n != 8 || all != 8 || scopes != 8 {
+		t.Errorf("%d jobs, %d in all, %d scopes; want 8 of each", n, all, scopes)
 	}
 }
