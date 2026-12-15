@@ -52,7 +52,8 @@ type Trace struct {
 	// CauseCanceled, CauseClosing or CauseFlowTimeout; "" otherwise.
 	CancelCause string
 	// MayHaveMutated is true once the first write-capable module launched
-	// (H3), in failed runs too.
+	// (H3), or once a step's dispatch may have been sent to a real Windmill
+	// (Invocation.Mutated), in failed runs too.
 	MayHaveMutated bool
 	// Cached is true when the result cache answered the run's flow job,
 	// for a flow with a cache_ttl (FX-40): it succeeded with the cached

@@ -2027,6 +2027,16 @@ func (r *run) firstWrite(ctx context.Context, site Site) bool {
 	return true
 }
 
+// mutated marks the run as one that may have made a write outside
+// windmill-lite, which a step's dispatch to a real Windmill can be
+// (Invocation.Mutated): MayHaveMutated, which no host approves first, as
+// it approves a write-capable step's launch (H3).
+func (r *run) mutated() {
+	r.mu.Lock()
+	r.trace.MayHaveMutated = true
+	r.mu.Unlock()
+}
+
 // jobEnv is the job identity of module i of fr's leaf job id, as its
 // reserved variables (ADR 0007, WA-4, WA-6, WA-V1): the flow the job runs
 // in is its parent (a child flow, or the loop's flow for a collapsed
@@ -2659,6 +2669,7 @@ func (r *run) invoke(ctx context.Context, fr *frame, i int, site Site, entry str
 		ModuleState: r.e.moduleState,
 		Platform:    r.ownPlatform(),
 		Host:        r.host,
+		Mutated:     r.mutated,
 	}
 	if r.around != nil {
 		inv.Around = r.around(site)

@@ -67,6 +67,44 @@ type Caller struct {
 	// host's InvocationEnv hook may change that. Its Workspace scopes the job routes'
 	// lookups (scoped), and a run the invocation dispatches takes it.
 	Host platform.Host
+
+	// ctx is the invocation's context, which ends with the step's timeout,
+	// its run's cancellation and its run's end, and when the step returns;
+	// nil for an invocation registered without one (Register). A call
+	// forwarded to a real Windmill ends with it (within).
+	ctx context.Context
+	// mutated marks the invocation's run as one that may have made a write
+	// (engine.Invocation.Mutated); nil for none.
+	mutated func()
+}
+
+// within returns ctx, the context of one of c's calls, ended also when c's
+// invocation ends, and the function that releases it. A call that the
+// facade forwards to a real Windmill takes it, so that its request is
+// cancelled with the step that made it. It carries the invocation's
+// deadline when that comes first, and it is already ended when the
+// invocation is, so that nothing is sent for a step that has ended.
+func (c *Caller) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.ctx == nil {
+		return context.WithCancel(ctx)
+	}
+	var release context.CancelFunc = func() {}
+	if d, ok := c.ctx.Deadline(); ok {
+		if own, set := ctx.Deadline(); !set || d.Before(own) {
+			ctx, release = context.WithDeadlineCause(ctx, d, context.DeadlineExceeded)
+		}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	if c.ctx.Err() != nil {
+		// AfterFunc would cancel on a goroutine of its own, later.
+		cancel(context.Cause(c.ctx))
+	}
+	stop := context.AfterFunc(c.ctx, func() { cancel(context.Cause(c.ctx)) })
+	return ctx, func() {
+		stop()
+		cancel(nil)
+		release()
+	}
 }
 
 // Call is one platform call, attributed to its caller.
@@ -77,11 +115,13 @@ type Call struct {
 	Route  *Route
 	Params map[string]string
 	Method string
-	// Path is the request's path, escaped as sent; Query its query.
-	Path    string
-	Query   url.Values
-	Headers map[string]string
-	Body    []byte
+	// Path is the request's path, escaped as sent; Query its query, and
+	// RawQuery the query string as sent.
+	Path     string
+	Query    url.Values
+	RawQuery string
+	Headers  map[string]string
+	Body     []byte
 }
 
 // Reply is the answer to a call. Status is a final HTTP status.
@@ -92,6 +132,10 @@ type Reply struct {
 	// Warning, when set, is not sent: the call's record carries it, for the
 	// run's trace (a failure of the resource store, WA-13).
 	Warning string
+	// forwarded marks the answer of a real Windmill, which the facade
+	// passes on unchanged: its 501, if any, is Windmill's, not an
+	// unsupported call of windmill-lite's.
+	forwarded bool
 }
 
 // Handler answers the calls of one operation. It runs on a goroutine of
@@ -322,20 +366,22 @@ type Session struct {
 // it runs in become known with it, held by run, whose view renders its
 // record (WA-19).
 func (f *Facade) Register(id, run string, env map[string]string) *Session {
-	return f.register(id, run, env, nil, nil)
+	return f.register(id, run, env, nil, nil, nil, nil)
 }
 
 // register is Register for an invocation whose run chose its own platform
 // services, p (Caller.Platform), or none, and whose run has the identity
-// host (Caller.Host), when the invocation names it. The caller takes host
+// host (Caller.Host), when the invocation names it. ctx is the
+// invocation's context and mutated its run's mark of a write, each nil
+// for none (Caller). The caller takes host
 // from its invocation, never from a lookup by its job id, which an
 // InvocationEnv hook may change and another live invocation may share. Its
 // job registers with host, and a job of an invocation that names no host
 // takes its run's. A job id that a job of another workspace holds, which
 // only such a hook can give it, leaves that job alone: the invocation's job
 // registers under the invocation's own id instead.
-func (f *Facade) register(id, run string, env map[string]string, p *platform.Services, host *platform.Host) *Session {
-	e := &entry{caller: Caller{ID: id, Run: run, Env: env, Platform: p}, token: env["WM_TOKEN"], idle: make(chan struct{})}
+func (f *Facade) register(id, run string, env map[string]string, p *platform.Services, host *platform.Host, ctx context.Context, mutated func()) *Session {
+	e := &entry{caller: Caller{ID: id, Run: run, Env: env, Platform: p, ctx: ctx, mutated: mutated}, token: env["WM_TOKEN"], idle: make(chan struct{})}
 	var registered platform.Host
 	if host != nil {
 		e.caller.Host, registered = *host, *host
@@ -541,7 +587,7 @@ func (f *Facade) route(req request, byID string, intercepted bool) func(context.
 	}
 	rec.Inv, rec.Registration = e.caller.ID, RegistrationKey(e.token)
 	e.calls = append(e.calls, rec)
-	call := &Call{Caller: &e.caller, Method: req.method, Path: rec.Path, Query: u.Query(), Headers: rec.Headers, Body: req.body}
+	call := &Call{Caller: &e.caller, Method: req.method, Path: rec.Path, Query: u.Query(), RawQuery: u.RawQuery, Headers: rec.Headers, Body: req.body}
 	api, isAPI := strings.CutPrefix(rec.Path, "/api/")
 	var h Handler
 	if isAPI {
@@ -582,7 +628,7 @@ func (f *Facade) route(req request, byID string, intercepted bool) func(context.
 			f.mu.Lock()
 			rec.Status = rep.Status
 			rec.Warning = rep.Warning
-			rec.Unsupported = rep.Status == 501
+			rec.Unsupported = rep.Status == 501 && !rep.forwarded
 			if rec.Unsupported {
 				rec.Message = unsupportedMessage(rec, rep)
 			}

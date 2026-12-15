@@ -173,9 +173,9 @@ remotely.
 
 Each deviation has an id and a conformance case that shows the difference.
 A deviation fixed at build time is listed in the bundle manifest. One that
-depends on a runtime setting the host chooses (D15, D21, D24, and D2's
-watchdog), or on what a run meets (D20), is recorded in each run's trace
-that leaves the engine.
+depends on a runtime setting the host chooses (D15, D21, D24, D25, and
+D2's watchdog), or on what a run meets (D20), is recorded in each run's
+trace that leaves the engine.
 
 - A run's trace leaves the engine as the trace that the runtime returns
   for the run, and as the trace that its run-end hooks get.
@@ -208,6 +208,7 @@ that leaves the engine.
 | D22 | A job read of a job of a run that has ended (`GET /w/{ws}/jobs_u/get/{id}`, `jobs_u/get_args/{id}`) answers 501, `Not implemented in windmill-lite: GET /w/{ws}/jobs_u/get/{id}: the job's run has ended, and windmill-lite keeps no record of the jobs of a run that has ended`, which the 501 policy turns into the step's `UnsupportedPlatformCall`. Windmill answers it from the job's row as a completed job until its job retention removes the row, 30 days by default ([WA-19](../semantics/client-api.md#wa-19)/i). The root lookup still answers for the latest 4096 ended jobs (D3). Case: `conformance/flows/client-api/job-reads-ended`, run `ended`, which `TestEndedRunJobRead` (cmd/wltest) checks | the engine releases a run when it ends, so that a long-lived runtime holds only its live runs. Keeping finished runs' records would be retention that no step of a live run needs: a step reads the jobs of its own run, which lives while it runs | [0007](0007-platform-interface.md) |
 | D23 | Bun scripts run on Bun `1.4.3`, the version windmill-lite pins, where Windmill CE `v1.862.0`'s image runs `1.4.4` ([WR-3](../semantics/languages.md#wr-3)). A script sees it wherever Bun names its version (`Bun.version`, `process.versions.bun`): run `bun_version` of `conformance/flows/oracle/probes` records `"1.4.4"` on the oracle and is not required by the flow suite, while the step case WR-3/a (`conformance/steps/bun/wr-3.yaml`) holds windmill-lite to `"1.4.3"`. Bun 1.4.4's other changes that a script can observe differ as well (**D23, Bun 1.4.3 against 1.4.4**, below); no recorded case meets them | one Bun for every build, harness and host keeps a bundle's build and its run on the same runtime ([0010](0010-packaging.md)); the image's Bun moves with each Windmill release, and the pin moves only on purpose | [0010](0010-packaging.md) |
 | D24 | Steps write resources through the job API, such as the state of the stock client's `setState` ([WA-13](../semantics/client-api.md#wa-13)), into the runtime's resource store. The default memory store loses its entries when the runtime closes, and no other runtime or process sees them; Windmill keeps them in its database. A `windmill-lite run` keeps them for its one run, a host process for its connection (**D24, the memory resource store**, below) | a store is the host's choice, and the memory store needs nothing beyond the runtime; other stores implement the interface | [0007](0007-platform-interface.md) |
+| D25 | Opt-in: with remote dispatch, a dispatch that the host sends to a real Windmill goes without the step's own job ids as `parent_job` and `root_job`. It starts there as a root job of its own, unless the step named another parent or root. On Windmill, a job dispatched with those links joins the dispatching flow's job tree ([WA-V1](../semantics/client-api.md#wa-v1)): its flow variables, root lookup, flow user state, state path and queue priority differ. windmill-lite never cancels such a job, not even with the run that dispatched it (**D25, remote dispatch**, below) | windmill-lite's job ids name no job of the real Windmill, and windmill-lite has no way to cancel there a job whose outcome it does not follow | [0007](0007-platform-interface.md) |
 
 **Result polls of an ended run's jobs.** The deviation above for a job
 read of a job of a run that has ended also holds for the result polls,
@@ -307,6 +308,28 @@ durability, which Redis's configuration sets. Its entries outlive the
 runtime, and every runtime on the same Redis and key prefix sees them, so
 its runs do not list D24. `TestRunCommand` shows a state that one
 `windmill-lite run` writes on Redis read by the next, another process.
+
+**D25, remote dispatch.** A host turns it on with
+`wl.Options.RemoteWindmill`, the host SDK's `remoteWindmill`, the
+`-remote-windmill` flags of `windmill-lite run` and `windmill-lite host`,
+or the plugin configuration's `remote_windmill`
+([platform interface](0007-platform-interface.md)). Each flow run of such a
+runtime lists D25 in its trace, whether or not a step dispatches there.
+
+- The step's own job ids name no job there, so the dispatch goes without
+  them as links. A job dispatched with no link left, as the stock
+  client's dispatches are, is its own root
+  ([WA-V1](../semantics/client-api.md#wa-v1)), with its own root lookup
+  and flow user state.
+- A link that the step names itself, which is not one of its own job
+  ids, still goes as the step sent it, so such a job has that parent or
+  root there.
+- The job runs on the real Windmill until it ends there. windmill-lite
+  cancels neither it nor its children when the dispatching run is
+  canceled, ends or times out.
+- `TestRemoteDispatch` (wl) and `TestHostRemoteDispatch`
+  (cmd/windmill-lite) show the requests that a stand-in for the real
+  Windmill receives: without the step's own job ids as links.
 
 **D5, the native boundary mode.** A native invocation runs
 in a `node:vm` context of the harness process, made for it and released
@@ -442,7 +465,7 @@ sees only the error its client library raises, and nothing is recorded.
 | Restriction | Error | Record |
 |---|---|---|
 | In a warm or host-mode harness, step code reaches the platform only through `fetch`; other transports (`node:http`, raw sockets) find no listener | the step's client gets "connection refused"; nothing is recorded, because the refusal carries no invocation | [Platform interface](0007-platform-interface.md) |
-| A by-path target of a local dispatch (`runScript*`, `runFlow*`) must be a root of the bundle | the dispatching step fails with `UnsupportedPlatformCall`, `dispatch target not in bundle: <path>` | [Platform interface](0007-platform-interface.md) |
+| A by-path target of a local dispatch (`runScript*`, `runFlow*`) must be a root of the bundle, unless remote dispatch sends it to a real Windmill (D25) | the dispatching step fails with `UnsupportedPlatformCall`, `dispatch target not in bundle: <path>` | [Platform interface](0007-platform-interface.md) |
 | A host-provided module must be an ES module that does not export a binding it reassigns (`export let` that changes); a CommonJS module, whose names are known only when it runs, is refused | build error `host_module_live_binding`, or `host_module_commonjs` | [Packaging](0010-packaging.md) |
 | A Bun script that Windmill's bundled mode cannot build, and so fails at every run: an import that resolves to no script of the folder, including one a `.ts` rewrite collision corrupted ([WR-28](../semantics/languages.md#wr-28), [WR-38](../semantics/languages.md#wr-38)). And scripts Windmill runs that the build refuses: an `//npm` script, which installs with npm; a bundle that emits a file besides its module (an asset through Bun's file loader); a source the build's TypeScript parser rejects (the deprecated `import … assert {}` form) | build error `bundle_failed`, `unsupported_feature` for `//npm`, or `parse_failed` | [Packaging](0010-packaging.md) |
 | Two codebase scripts may not extract different assets to the same relative path, or to paths that would not form one tree | build error `asset_collision` | [IR, loader and validation](0002-ir-and-loader.md) |

@@ -5,15 +5,20 @@ local defaults, the read cache, the resource store and the interpolation
 walker work, and so do the job registry,
 [flow user state](#the-job-registry-and-flow-user-state) and the job reads
 of a live run. Flow user state lasts as long as its flow run, unlike a
-step's state in the resource store. The package defines the dispatcher's interface but has no
-dispatcher of its own, and it never decrypts Windmill's ciphertext.
+step's state in the resource store. The package never decrypts Windmill's
+ciphertext.
+
+The package defines the interfaces of two dispatchers and implements
+neither: the engine implements the local one, and
+[internal/platform/remote](remote/README.md) the remote one.
 
 Once a run has ended, the package keeps only the id, kind, root and path of
 its jobs, for the root lookup: not their records, arguments or variables.
 
 This README covers `internal/platform` and its `testdata/`, but not its
-`facade/` directory, which [internal/platform/facade](facade/README.md)
-covers.
+`facade/` and `remote/` directories, which
+[internal/platform/facade](facade/README.md) and
+[internal/platform/remote](remote/README.md) cover.
 
 This package holds the platform services that a running
 [flow](../../docs/glossary.md#flow) uses besides the code of its
@@ -57,7 +62,7 @@ names the departure among its
 | `statewrites.go` | The writes of state: `CreateStateResource`, `UpdateStateResource`, `DeleteStateResource`, the path check and the stored form of a value |
 | `jobs.go` | The job registry (`Jobs`, `Registry`), flow user state (`FlowUserState`, `UserStates`), the job reads and the job lookups |
 | `objects.go` | The object store: `ObjectStore`, `DirObjects` |
-| `dispatch.go` | The dispatcher's interface: `Dispatch`, `Dispatcher`, `JobResult`, `NotInBundleError` |
+| `dispatch.go` | The dispatcher's interface: `Dispatch`, `Dispatcher`, `JobResult`, `NotInBundleError`; the remote dispatcher's: `RemoteDispatcher`, `Forwarded` |
 | `results.go` | The result cache: `ResultCache`, `MemoryResults` |
 | `interpolate.go` | The interpolation walker and the variable reads and updates |
 | `rootseal.go` | `SealForRoot` and the secret test of a `flow_env` entry |
@@ -129,6 +134,7 @@ Every exported name, grouped by concern. "Engine", "facade", "`wl`" and
 | `DirObjects`, `NewDirObjects` | struct, constructor | Its local default, a directory | `wl`, `wltest` |
 | `DefaultStorage` | constant | `_default_`, the storage of an object that names none | engine, facade |
 | `Dispatcher`, `Dispatch`, `DispatchKind` (`DispatchScript`, `DispatchFlow`, `DispatchHash`), `JobResult` | interface, structs, type | The dispatcher ([The dispatcher](#the-dispatcher)) | engine implements it; facade calls it |
+| `RemoteDispatcher`, `Forwarded`, `Services.Remote` | interface, struct, field | The remote dispatcher ([The dispatcher](#the-dispatcher)) | [remote](remote/README.md) implements it; `wl` sets it; facade calls it |
 | `ResultCache`, `MemoryResults`, `NewMemoryResults`, `Services.ResultCache` | interface, struct, constructor, method | The result cache ([The result cache](#the-result-cache)) | engine; `wl` (`ResultCache`) |
 
 ### The walker and JSON
@@ -278,6 +284,7 @@ starts.
 | `UserState` | Flow user state | one `UserStates` per `Services` over whichever `Jobs` it holds, made when first needed |
 | `Objects` | The object store | none: the facade answers the object routes 500 `Internal: windmill-lite: no object store is configured` |
 | `Dispatcher` | Starts the runs that steps dispatch | none: no dispatch target is in the bundle |
+| `Remote` | Starts on a real Windmill the dispatches that `Dispatcher` refuses, and forwards the job reads and result polls of the jobs that it started | none: such a dispatch answers 501 |
 | `Results` | The result cache, which only the engine uses | one `MemoryResults` per `Services` (`Services.ResultCache`), made when first needed |
 | `ResourceStore` | The resources that steps write ([The resource store](#the-resource-store)) | no store: no read finds an entry there, and the facade answers the writes 501 |
 | `Workspace` | The workspace that the store keys entries under, the runtime's `WM_WORKSPACE` | `DefaultHost`'s workspace |
@@ -697,10 +704,15 @@ polls for them with a `JobResult`
 ([WA-V2](../../docs/semantics/client-api.md#wa-v2)).
 
 - **A `Dispatch`** holds the target (a script's or a flow's path, or a
-  script's hash, by `DispatchKind`), the arguments, the query's
-  `parent_job`, `root_job`, `tag` and `scheduled_in_secs`, and the
-  caller's job variables. Its `Host` is the caller's run's host
-  configuration, which the dispatched run takes.
+  script's hash, by `DispatchKind`) and the arguments. It holds the
+  query's `parent_job`, `root_job`, `tag` and `scheduled_in_secs`, and
+  the query string as sent. It holds the caller's job variables and the
+  workspace of the call's path.
+  - Its `Host` is the caller's run's host configuration, which the
+    dispatched run takes.
+  - Its `Mutated` marks the caller's run as one that may have made a
+    write. The facade sets it only on a dispatch that it hands to the
+    remote dispatcher, which calls it.
 - **`Dispatcher.Result`** takes the caller's workspace scope, and answers
   only for a job that a run of that scope dispatched; `""` takes any.
 - **A `JobResult`** says whether the job has started and, once it has
@@ -711,6 +723,21 @@ polls for them with a `JobResult`
   ([restrictions](../../docs/design/0001-equivalence-contract.md#5a-restrictions)).
 - **The default** is `engine.Dispatcher`, which runs a bundle's roots as
   separate runs of the same runtime. A host's dispatcher may route elsewhere.
+- **The remote dispatcher**, `Services.Remote`, is asked only after
+  `Dispatcher` refused a target with `NotInBundleError`, so the bundle
+  decides first
+  ([remote dispatch](../../docs/design/0007-platform-interface.md#remote-dispatch)).
+  Its `Dispatch` returns one of three things:
+  - the real Windmill's answer as a `Forwarded` (status, content type
+    and body), which the facade passes on unchanged;
+  - nil for a target that it does not send there, which keeps the 501;
+  - a `*Error`: 503 when nothing was sent, 504 when the request may have
+    been sent and no whole answer came, 502 for an answer that holds its
+    token or that a step's reply cannot carry.
+
+  Its `Forward` does the same for the job reads and result polls of a job
+  that it started. `wl` sets it from `Options.RemoteWindmill`, with the
+  implementation in [internal/platform/remote](remote/README.md).
 
 ## The result cache
 
@@ -897,7 +924,7 @@ The package's own errors:
 | `ErrNoJobVariables` | A resource read's `job_id` names a live flow job | The facade answers 501 |
 | `ErrEndedRun` (`NotServed`) | A job read of a job whose run has ended | The facade answers 501 |
 | `NotServed` | A job read that no live run holds, or a record windmill-lite does not reproduce | The facade answers 501 |
-| `NotInBundleError` | A dispatch target that is not a root of the bundle | The facade answers 501, which fails the step |
+| `NotInBundleError` | A dispatch target that is not a root of the bundle | The facade asks the remote dispatcher, if any; without one, or for a target that it does not send, the facade answers 501, which fails the step |
 | `ErrStoreReleased` | An operation on a runtime's own memory store after that runtime closed and released it | A store failure, never a missing entry |
 | The JSON syntax errors (`JSONSyntaxError`, `WriteBodySyntaxError`) | A request body that is not JSON | The facade's 400 |
 

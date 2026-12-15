@@ -170,6 +170,7 @@ The zero value of each field is its default.
 | `ReadCache` | Gives each flow run a read cache: the run reads each of the host's and the bundle's resources and variables once, and answers its later reads from that read. A provider's error is not kept, so the next read asks again, and an update of a variable through the run drops its cached value ([the read cache](../internal/platform/README.md#the-read-cache)). A state that steps wrote to the `ResourceStore` is read again each time, so a run sees its latest value. | Off | When a run reads the same values often and need not see a change during the run |
 | `Identity` | The [job identity](#job-identity) of every job: its workspace, user and the instance's public URL | windmill-lite's placeholders, such as the workspace `windmill-lite` | To give steps the workspace and user that their code expects |
 | `ForeignWindmillOrigins` | The origins of real [Windmill](../docs/glossary.md#windmill) instances that steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own [job](../docs/glossary.md#job) ids ([Job ids on a real Windmill](#job-ids-on-a-real-windmill)). | None | When steps dispatch jobs on a real Windmill |
+| `RemoteWindmill` | A real [Windmill](../docs/glossary.md#windmill) on which steps' dispatches of targets outside the bundle start: its `URL`, its `Token`, the `DispatchTargets` that go there, and optionally a `Timeout` and an `HTTPClient` ([Remote dispatch](#remote-dispatch)) | None: such a dispatch answers 501 | When steps dispatch scripts or flows that a real Windmill runs |
 | `ResultPollsForAllJobs` | A step's result polls (`getResultMaybe` and `getResult`, which `waitJob` uses) answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that steps dispatched ([internal/platform/facade](../internal/platform/facade/README.md#dispatch-and-results)) | Off | When steps poll the result of another job of their run |
 | `HarnessEnv` | Environment variables, by name, that every harness process starts with beside its base environment: settings and secrets that steps and a host plugin read as process variables. Each `EnvValue` holds a `Value`, or `ValueEnv`, the name of a variable of the engine's own environment. `Secret` marks a secret, and `ProcessOnly` hides the variable from every step ([The harness environment](#the-harness-environment)). | None | When steps or a host plugin read settings or secrets from their environment |
 | `HarnessHelloTimeout` | How long the engine waits for the hello of each harness process that it spawns, from the process's start. A harness says hello once it has loaded the bundle's copies of its host-provided modules and the host plugin. A process that misses it is killed, and its start fails with an error that names this setting ([The hello bound](#the-hello-bound)). | `DefaultHarnessHelloTimeout`, 10 s | When the bundle's host-provided modules or host plugin take seconds to load |
@@ -660,7 +661,82 @@ in host mode:
   line.
 
 The [platform interface ADR](../docs/design/0007-platform-interface.md#async-dispatch)
-gives the reason.
+gives the reason. To send a step's dispatch through windmill-lite instead,
+with a token that no step sees, use `RemoteWindmill`
+([Remote dispatch](#remote-dispatch)).
+
+### Remote dispatch
+
+`RemoteWindmill` names a real Windmill. A step's dispatch of a target that
+is not a root of the bundle starts there when one of `DispatchTargets`
+matches it, and the step gets Windmill's job id
+([platform interface](../docs/design/0007-platform-interface.md#remote-dispatch)).
+
+```go
+rt, err := wl.Open(bundle, wl.Options{
+	Identity: wl.Identity{Workspace: "prod"}, // the real Windmill's workspace
+	RemoteWindmill: &wl.RemoteWindmill{
+		URL:             "https://windmill.example.com",
+		Token:           os.Getenv("WINDMILL_TOKEN"),
+		DispatchTargets: []string{"f/jobs/*", "u/admin/report"},
+	},
+})
+```
+
+| Field | What it sets | Default |
+|---|---|---|
+| `URL` | The base URL: http or https, with an optional path prefix under which the API is at `/api`. A trailing slash is ignored. | None, required |
+| `Token` | The Windmill token that each request carries as its bearer token. The jobs belong to its user. | None, required |
+| `DispatchTargets` | The patterns of the targets that go there. `*` means every target that is not a root of the bundle, a hash included. Any other pattern is a script's or a flow's path in which each `*` stands for any characters but `/`, such as `f/jobs/*` | None, required |
+| `Timeout` | How long each request waits for its answer, never longer than the dispatching step | 30 s |
+| `HTTPClient` | The client that sends the requests, such as one with a proxy or its own TLS settings. The runtime uses a copy that never follows a redirect. Its transport must not send a request again on its own, as one that buffers the body could; Go's transports, HTTP/2 included, never resend a dispatch's body. The runtime cannot tell when it sends, so a dispatch counts as possibly sent once it has it, and any failure is a `504`. | A client of the runtime's own, over HTTP/1.1 |
+
+**What a step sees.**
+
+| Dispatch | Answer |
+|---|---|
+| A root of the bundle | It runs in the runtime, as always |
+| Another target that a pattern matches | Windmill's answer, unchanged: `201` with the job id, or Windmill's own error |
+| Another target that no pattern matches | `501`, `dispatch target not in bundle: <target>`, which fails the step |
+| A request that was never sent: one of a step that has ended, or, with the runtime's own client, a refused connection | `503`, `remote windmill unavailable: …` |
+| A request that may have been sent, with no whole answer | `504`, `remote windmill: dispatch outcome unknown: …` |
+| An answer that holds the token, or that is larger than a step's reply carries (about 384 MiB) | `502`, `remote windmill: the answer to …` |
+
+- **The request.** The step's body goes byte for byte, and its `tag`,
+  `scheduled_in_secs`, `parent_job` and `root_job` as the step sent them;
+  any other query parameter is dropped, as the local dispatch ignores it.
+  The runtime removes `parent_job` and `root_job` when their value is one
+  of the step's own job ids, in any spelling of its UUID, and keeps any
+  other. It follows no redirect, and sends each dispatch once.
+- **Polls and job reads.** `waitJob`, `getResultMaybe`, `getResult`, the
+  job reads and the root lookup of a job that the runtime started there go
+  to the same Windmill, with the step's path and query, and the step gets
+  Windmill's answer. The runtime remembers the latest 4,096 such jobs of
+  each workspace scope, and 65,536 in all.
+- **The workspace.** The request goes to the workspace of the step's
+  path, its run's workspace. Set `Identity.Workspace` to the real
+  Windmill's.
+- **Writes.** Once a dispatch may have been sent, the run reports
+  `MayHaveMutated`. A script run reports `Started` once its invocation
+  was sent, which covers its dispatches.
+- **The token.** The runtime keeps it in memory only. It masks it as it
+  masks a secret value, so no step, harness process, error, trace or
+  diagnostic line holds it.
+- **The deviation.** A job dispatched without a link that survives, as
+  the stock client's are, is a root of its own there. One whose step
+  named another parent or root keeps that link. The runtime never cancels
+  such a job: each flow run's trace lists `D25`
+  ([equivalence contract](../docs/design/0001-equivalence-contract.md#5-named-deviations)).
+- **What `Open` refuses**, naming the field and never the value:
+  - a `URL` that is not http or https, or that has user information, a
+    query or a fragment;
+  - an empty `Token`, or one with a control character;
+  - no `DispatchTargets`, or a pattern that is empty, starts with `/`, or
+    holds `?`, `[`, `]`, a backslash, a space or a control character;
+  - a pattern without `*` that names a root of the bundle;
+  - a negative `Timeout`.
+- **Not forwarded:** a step's resource, variable and state reads stay
+  local.
 
 ### The resource store
 
@@ -749,7 +825,7 @@ A script run uses only `Kind`, `ID`, `Identity`, `Data`, `Pin` and
 | `ID` | The run's job id |
 | `Status` | How the run ended (table below) |
 | `Result` | The final result as Windmill stores it: the flow's result, or the script's result or failure value |
-| `MayHaveMutated` | `true` once the run's first write was approved ([Budgets](#budgets)), in a failed run too. The approval counts even when what prepares the launch after it, such as `InvocationEnv`, stops the job. |
+| `MayHaveMutated` | `true` once the run's first write was approved ([Budgets](#budgets)), in a failed run too. The approval counts even when what prepares the launch after it, such as `InvocationEnv`, stops the job. A flow step's dispatch that may have been sent to a real Windmill sets it too ([Remote dispatch](#remote-dispatch)). A script run leaves it `false` and reports `Started`. |
 | `Trace` | For a flow, the [trace](../docs/glossary.md#trace): for each call site what happened and why, with timings, and the platform calls that the steps made before the run ended. Each call is a `PlatformCall`: the step's site; the request's method, path and query, without its headers or body; the route that it matched, empty when none did; and the answer's status. `nil` for a script. |
 | `Warnings` | The run's warnings, such as an error that no step owns, or the work that a step left behind when it settled. Each is a `Warning` with a code and a message, and no warning changes the run's status. |
 | `Latched` | For a `latched` run, the error that was latched |
@@ -1104,6 +1180,7 @@ This section is for contributors who change `wl`.
 | File | Contents |
 |---|---|
 | `foreign.go` | The check of `Options.ForeignWindmillOrigins`, and the one form of each origin that the welcome carries |
+| `remote.go` | `RemoteWindmill`, and the checks of `Options.RemoteWindmill`: those without the bundle, and the target patterns against its roots |
 | `wl.go` | `Options`, `PoolOptions`, `RecycleTriggers`, `DefaultHarnessHelloTimeout`, `Resource`, `Variable`, `ResultCache`, `ResourceStore`, `MemoryResourceStore`, `NewMemoryResourceStore`, `Runtime`, `Open`, `BuildInfo`, `PlatformOrigin`, `Processes`, `ProcessHealth`, `Close`, `Version`, and `ErrUnsupported`, `ErrEngineVersion`, `ErrClosed` |
 | `run.go` | `RunOptions`, `RunPlatform`, `Result`, `Run`; the causes of a canceled run; the clock and jitter types; `ErrPreWriteDeadline`, `ErrRunInFlight`; the trace types, which alias the engine's; the executor that collects each run's platform calls |
 | `hooks.go` | `Hooks` and the types of their callbacks, `Selector`, `Site`, `FatalError` and the selector and provider errors; selector matching, and the adapter to the engine's hook interface |
@@ -1111,7 +1188,7 @@ This section is for contributors who change `wl`.
 | `plugin.go` | `DefaultPluginTimeout`, `ErrHostCallTimeout`, `HostCallError`, `MaxRunEndAnswerBytes`: host plugins, their declaration as `Hooks` and `Providers`, their resources and variables, `around`, and the merge of a run's hooks with the plugin's |
 | `payload.go` | The encoding of the payloads that the runtime sends to a host plugin |
 | `secrets.go` | The masking of the secret entries of `HarnessEnv` in traces, hooks' records and traces, warnings and errors |
-| `example_test.go` | The README's example, compiled by `go test` |
+| `example_test.go` | The README's examples, compiled by `go test` |
 | `storetest/` | The contract suite of `ResourceStore` ([its README](storetest/README.md)) |
 | `redisstore/` | The resource store on Redis ([its README](redisstore/README.md)) |
 | `plugin/` | The host's side of the go-plugin adapter ([its README](plugin/README.md)) |
@@ -1155,6 +1232,9 @@ facade hands over each platform call as soon as its answer is decided
   cancellation abandoned.
 - A call answered after the run ended is not in the trace, and neither
   are the calls of the runs that the dispatcher starts.
+- A dispatch, job read or poll that went to a real Windmill
+  ([Remote dispatch](#remote-dispatch)) is recorded as the step's call,
+  with Windmill's status. A 501 from Windmill is not marked unsupported.
 
 ### Host mode inside
 
@@ -1284,6 +1364,8 @@ build helper's dependencies, and skip without them unless
 | `limits_test.go` | `RunOptions.Limits`: arguments refused before the run, measured as given, `D15`, `ErrRunMemoryLimit` in a flow and a script job, a negative limit (`TestRunLimits`) | Yes |
 | `budget_test.go` | `wl.reserve`: two runs' own budgets, one run's budget across two processes, the runtime's total, and an `around` wrapper's reservation (`TestRunByteBudget`, `TestRunByteBudgetAcrossProcesses`, `TestRuntimeByteTotal`, `TestRunByteBudgetAround`) | Yes |
 | `foreign_test.go` | `ForeignWindmillOrigins` in the welcome, and its refusals (`TestForeignWindmillOrigins`). The stock client's and a native step's dispatch to two loopback servers that stand in for real Windmill instances, in `warm` and `fresh`, with and without the option (`TestForeignWindmillLinks`, on the cases of `testdata/foreign/cases.json`). That test also needs `WL_WINDMILL_CLIENT`. | Yes, but for the first |
+| `remote_test.go` | `TestRemoteWindmillOptions`: the refusals, in `Open` and as a host's `engine_refused`. `TestRemoteDispatch`, on `testdata/remote/cases.json`, `warm` and `fresh`: the stock client's and a native step's dispatches reach a loopback stand-in for the real Windmill. It checks the requests, answers and polls, a root and an unmatched target, `MayHaveMutated`, `D25`, and no token in a step's environment, result, trace or log. | Yes, but for the first, and `WL_WINDMILL_CLIENT` |
+| | `TestRemoteDispatch` also runs a server that does not listen (503), one that drops the connection (504), and a run canceled while a host's client holds the dispatch, which reports `MayHaveMutated`. | Yes, and `WL_WINDMILL_CLIENT` |
 | `resultpolls_test.go` | `ResultPollsForAllJobs` on the engine's own job states, with the option and without it (`TestResultPollsRealStates`, on the tree `testdata/resultpolls/`). A result larger than the job read shows answers whole, while the job read keeps its placeholder; a result that is the placeholder's text answers as itself. A canceled step's and a canceled child flow's polls answer 501, and so do those of a child flow that latched in a run that the step dispatched | Bun |
 | `modulezip_test.go` | `TestModuleZip`: the files of the module zip that `go get` and `go install` download pass Go's checks, with no path that Go refuses and no size over the zip's limits ([File names that Go refuses](../conformance/README.md#file-names-that-go-refuses)). It lists the files with Git, and skips outside a Git work tree unless `CI` is set ([Run the tests locally](../docs/ci.md#run-the-tests-locally)) | No |
-| `example_test.go` | Compiles the README's example | No |
+| `example_test.go` | Compiles the README's examples: the opening one and Remote dispatch's | No |

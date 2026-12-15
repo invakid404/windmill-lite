@@ -58,9 +58,10 @@ recording applies to them.
    windmill-lite never redistributes, mirrors, bakes, modifies, wraps or
    exposes it as a service. The CE image is not pure AGPL: it is built with
    proprietary code ([Decision](#oracle-image), [OR-3](oracle.md#or-3)).
-6. **Whether hybrid dispatch to a user's own Windmill counts as "wrapping"**
-   under the CE terms is a separate, open human decision
-   ([Q-OF-7](#q-of-7)(b)).
+6. **Calling a user's own Windmill through its API is ordinary API use,**
+   not "wrapping" under the CE terms. That covers remote dispatch, which
+   starts steps' dispatches on such an instance, and hybrid dispatch. It is
+   the maintainer's decision ([Q-OF-7](#q-of-7)(b)).
 7. **The sync-folder format** comes to the build team from the Apache OpenFlow
    schema plus the `SY-` findings in [openflow.md](openflow.md) and the public
    CLI and Sync documentation ([LIC-2](#lic-2)).
@@ -132,7 +133,7 @@ recording applies to them.
   | `frontend/` | Svelte UI | `frontend/LICENSE`, `frontend/NOTICE:3`, `package.json` AGPL-3.0; licence-checked UI is proprietary | AGPL and proprietary | Do not use. Its committed `openFlow.json` is a stale (1.756.0) copy of the Apache schema; use the root schema instead. |
   | `react-sdk/` | README only; the SDK itself is private | `react-sdk/README.md:3` | Proprietary | Nothing to use. |
   | `lsp/`, `wm-ts-nav/`, `system_prompts/`, `docs/`, `examples/`, `fixtures/`, `integration_tests/`, `benchmarks/`, `docker/`, `sandbox-image/`, `ai_evals/`, `debugger/`, `multiplayer/`, `functions/`, `ephemeral-backends/` | Tooling, prompts, internal docs, fixtures, deployment files | No licence of their own; root default | AGPL | Never copy fixtures or examples; write synthetic ones ([AGENTS.md](../../AGENTS.md)). |
-  | Docker image `ghcr.io/windmill-labs/windmill` (CE) and release binaries | Built product that includes non-public code | root `LICENSE:23-31` | Built product | Free use of CE features within the in-software limits and quotas, and redistribution "as is". No selling, reselling, managed service, modification or "wrap under any form" without an agreement. Pulling and running the unmodified image as a test oracle is use ([Decision](#oracle-image)). Never ship it inside a windmill-lite artefact. Hybrid dispatch: [Q-OF-7](#q-of-7)(b). |
+  | Docker image `ghcr.io/windmill-labs/windmill` (CE) and release binaries | Built product that includes non-public code | root `LICENSE:23-31` | Built product | Free use of CE features within the in-software limits and quotas, and redistribution "as is". No selling, reselling, managed service, modification or "wrap under any form" without an agreement; calling a user's own instance through its API, as remote and hybrid dispatch do, is not wrapping ([Q-OF-7](#q-of-7)(b)). Pulling and running the unmodified image as a test oracle is use ([Decision](#oracle-image)). Never ship it inside a windmill-lite artefact. |
 
   - **Unaffected by the open questions:**
     - the semantics team reads AGPL source at the pin;
@@ -272,8 +273,9 @@ Evidence (from [OR-3](oracle.md#or-3)): root `LICENSE:1-31`; `README.md:237`;
 `.github/workflows/docker-image.yml:49-75` (private checkout and code
 substitution before the CE build).
 
-The decision does not cover hybrid dispatch, where windmill-lite sends steps
-to a user's own Windmill instance: that is [Q-OF-7](#q-of-7)(b).
+The decision does not cover windmill-lite calling a user's own Windmill
+instance, as remote dispatch and hybrid dispatch do: that is
+[Q-OF-7](#q-of-7)(b), answered as ordinary API use.
 
 ## Licensing facts recorded in other areas
 
@@ -299,15 +301,22 @@ beyond the clean-room rules above.
     `windmill-yaml-validator`, `cli/windmill-utils-internal`, `rust-client`
     and the published `windmill-cli`? The source shows only the metadata and
     the root `LICENSE` wording; it cannot establish a legal permission.
-  - **(b)** Does hybrid dispatch, where windmill-lite sends steps to a user's
-    own Windmill instance through its API ([WA-50](client-api.md#wa-50),
-    [WA-51](client-api.md#wa-51)), count as "wrap under any form" under the
-    CE terms (`LICENSE:23-31`)? It looks like ordinary API use, but that is a
-    legal reading, not a source fact.
+  - **(b)** Does windmill-lite calling a user's own Windmill instance
+    through its API count as "wrap under any form" under the CE terms
+    (`LICENSE:23-31`)?
+    - Remote dispatch does this: it starts a step's dispatch of a target
+      outside the bundle on such an instance. Hybrid dispatch would do it
+      too, sending steps there ([WA-50](client-api.md#wa-50),
+      [WA-51](client-api.md#wa-51)).
+    - **Answered 2026-12-15, by the maintainer's decision:** it is
+      ordinary API use, not wrapping.
+    - windmill-lite sends requests to an instance that its user runs and
+      names, with that user's token. It does not redistribute, modify or
+      expose the instance.
 
-  *Settled by:* a human decision. Neither part blocks this reference:
-  behaviour described here can be implemented independently, and the CE
-  oracle use decided above stands either way.
+  *Settled by:* a human decision, for (a) still open. Neither part blocks
+  this reference: behaviour described here can be implemented
+  independently, and the CE oracle use decided above stands either way.
 
 Related question in another area:
 

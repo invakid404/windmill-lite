@@ -24,8 +24,10 @@
 // WL_READ_CACHE (1 connects with the SDK's readCache),
 // WL_RESOURCE_STORE (a kind connects with the SDK's resourceStore of it),
 // WL_FOREIGN_WINDMILL (origins, space-separated, connect with the SDK's
-// foreignWindmillOrigins) and WL_IDENTITY (a JSON object connects with
-// the SDK's identity).
+// foreignWindmillOrigins), WL_REMOTE_WINDMILL (a JSON object connects with
+// the SDK's remoteWindmill; the host unsets it, so that its steps do not
+// see the token) and WL_IDENTITY (a JSON object connects with the SDK's
+// identity).
 
 import { readFileSync } from "node:fs";
 import { connect, HostError, type Plugin, type RunOptions } from "../../../../harnesses/bun/host/index.ts";
@@ -53,6 +55,10 @@ if (env.WL_PLUGIN_CASES) {
     onRunEnd: async (t) => [...((await end(t)) ?? []), { code: "plugin_scope", message: scopes.store.getStore()?.tenant ?? "" }],
   };
 }
+// The steps run in this process and read its environment: the token leaves
+// it before connect, as the SDK's README shows.
+const remoteWindmill = env.WL_REMOTE_WINDMILL ? JSON.parse(env.WL_REMOTE_WINDMILL) : undefined;
+delete env.WL_REMOTE_WINDMILL;
 let host;
 try {
   host = await connect({
@@ -84,6 +90,7 @@ try {
     identity: env.WL_IDENTITY ? JSON.parse(env.WL_IDENTITY) : undefined,
     resultPollsForAllJobs: env.WL_RESULT_POLLS_FOR_ALL_JOBS === "1",
     foreignWindmillOrigins: env.WL_FOREIGN_WINDMILL ? env.WL_FOREIGN_WINDMILL.split(" ") : undefined,
+    remoteWindmill,
   });
 } catch (e) {
   // The supervisor's test reads why the host could not connect.

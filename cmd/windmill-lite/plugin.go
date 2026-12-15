@@ -581,6 +581,7 @@ type pluginConfig struct {
 	Pool                   *configPool               `json:"pool"`
 	ResultPollsForAllJobs  bool                      `json:"result_polls_for_all_jobs"`
 	ForeignWindmillOrigins []string                  `json:"foreign_windmill_origins"`
+	RemoteWindmill         *configRemote             `json:"remote_windmill"`
 	EngineRecycleRSS       *int64                    `json:"engine_recycle_rss"`
 	DrainTimeoutMS         *int64                    `json:"drain_timeout_ms"`
 	MaxMessageBytes        *int64                    `json:"max_message_bytes"`
@@ -679,6 +680,18 @@ type configStore struct {
 	URLEnv        string  `json:"url_env"`
 	Prefix        string  `json:"prefix"`
 	AllowEviction bool    `json:"allow_eviction"`
+}
+
+// configRemote is the real Windmill of remote dispatch
+// (wl.Options.RemoteWindmill), whose token is always a variable of the
+// engine's environment (token_env). Token is there only to refuse a token
+// written in the file.
+type configRemote struct {
+	URL             string   `json:"url"`
+	Token           *string  `json:"token"`
+	TokenEnv        string   `json:"token_env"`
+	DispatchTargets []string `json:"dispatch_targets"`
+	TimeoutMS       *int64   `json:"timeout_ms"`
 }
 
 // configProvider is a named provider: a static value, or the JSON string
@@ -818,6 +831,20 @@ func decodePluginConfig(data []byte) (*pluginConfig, error) {
 			return nil, err
 		}
 	}
+	if r := c.RemoteWindmill; r != nil {
+		switch {
+		case r.Token != nil:
+			return nil, errors.New("remote_windmill.token: the token is never written in the file; name a variable of the engine's environment with token_env")
+		case r.URL == "":
+			return nil, errors.New("remote_windmill.url: required")
+		case r.TokenEnv == "":
+			return nil, errors.New("remote_windmill.token_env: required; name the variable of the engine's environment that holds the token")
+		case len(r.DispatchTargets) == 0:
+			return nil, errors.New(`remote_windmill.dispatch_targets: required; name the targets that go to the real Windmill, or "*" for every target that is not in the bundle`)
+		case r.TimeoutMS != nil && (*r.TimeoutMS < 0 || *r.TimeoutMS > maxMS):
+			return nil, fmt.Errorf("remote_windmill.timeout_ms: not between 0 and %d", maxMS)
+		}
+	}
 	if c.EngineRecycleRSS != nil && *c.EngineRecycleRSS < 0 {
 		return nil, errors.New("engine_recycle_rss: not 0 or more")
 	}
@@ -922,6 +949,9 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 		if v.IsSecret && v.ValueEnv != nil {
 			secretRefs[*v.ValueEnv] = true
 		}
+	}
+	if r := c.RemoteWindmill; r != nil {
+		secretRefs[r.TokenEnv] = true
 	}
 	env := envReader{}
 	defer env.unset()
@@ -1038,6 +1068,17 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 		}
 		if p.PinRuns != nil {
 			opts.Pool.PinRuns = *p.PinRuns
+		}
+	}
+	if r := c.RemoteWindmill; r != nil {
+		token, err := read(r.TokenEnv)
+		if err != nil {
+			return wl.Options{}, nil, fmt.Errorf("remote_windmill.token_env: %w", err)
+		}
+		opts.RemoteWindmill = &wl.RemoteWindmill{URL: r.URL, Token: token, DispatchTargets: r.DispatchTargets}
+		if r.TimeoutMS != nil {
+			// 0 is the default, as in wl.
+			opts.RemoteWindmill.Timeout = time.Duration(*r.TimeoutMS) * time.Millisecond
 		}
 	}
 	closeStore := func() {}

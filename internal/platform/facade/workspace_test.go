@@ -88,7 +88,7 @@ func TestJobLookupsAgainstARegistrationChange(t *testing.T) {
 	}}
 	states := mapStates{job + "/k": json.RawMessage(`"local's"`)}
 	f := newFacade(t, Config{Platform: &platform.Services{Jobs: jobs, UserState: states}})
-	s := f.register("inv-a", localRoot, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000c4", "WM_ROOT_JOB_ID": localRoot, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"})
+	s := f.register("inv-a", localRoot, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000c4", "WM_ROOT_JOB_ID": localRoot, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"}, nil, nil)
 	defer s.End()
 	for _, tc := range []struct {
 		name        string
@@ -139,7 +139,7 @@ func TestStateWriteOfAnotherWorkspace(t *testing.T) {
 	jobs := services.JobRegistry()
 	defer jobs.Begin(platform.Job{ID: mine, Kind: platform.JobFlow, Run: mine, Host: platform.Host{Workspace: "ws-a"}})()
 	defer jobs.Begin(platform.Job{ID: theirs, Kind: platform.JobFlow, Run: theirs, Host: platform.Host{Workspace: "ws-b"}})()
-	s := f.register("inv-a", mine, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000d4", "WM_ROOT_JOB_ID": mine, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"})
+	s := f.register("inv-a", mine, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000d4", "WM_ROOT_JOB_ID": mine, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"}, nil, nil)
 	defer s.End()
 	for _, body := range []string{`"a\u0000b"`, `1`} {
 		write := func(id string) string {
@@ -175,10 +175,10 @@ func TestReadWithAJobIDOfAnotherWorkspace(t *testing.T) {
 	jobs := services.JobRegistry()
 	defer jobs.Begin(platform.Job{ID: runA, Kind: platform.JobFlow, Run: runA, Host: platform.Host{Workspace: "ws-a"}})()
 	defer jobs.Begin(platform.Job{ID: runB, Kind: platform.JobFlow, Run: runB, Host: platform.Host{Workspace: "ws-b"}})()
-	a := f.register("inv-a", runA, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000e4", "WM_FLOW_JOB_ID": runA, "WM_ROOT_JOB_ID": runA, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"})
+	a := f.register("inv-a", runA, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000e4", "WM_FLOW_JOB_ID": runA, "WM_ROOT_JOB_ID": runA, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"}, nil, nil)
 	defer a.End()
 	// A step of ws-b whose hook set its WM_WORKSPACE to ws-a.
-	b := f.register("inv-b", runB, map[string]string{"WM_JOB_ID": stepB, "WM_FLOW_JOB_ID": runB, "WM_ROOT_JOB_ID": runB, "WM_TOKEN": "tok-b", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-b"})
+	b := f.register("inv-b", runB, map[string]string{"WM_JOB_ID": stepB, "WM_FLOW_JOB_ID": runB, "WM_ROOT_JOB_ID": runB, "WM_TOKEN": "tok-b", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-b"}, nil, nil)
 	defer b.End()
 	read := func(path, id string) string {
 		rep := intercept(f, "inv-a", "GET", "http://x/api/w/ws-a/resources/get_value_interpolated/"+path+"?job_id="+id, nil, nil)
@@ -249,7 +249,7 @@ func TestJobRecordAgainstARegistrationChange(t *testing.T) {
 	read := func(t *testing.T, services *platform.Services) string {
 		t.Helper()
 		f := newFacade(t, Config{Platform: services})
-		s := f.register("inv-a", localRoot, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000f4", "WM_ROOT_JOB_ID": localRoot, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"})
+		s := f.register("inv-a", localRoot, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000f4", "WM_ROOT_JOB_ID": localRoot, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"}, nil, nil)
 		defer s.End()
 		rep := intercept(f, "inv-a", "GET", "http://x/api/w/ws-a/jobs_u/get/"+job, nil, nil)
 		return strconv.Itoa(rep.Status) + " " + string(rep.Body)
@@ -333,9 +333,9 @@ func TestHookedJobIDOfAnotherWorkspace(t *testing.T) {
 	jobs := services.JobRegistry()
 	defer jobs.Begin(platform.Job{ID: runA, Kind: platform.JobFlow, Run: runA, View: namedView("a"), Host: platform.Host{Workspace: "ws-a"}})()
 	defer jobs.Begin(platform.Job{ID: runB, Kind: platform.JobFlow, Run: runB, View: namedView("b"), Host: platform.Host{}})()
-	a := f.register("00000000-0000-4000-8000-0000000000b3", runA, map[string]string{"WM_JOB_ID": runB, "WM_ROOT_JOB_ID": runA, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"})
+	a := f.register("00000000-0000-4000-8000-0000000000b3", runA, map[string]string{"WM_JOB_ID": runB, "WM_ROOT_JOB_ID": runA, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"}, nil, nil)
 	defer a.End()
-	b := f.register("00000000-0000-4000-8000-0000000000b4", runB, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000b5", "WM_ROOT_JOB_ID": runB, "WM_TOKEN": "tok-b", "WM_WORKSPACE": "windmill-lite"}, nil, &platform.Host{})
+	b := f.register("00000000-0000-4000-8000-0000000000b4", runB, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000b5", "WM_ROOT_JOB_ID": runB, "WM_TOKEN": "tok-b", "WM_WORKSPACE": "windmill-lite"}, nil, &platform.Host{}, nil, nil)
 	defer b.End()
 	for _, tc := range []struct{ inv, ws, id, want string }{
 		{"00000000-0000-4000-8000-0000000000b3", "ws-a", runB, "404 Not found: Job Args not found at name " + runB},
@@ -371,7 +371,7 @@ func TestJobReadOfARunThatEndsDuringTheRead(t *testing.T) {
 	ended := platform.Job{ID: job, Kind: platform.JobFlow, Root: root}
 	jobs := &changingJobs{id: job, first: live, firstKnown: true, then: ended, roots: map[string]platform.Job{root: {ID: root, Kind: platform.JobFlow, Root: root}}}
 	f := newFacade(t, Config{Platform: &platform.Services{Jobs: jobs}})
-	s := f.register("inv-a", root, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000e7", "WM_ROOT_JOB_ID": root, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "windmill-lite"}, nil, &platform.Host{})
+	s := f.register("inv-a", root, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000e7", "WM_ROOT_JOB_ID": root, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "windmill-lite"}, nil, &platform.Host{}, nil, nil)
 	defer s.End()
 	for _, route := range []string{"jobs_u/get/", "jobs_u/get_args/"} {
 		jobs.mu.Lock()
@@ -397,9 +397,9 @@ func TestResultPollsWorkspace(t *testing.T) {
 	defer jobs.Begin(platform.Job{ID: runA, Kind: platform.JobFlow, Root: runA, Path: "f/x/a", Run: runA, View: namedView("a"), Host: platform.Host{Workspace: "ws-a"}})()
 	jobs.Begin(platform.Job{ID: stepA, Kind: platform.JobScript, Root: runA, Run: runA})()
 	defer jobs.Begin(platform.Job{ID: runB, Kind: platform.JobFlow, Root: runB, Path: "f/x/b", Run: runB, View: namedView("b"), Host: platform.Host{Workspace: "ws-b"}})()
-	a := f.register("inv-a", runA, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000f4", "WM_FLOW_JOB_ID": runA, "WM_ROOT_JOB_ID": runA, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"})
+	a := f.register("inv-a", runA, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000f4", "WM_FLOW_JOB_ID": runA, "WM_ROOT_JOB_ID": runA, "WM_TOKEN": "tok-a", "WM_WORKSPACE": "ws-a"}, nil, &platform.Host{Workspace: "ws-a"}, nil, nil)
 	defer a.End()
-	b := f.register("inv-b", runB, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000f5", "WM_FLOW_JOB_ID": runB, "WM_ROOT_JOB_ID": runB, "WM_TOKEN": "tok-b", "WM_WORKSPACE": "ws-b"}, nil, &platform.Host{Workspace: "ws-b"})
+	b := f.register("inv-b", runB, map[string]string{"WM_JOB_ID": "00000000-0000-4000-8000-0000000000f5", "WM_FLOW_JOB_ID": runB, "WM_ROOT_JOB_ID": runB, "WM_TOKEN": "tok-b", "WM_WORKSPACE": "ws-b"}, nil, &platform.Host{Workspace: "ws-b"}, nil, nil)
 	defer b.End()
 	poll := func(inv, ws, path string) string {
 		rep := intercept(f, inv, "GET", "http://x/api/w/"+ws+"/jobs_u/completed/"+path, nil, nil)

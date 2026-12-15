@@ -102,6 +102,14 @@ type Invocation struct {
 	// step's wl.reserve calls; nil when the run has neither, and the
 	// step's reservations then take nothing.
 	Budget Budget
+	// Mutated, when set, marks the invocation's run as one that may have
+	// made a write: the run's trace reports MayHaveMutated from then on.
+	// The platform facade calls it once a step's dispatch may have been sent
+	// to a real Windmill (ADR 0007, remote dispatch). It is safe to call
+	// from any goroutine, at any time; a call after the run ended changes
+	// nothing. nil for a root script's job, whose run reports that its
+	// invocation was sent instead.
+	Mutated func()
 }
 
 // Boundary is a step's boundary mode (ADR 0002).

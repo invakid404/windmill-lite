@@ -250,7 +250,7 @@ type Providers struct {
 
 // WithProviders returns services that answer with p's providers in place of
 // s's, where p sets them, and share s's job registry, flow user state,
-// object store, dispatcher, result cache and resource store: a run that chose its own
+// object store, dispatchers, result cache and resource store: a run that chose its own
 // providers (H13) is still one of the runtime's runs, whose jobs s's
 // registry knows. Fields of s set later are not seen.
 func (s *Services) WithProviders(p Providers) *Services {
@@ -259,7 +259,7 @@ func (s *Services) WithProviders(p Providers) *Services {
 	}
 	v := &Services{
 		Resources: s.Resources, Variables: s.Variables, Secrets: s.Secrets, Resolvers: s.Resolvers,
-		Jobs: s.jobs(), UserState: s.userState(), Objects: s.Objects, Dispatcher: s.Dispatcher, Results: s.ResultCache(),
+		Jobs: s.jobs(), UserState: s.userState(), Objects: s.Objects, Dispatcher: s.Dispatcher, Remote: s.Remote, Results: s.ResultCache(),
 		ResourceStore: s.ResourceStore, Workspace: s.Workspace,
 	}
 	if p.Resources != nil {
@@ -304,6 +304,11 @@ type Services struct {
 	UserState  FlowUserState
 	Objects    ObjectStore
 	Dispatcher Dispatcher
+	// Remote, when set, starts on a real Windmill the dispatches whose
+	// target Dispatcher refuses as not in the bundle and the host sends
+	// there, and forwards the job reads and result polls of those jobs
+	// (RemoteDispatcher). nil sends nothing there.
+	Remote RemoteDispatcher
 
 	Results ResultCache
 

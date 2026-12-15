@@ -1,0 +1,230 @@
+{
+  "title": "A step's dispatches of targets outside the bundle, which the engine starts on a real Windmill, and the job reads and result polls of the jobs it started there",
+  "note": "Read by TestRemoteDispatch (wl) and TestHostRemoteDispatch (cmd/windmill-lite). A loopback server stands in for the real Windmill, which the runtime names with the target patterns targets and the token token. It answers a POST under /jobs/run/ with dispatch_id as text/plain and 201, except for a target that ends in /missing, which it answers with 404 and the text 'Not found: no script at <target>' as text/plain; charset=utf-8. It answers, as application/json, get_result_maybe with a completed job whose result is \"remote\", get_result with \"remote\", jobs_u/get with {\"id\":<id>,\"type\":\"CompletedJob\",\"success\":true}, get_args with {\"x\":1} and get_root_job_id with the id as a JSON string, and anything else with 404. Each case runs flow with args. requests are the requests that the server saw, in order: method, path, query (encoded, its keys sorted, \"\" for none) and body; each carries the token as its bearer token. {id} stands for dispatch_id. out is what the step returned as out, error the start of the failed step's error message for a case whose run fails, and mutated the run's MayHaveMutated.",
+  "targets": [
+    "f/remote/*",
+    "u/me/flow",
+    "f/rt/*"
+  ],
+  "token": "wm-remote-s3cr3t",
+  "dispatch_id": "0193c1e0-0000-7000-8000-00000000f00d",
+  "cases": [
+    {
+      "name": "stock client runScriptByPathAsync",
+      "flow": "f/rt/client",
+      "args": {
+        "call": "runScriptByPathAsync"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/p/f/remote/script",
+          "query": "tag=t1",
+          "body": "{\"x\":1}"
+        }
+      ],
+      "out": "{id}",
+      "mutated": true
+    },
+    {
+      "name": "stock client runScriptByPath",
+      "flow": "f/rt/client",
+      "args": {
+        "call": "runScriptByPath"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/p/f/remote/script",
+          "query": "",
+          "body": "{\"x\":1}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/completed/get_result_maybe/{id}",
+          "query": "",
+          "body": ""
+        }
+      ],
+      "out": "remote",
+      "mutated": true
+    },
+    {
+      "name": "stock client runFlow",
+      "flow": "f/rt/client",
+      "args": {
+        "call": "runFlow"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/f/u/me/flow",
+          "query": "",
+          "body": "{\"x\":1}"
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/completed/get_result_maybe/{id}",
+          "query": "",
+          "body": ""
+        }
+      ],
+      "out": "remote",
+      "mutated": true
+    },
+    {
+      "name": "stock client runFlowAsync",
+      "flow": "f/rt/client",
+      "args": {
+        "call": "runFlowAsync"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/f/u/me/flow",
+          "query": "",
+          "body": "{\"x\":1}"
+        }
+      ],
+      "out": "{id}",
+      "mutated": true
+    },
+    {
+      "name": "a parent that the step names",
+      "flow": "f/rt/client",
+      "args": {
+        "call": "otherParent"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/p/f/remote/script",
+          "query": "parent_job=0193c1e0-0000-7000-8000-0000000000aa",
+          "body": "{\"x\":1}"
+        }
+      ],
+      "out": "{id}",
+      "mutated": true
+    },
+    {
+      "name": "a root of the bundle that a pattern matches",
+      "flow": "f/rt/client",
+      "args": {
+        "call": "localRoot"
+      },
+      "requests": [],
+      "out": "local 1",
+      "mutated": false
+    },
+    {
+      "name": "native fetch and the job reads",
+      "flow": "f/rt/native",
+      "args": {
+        "target": "f/remote/script"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/p/f/remote/script",
+          "query": "scheduled_in_secs=3&tag=t2",
+          "body": "{ \"x\": 1 }"
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/completed/get_result_maybe/{id}",
+          "query": "get_started=true",
+          "body": ""
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/completed/get_result/{id}",
+          "query": "",
+          "body": ""
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/get/{id}",
+          "query": "",
+          "body": ""
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/get_args/{id}",
+          "query": "",
+          "body": ""
+        },
+        {
+          "method": "GET",
+          "path": "/api/w/windmill-lite/jobs_u/get_root_job_id/{id}",
+          "query": "",
+          "body": ""
+        }
+      ],
+      "out": {
+        "status": 201,
+        "type": "text/plain",
+        "body": "{id}",
+        "reads": {
+          "jobs_u/completed/get_result_maybe/ID?get_started=true": {
+            "status": 200,
+            "type": "application/json",
+            "body": "{\"started\":true,\"completed\":true,\"success\":true,\"result\":\"remote\"}"
+          },
+          "jobs_u/completed/get_result/ID": {
+            "status": 200,
+            "type": "application/json",
+            "body": "\"remote\""
+          },
+          "jobs_u/get/ID": {
+            "status": 200,
+            "type": "application/json",
+            "body": "{\"id\":\"{id}\",\"type\":\"CompletedJob\",\"success\":true}"
+          },
+          "jobs_u/get_args/ID": {
+            "status": 200,
+            "type": "application/json",
+            "body": "{\"x\":1}"
+          },
+          "jobs_u/get_root_job_id/ID": {
+            "status": 200,
+            "type": "application/json",
+            "body": "\"{id}\""
+          }
+        }
+      },
+      "mutated": true
+    },
+    {
+      "name": "an error answer of the real Windmill",
+      "flow": "f/rt/native",
+      "args": {
+        "target": "f/remote/missing"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/w/windmill-lite/jobs/run/p/f/remote/missing",
+          "query": "scheduled_in_secs=3&tag=t2",
+          "body": "{ \"x\": 1 }"
+        }
+      ],
+      "out": {
+        "status": 404,
+        "type": "text/plain; charset=utf-8",
+        "body": "Not found: no script at f/remote/missing",
+        "reads": {}
+      },
+      "mutated": true
+    },
+    {
+      "name": "a target that no pattern matches",
+      "flow": "f/rt/native",
+      "args": {
+        "target": "f/elsewhere/x"
+      },
+      "requests": [],
+      "error": "dispatch target not in bundle: f/elsewhere/x",
+      "mutated": false
+    }
+  ]
+}

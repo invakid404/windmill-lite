@@ -30,6 +30,7 @@ import (
 	"github.com/invakid404/windmill-lite/internal/ir"
 	"github.com/invakid404/windmill-lite/internal/platform"
 	"github.com/invakid404/windmill-lite/internal/platform/facade"
+	"github.com/invakid404/windmill-lite/internal/platform/remote"
 )
 
 // Module states (ADR 0006), for Options.ModuleState.
@@ -198,6 +199,35 @@ type Options struct {
 	// runtime's that no step dispatched answers 501. In host mode it
 	// applies to the host's steps.
 	ResultPollsForAllJobs bool
+	// RemoteWindmill, when set, is a real Windmill on which the runtime
+	// starts the jobs that steps dispatch to targets outside the bundle
+	// (ADR 0007, remote dispatch). The bundle decides first: a root of the
+	// bundle always runs in the runtime. A target that is not one goes to
+	// the real Windmill when one of RemoteWindmill.DispatchTargets matches
+	// it, and keeps the 501 of a target not in the bundle otherwise.
+	//
+	// The runtime sends the request with RemoteWindmill.Token, which no
+	// step sees, removes from it the step's own job ids, which name no job
+	// there, and passes Windmill's answer to the step unchanged: a job id,
+	// or Windmill's own error. It sends each request at most once. A
+	// request that was never sent answers 503, and one that may have been
+	// sent without a whole answer 504, outcome unknown; an answer that holds
+	// the token, or that a step's reply cannot carry, 502. A flow run
+	// reports MayHaveMutated once a request may have been sent, and a
+	// script run Started. The job reads and result polls of a job that the
+	// runtime started there, which it remembers for the latest 4,096 of each
+	// workspace scope, go to the same Windmill. A job dispatched without a
+	// link left is a root of its own there, and the runtime never cancels
+	// it, a deviation (D25 of ADR 0001) that each flow run's trace lists.
+	//
+	// Open refuses, naming the field and never a value: a URL that is not
+	// http or https, or that has user information, a query or a fragment;
+	// an empty token, or one with a control character; no target pattern,
+	// or one that RemoteWindmill.DispatchTargets refuses, or that names a
+	// root of the bundle as a whole path; a negative timeout. In host mode
+	// it applies to the host's steps. nil, the default, sends nothing to a
+	// real Windmill.
+	RemoteWindmill *RemoteWindmill
 	// HarnessEnv are environment variables, by name, that every harness
 	// process the runtime spawns starts with, beside its base environment
 	// (the base variables of a Bun job, and BASE_URL): a host's settings
@@ -625,6 +655,9 @@ type Runtime struct {
 	// foreign is Options.ForeignWindmillOrigins as the welcomes carry
 	// them (foreignOrigins).
 	foreign []string
+	// remote is the remote dispatcher of Options.RemoteWindmill, nil
+	// without it: each flow run's trace then lists D25.
+	remote *remote.Dispatcher
 	// harnessEnv is Options.HarnessEnv as its processes' NAME=value
 	// entries (harnessEnv), nil for none, harnessSecrets the values of its
 	// secret entries, which secrets masks (nil for none), and
@@ -773,12 +806,26 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if rt.foreign, err = foreignOrigins(opts.ForeignWindmillOrigins); err != nil {
 		return nil, err
 	}
+	var remoteConfig *remote.Config
+	if opts.RemoteWindmill != nil {
+		c, err := checkRemote(opts.RemoteWindmill)
+		if err != nil {
+			return nil, err
+		}
+		remoteConfig = &c
+	}
 	// Its refusal masks the secret values known when it comes; every later
 	// error is masked by the deferred masking above.
 	if rt.harnessEnv, rt.harnessSecrets, rt.harnessProcessOnly, err = harnessEnv(opts.HarnessEnv); err != nil {
 		return nil, err
 	}
-	rt.secrets = harness.NewSecrets(rt.harnessSecrets)
+	secrets := rt.harnessSecrets
+	if remoteConfig != nil {
+		// The token is masked wherever the runtime passes text on, as a
+		// secret entry's value is, should any text ever hold it.
+		secrets = append(slices.Clone(secrets), remoteConfig.Token)
+	}
+	rt.secrets = harness.NewSecrets(secrets)
 	// Harness processes run in directories of their own, so every path
 	// they see is absolute.
 	if path, err = filepath.Abs(path); err != nil {
@@ -833,6 +880,11 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		return nil, err
 	}
 	rt.prog = prog
+	if remoteConfig != nil {
+		if err := checkRemoteRoots(*remoteConfig, prog); err != nil {
+			return nil, err
+		}
+	}
 	rt.goProviders = maps.Clone(opts.Providers)
 	rt.pluginTimeout, rt.pluginDiag = opts.PluginTimeout, rt.diagLine(opts.Diagnostics)
 	providers := maps.Clone(opts.Providers)
@@ -954,6 +1006,12 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		return harness.WithPin(ctx, p), engine.RunLimits{ByteTotal: rt.byteTotal}, ended, settled, nil
 	})
 	rt.services.Dispatcher = rt.dispatch
+	if remoteConfig != nil {
+		// The targets that the bundle refuses go to the real Windmill that
+		// the host names, in the services before any run starts.
+		rt.remote = remote.New(*remoteConfig)
+		rt.services.Remote = rt.remote
+	}
 	if opts.Plugin != "" {
 		if err := rt.loadPlugin(opts); err != nil {
 			return nil, err
@@ -1257,6 +1315,9 @@ func (rt *Runtime) Close() (err error) {
 		}
 		if rt.fac != nil {
 			errs = append(errs, rt.fac.Close())
+		}
+		if rt.remote != nil {
+			rt.remote.Close()
 		}
 		if rt.ownStore != nil {
 			// A closed runtime would otherwise keep the entries for as long

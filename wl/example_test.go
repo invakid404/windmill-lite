@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 
 	"github.com/invakid404/windmill-lite/wl"
 )
@@ -29,4 +30,23 @@ func Example() {
 		log.Fatal(err)
 	}
 	fmt.Println(res.Status, string(res.Result))
+}
+
+// This example is the one in the README's Remote dispatch section: a
+// runtime whose steps' dispatches of f/jobs/* and u/admin/report start on a
+// real Windmill, in its workspace prod. go test compiles it and does not
+// run it.
+func ExampleRemoteWindmill() {
+	rt, err := wl.Open("fixture.wlb", wl.Options{
+		Identity: wl.Identity{Workspace: "prod"}, // the real Windmill's workspace
+		RemoteWindmill: &wl.RemoteWindmill{
+			URL:             "https://windmill.example.com",
+			Token:           os.Getenv("WINDMILL_TOKEN"),
+			DispatchTargets: []string{"f/jobs/*", "u/admin/report"},
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rt.Close()
 }

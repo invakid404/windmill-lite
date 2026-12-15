@@ -87,7 +87,10 @@ flowchart LR
 - **The platform facade:** a step's stock `windmill-client` calls reach a
   Go facade, which serves resources, variables and the other routes that
   windmill-lite supports
-  ([internal/platform/facade](internal/platform/facade/README.md)).
+  ([internal/platform/facade](internal/platform/facade/README.md)). A host
+  may name a real Windmill on which steps' dispatches of targets outside
+  the bundle start
+  ([remote dispatch](docs/design/0007-platform-interface.md#remote-dispatch)).
 - **The [semantics reference](docs/glossary.md#semantics-reference):**
   Windmill's behaviour, written as numbered rules. CI records
   [fixtures](docs/glossary.md#fixture) on an unmodified Windmill, the
@@ -232,6 +235,7 @@ use.
 | [internal/harness](internal/harness/README.md) | The engine's side of the harness protocol | Contributors to the engine |
 | [internal/platform](internal/platform/README.md) | Job identity and the platform services: resources, variables, the job registry | Contributors to the platform |
 | [internal/platform/facade](internal/platform/facade/README.md) | Which of Windmill's API routes the facade serves | Contributors to the platform |
+| [internal/platform/remote](internal/platform/remote/README.md) | How the engine starts a dispatch on a real Windmill and forwards its polls | Contributors to the platform |
 | [internal/bench](internal/bench/README.md) | What the benchmarks share | Contributors who measure |
 | [scripts](scripts/README.md) | The documentation check, the release helper, the auto-ack scripts and the Redis test containers | Every contributor |
 

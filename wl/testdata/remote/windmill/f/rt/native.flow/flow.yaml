@@ -1,0 +1,11 @@
+summary: A native step that dispatches with fetch
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rt/fetch
+        input_transforms:
+          target:
+            type: javascript
+            expr: flow_input.target

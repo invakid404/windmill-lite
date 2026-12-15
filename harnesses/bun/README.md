@@ -285,13 +285,16 @@ shape with `bundle` ([Errors and refusals](#errors-and-refusals)):
 5. It starts the engine as `<engine> host --bundle <bundle> --workdir
    <workdir> --kill-after <ms>ms`, then `-read-cache`, `-skip-args-file`,
    `-result-polls-for-all-jobs`, a `-foreign-windmill` flag for each
-   origin, and `engineFlags`, as the
-   options ask (`engine_start`). The
+   origin, the `-remote-windmill` flags of `remoteWindmill`, and
+   `engineFlags`, as the options ask (`engine_start`). The
    [`host` command](../../cmd/windmill-lite/README.md#host) describes
    those flags. For a bundle with a plugin of its own, it first runs the
    same command with `-check-bundle` and the digest of the manifest it read.
    The engine reads the flags as at start and checks the bundle against its
    manifest, any `-digest` pin and that digest.
+   - **The engine's environment** is the host's, with `WL_REDIS_URL` for a
+     Redis store and `WL_REMOTE_WINDMILL_TOKEN` for `remoteWindmill`:
+     neither value is ever on the command line.
    - **The check's outcomes.** Exit 0 lets `connect` go on. Exit 1, a
      failed check, stops it with `bundle`; another exit, such as a usage
      error in `engineFlags`, with `rejected`; an engine that does not
@@ -330,6 +333,7 @@ sees them.
 | `skipArgsFile` | `boolean` | `false` | States that the host's own code, its plugin included, never reads `args.json`. For a bundle none of whose scripts can read it, the engine then writes none. |
 | `identity` | `Identity` | windmill-lite's placeholders, such as the workspace `windmill-lite` | The job identity of every job ([Job identity](#job-identity)) |
 | `foreignWindmillOrigins` | `string[]` | None | The origins of real Windmill instances that the host's steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own job ids ([wl](../../wl/README.md#job-ids-on-a-real-windmill)). `connect()` refuses a value with user information, a query or a fragment (`options`) before it starts the engine, and the engine refuses the host with `engine_refused` when a value is not an origin that `wl` accepts. Neither message repeats the value. |
+| `remoteWindmill` | `{ url, token, dispatchTargets, timeoutMs? }` | None | A real Windmill on which the host's steps' dispatches of targets outside the bundle start ([Remote dispatch](#remote-dispatch)). `url` is its base URL, `token` a Windmill token, `dispatchTargets` the target patterns, such as `["f/jobs/*"]`, and `timeoutMs` bounds each request (default 30000). |
 | `resultPollsForAllJobs` | `boolean` | `false` | A step's result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that the host's steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). The engine gets it as `-result-polls-for-all-jobs`. |
 | `recycle` | `{ rss?: number; samples?: number; modules?: number; retired?: { max: number; count: () => number } }` | None | Recycle triggers ([Recycle a host](#recycle-a-host)) |
 | `onRecycle` | `(reason: string) => void` | None | Called once, with the first trigger that trips |
@@ -357,6 +361,60 @@ that steps write, such as the stock client's state
 - **Refusals:** `connect()` refuses any other kind, and a `redis` store
   without a `url`, with `options`. An engine that cannot start the store
   refuses the host with `engine_refused`, and the message gives the reason.
+
+### Remote dispatch
+
+The option `remoteWindmill` names a real Windmill on which the host's
+steps' dispatches of targets outside the bundle start, as `RemoteWindmill`
+does in [wl](../../wl/README.md#remote-dispatch):
+
+```ts
+// The host's steps run in this process and read its environment, so the
+// token leaves the environment before connect.
+const token = process.env.WINDMILL_TOKEN!;
+delete process.env.WINDMILL_TOKEN;
+
+const host = await connect({
+  engine: resolve("windmill-lite-darwin-arm64"),
+  bundle: resolve("bundle"),
+  workdir: process.cwd(),
+  identity: { workspace: "prod" },
+  remoteWindmill: {
+    url: "https://windmill.example.com",
+    token,
+    dispatchTargets: ["f/jobs/*", "u/admin/report"],
+  },
+});
+```
+
+- **`dispatchTargets`** are the target patterns: a path, in which `*`
+  stands for any characters but `/`, or `*` alone, for every target that
+  is not a root of the bundle. The bundle's roots always run in the
+  engine.
+- **`timeoutMs`** bounds each request to that Windmill (default 30000).
+- **The workspace** of each request is the run's: connect's or the run's
+  `identity` sets it ([Job identity](#job-identity)).
+- **The token** reaches the engine only in its environment, as
+  `WL_REMOTE_WINDMILL_TOKEN`; the host's own environment never gets it
+  from `connect()`. The URL and the patterns become the engine's
+  `-remote-windmill`, `-remote-windmill-target` and
+  `-remote-windmill-timeout` flags.
+- **The host's process is shared with its steps.** A step reads the
+  process environment, but for the variables of its invocation
+  ([the environment view](#inside-the-per-invocation-context)), so a token
+  left in a variable of the host's environment is a value that every step
+  can read. Delete that variable before `connect()`, as above. A step can
+  also reach what the host's code keeps in memory, such as the options
+  object: steps are trusted as the host's own code is.
+- **Refusals:** before it starts the engine, `connect()` refuses with
+  `options`:
+  - a `url` that is empty or has user information, a query or a fragment;
+  - an empty token;
+  - no target, or one that is not a string;
+  - a `timeoutMs` that is not a whole number of 0 or more.
+
+  The engine refuses the host with `engine_refused` for a value that `wl`
+  refuses. Neither message repeats a value.
 
 ### Job identity
 
@@ -1817,7 +1875,8 @@ cd harnesses/bun && bun test
 | `test/processonly.cases.ts` | Process-only variables (`hideProcessOnly`), run by `test/processonly.test.ts`. Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web `Worker` started in an invocation without `env` gets its view, also through the prototype's `constructor`, a `worker_threads` one no process-only value, and one given `env` keeps it |
 | `test/fence.test.ts` | The settle-time fence: timers and `refresh()`, the fetch view and the evidence that ends a transfer, the log view, the `Bun.env` write trap, children's environment, and their process groups |
 | `test/plugin.test.ts` | Host plugins: the declaration, its trace detail, each hook's answer, the `unknown_hook` and `plugin_error` refusals, and the answer in the run's scope. What `onRunEnd` may return, values outside a `RunEnd`, an answer read and serialised once, a reply over `max_message`, and `run_done`'s answer in a run's outcome. A run's data as `wl.run.data` until `run_released`: two runs of one id apart, a continuation's late read, and the end of the connection. `heldAge` in health reports, and its failures |
-| `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` passes, and whether its `WL_REDIS_URL` is set and equals the expected URL. With the variable unset and set in the test, the URL reaches the engine's environment, never its arguments. |
+| `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. |
+| `test/host.test.ts`, the engine's flags and environment | `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` and `remoteWindmill` pass, and whether its `WL_REDIS_URL` and `WL_REMOTE_WINDMILL_TOKEN` are set and equal the expected values. The URL, with its variable unset and set in the test, and the token reach the engine's environment, never its arguments. The flags keep the values that `connect()` checked, and a `remoteWindmill` that is not usable is refused with `options`, without its value. |
 | `test/host.test.ts`, a plugin's `heldAge` | A bundle's host plugin whose `heldAge` is an accessor that throws connects, and the accessor never runs: host mode does not read it. |
 | `test/host.test.ts`, the collect trigger | Hosts that `test/heartbeatengine.ts` welcomes, mostly with a 10 ms heartbeat, with a stand-in for `Bun.gc`. The tests check the mark, the cooldown, the counters, failed collections and the `options` refusals. For the default policy, `"idle"`, they check its waits for runs, steps and the quiet period, and how `close()` and an engine exit clear its timer. They also check `"heartbeat"`, the recycle triggers left as they are, and when the heartbeat observer runs. |
 | `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the view that a copy exports as `windmill-lite.exports` as its one export, whose reads follow a binding that the module reassigns. A copy that exports that name beside others is registered by its namespace |

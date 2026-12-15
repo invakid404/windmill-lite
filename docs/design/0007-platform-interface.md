@@ -17,7 +17,9 @@ default `fail` policy a step that called an unsupported route fails with
 **Not built yet:**
 
 - hybrid dispatch to a real Windmill: step delegation and the proxied
-  platform, with their interfaces;
+  platform, with their interfaces. Remote dispatch is built: a step's
+  dispatch of a target outside the bundle can start on a real Windmill
+  (§Remote dispatch), but its resource and variable reads stay local;
 - the `Resume` provider, and cacheable answers from TypeScript providers;
 - `createVariable`, resource writes of a type other than `state`, object
   deletion, generated object keys and presigning, which answer 501;
@@ -73,6 +75,7 @@ them, per runtime or per run ([host hooks](0008-host-hooks.md)).
 | `FlowUserState` | `jobs_u/get_root_job_id`, `jobs/flow/user_states/{root}/{key}` | a map per effective root, discarded when the root run ends; `null` for a missing key | core |
 | `ObjectStore` | `job_helpers/download_s3_file`, `upload_s3_file`, `delete_s3_file` | a local directory keyed by (storage, key) | core (explicit keys), later (the rest) |
 | `Dispatcher` | `jobs/run/p`, `run/h`, `run/f`, `jobs_u/completed/get_result_maybe`, `get_result` | runs the target from the bundle as a detached run of the same runtime | core (interface) |
+| `Remote` (remote dispatcher) | the dispatches that the `Dispatcher` refuses, and the job reads and result polls of the jobs that it started | none; with a host's real Windmill, starts the targets that the host names there (§Remote dispatch) | core |
 | `Jobs` | `jobs_u/get_root_job_id/{id}`, `jobs_u/get/{id}`, `jobs_u/get_args/{id}` | answers from the run registry for windmill-lite ids ([D3](0001-equivalence-contract.md#5-named-deviations), job ids that are windmill-lite's own): the root lookup for a live or an ended job, the job reads for a job of a live run (D22 for an ended one) | core |
 | `ResultCache` | none (engine-internal, `cache_ttl`) | per process (D4); the key and TTL rules of [FX-40](../semantics/execution.md#fx-40) | core; later (S3-aware argument hashing) |
 | `Resume` | `jobs/resume_urls` | none: a step that asks gets `UnsupportedPlatformCall`; a host provider may return `{approvalPage, resume, cancel}` | core (call shape, provider interface); out (resuming, since `suspend` is rejected) |
@@ -133,8 +136,8 @@ entries, below the providers, are read each time.
 
 A source that reads a real
 Windmill's API is the proxied platform of hybrid dispatch (§Hybrid dispatch
-to a real Windmill), which waits for the decision named there. A host's own
-provider may read any source that the host chooses.
+to a real Windmill), which is not built yet. A host's own provider may read
+any source that the host chooses.
 
 **Flows that suspend until notified**, such as a step that waits for a
 semaphore that another job releases. windmill-lite runs no `suspend`: the
@@ -386,7 +389,8 @@ UUID as `text/plain`; `waitJob` and `getResultMaybe` answer for it with
 Windmill's shapes ([WA-V2](../semantics/client-api.md#wa-v2)).
 
 The target must be a root of the bundle (the host contract of
-[IR, loader and validation](0002-ir-and-loader.md#host-contract-and-mandatory-host-provided-call-sites));
+[IR, loader and validation](0002-ir-and-loader.md#host-contract-and-mandatory-host-provided-call-sites)),
+or one that remote dispatch starts on a real Windmill (§Remote dispatch);
 otherwise the dispatching step fails with `UnsupportedPlatformCall`,
 `dispatch target not in bundle: <path>`. A dispatched run starts at once:
 no default cap delays it, so a parent that waits for it cannot starve it
@@ -398,10 +402,11 @@ instance ([D3](0001-equivalence-contract.md#5-named-deviations)), so
 windmill-lite keeps them out of `parent_job` and `root_job` wherever it
 handles a request to a real Windmill:
 
-- A dispatcher that routes a step's dispatch to a real Windmill, and the
-  steps that hybrid dispatch runs remotely (§Hybrid dispatch to a real
-  Windmill), send neither link. A host's own dispatcher that routes there
-  drops them too.
+- Remote dispatch (§Remote dispatch) removes each link whose value is one
+  of the step's own job ids, and sends any other value as the step sent
+  it. The steps that hybrid dispatch would run remotely (§Hybrid dispatch
+  to a real Windmill) send neither link. A host's own dispatcher that
+  routes there drops them too.
 - A step's own client call to a real Windmill bypasses the facade. The
   stock clients add `parent_job` from `WM_JOB_ID` whenever it is set and
   `root_job` from `WM_ROOT_FLOW_JOB_ID` when it is not empty, on a script's
@@ -425,6 +430,146 @@ handles a request to a real Windmill:
   such call while the setting is empty, its default. A host that runs such
   code removes the links itself.
 
+### Remote dispatch
+
+A host may give the runtime a real Windmill: its base URL, a token, and
+the dispatch targets to send there. A step's dispatch of a target that is
+not a root of the bundle, and that one of those patterns matches, then
+starts on that Windmill, and the step gets Windmill's own job id.
+
+The settings are `wl`'s `RemoteWindmill`, the Bun host SDK's
+`remoteWindmill`, the `-remote-windmill` flags of `windmill-lite run` and
+`host`, and the go-plugin adapter's `remote_windmill`. Without them,
+nothing is sent.
+
+**Which targets go there.** The bundle decides first.
+
+| Target | Outcome |
+|---|---|
+| A root of the bundle | Runs in the runtime, as always, whatever the patterns say |
+| Not a root, and a pattern matches it | Starts on the real Windmill |
+| Not a root, and no pattern matches it | 501, `dispatch target not in bundle: <target>` |
+
+- A pattern is `*`, which matches every target that is not a root, a
+  script's hash included, or a script's or a flow's path, in which each `*`
+  stands for any characters other than `/`, such as `f/jobs/*`. A hash goes
+  only with `*`.
+- The runtime refuses at open a pattern that names a root of the bundle as
+  a whole path, which would never apply. A pattern with `*` may match roots
+  too: it still applies to the targets that are not roots.
+- The runtime also refuses `?`, `[`, `]`, a backslash, a space or a
+  control character in a pattern, an empty pattern, and one that starts
+  with `/`.
+
+**The request.** The runtime sends one `POST
+{url}/api/w/{workspace}/jobs/run/{p|f|h}/{target}`, in the workspace of the
+step's path, which is its run's workspace. So the run's workspace, as the
+host's identity sets it, must be the real Windmill's.
+
+- The body is the step's, byte for byte, as `application/json`.
+- The query keeps the parameters that the local dispatch reads, `tag`,
+  `scheduled_in_secs`, `parent_job` and `root_job`, as the step sent them,
+  each in its place and spelling: an empty `tag` and a
+  `scheduled_in_secs` of 0 stay. Any other parameter is dropped, as the
+  local dispatch ignores it, so the real Windmill's run takes no option
+  that a local one would not.
+- `parent_job` and `root_job` are removed when their value is one of the
+  step's own job ids, its `WM_JOB_ID` or `WM_ROOT_FLOW_JOB_ID`, which name
+  no job there, in any spelling of the UUID that the job API takes. Any
+  other value goes as the step sent it.
+- The token goes as the bearer token. The job belongs to the token's user.
+- Redirects are not followed: the step gets the redirect as the answer, and
+  the token goes nowhere else.
+- The request is sent at most once, as a run request is not idempotent.
+  The body cannot be rewound, even when it is empty, so none of Go's
+  transports replays it, HTTP/2 after a refused stream included. The
+  runtime's own client speaks HTTP/1.1, on a connection of its own for
+  each dispatch, and a host's own HTTP client must not replay a request.
+
+**The answer.** Windmill's status, content type and body reach the step
+unchanged: a job id, or Windmill's own error. A 501 from Windmill is
+Windmill's, not an unsupported call of windmill-lite's, so the 501 policy
+leaves it alone.
+
+- **Answers that never reach the step**, which gets a 502 instead. One
+  holds the token, in its bytes or in a JSON string once decoded, which
+  the step must never see. The other is larger than a step's reply carries
+  in a message of the
+  [harness protocol](0004-harness-protocol.md). That is about 384 MiB,
+  once the body's base64 encoding is counted.
+- **The remembered jobs.** The runtime remembers each job id that
+  Windmill answered with a 2xx status, under the workspace of the request
+  and the workspace scope of the run that dispatched it: the latest 4,096
+  of each scope, and 65,536 in all.
+
+**Polls and job reads.** The result polls (`get_result_maybe`,
+`get_result`), the job reads (`jobs_u/get`, `jobs_u/get_args`) and the root
+lookup (`jobs_u/get_root_job_id`) of a remembered id go to the same
+Windmill. Each is a `GET` of the step's own path and query, for a step of
+the same workspace scope. Its answer reaches the step unchanged, so
+`waitJob`, `runScriptByPath` and `runFlow` return Windmill's result, and
+every other id is answered as before.
+
+**Errors.** A request that got no answer fails the step's call, never the
+run:
+
+| What happened | Status | Body starts with |
+|---|---|---|
+| Nothing was sent, such as a refused connection, or the step had already ended | 503 | `remote windmill unavailable: …` |
+| A dispatch may have been sent and no whole answer came, such as a dropped connection, a write that failed part way, or the timeout | 504 | `remote windmill: dispatch outcome unknown: jobs/run/…` |
+| A forwarded poll or read may have been sent and no whole answer came | 504 | `remote windmill: no answer: …` |
+| The answer holds the token, or is larger than a step's reply carries | 502 | `remote windmill: the answer to …` |
+
+- Each request waits 30 s by default, a host setting, and never longer
+  than the dispatching step: it ends when the step's invocation ends, and
+  a step that has ended sends nothing.
+- A request may have been sent from the moment the runtime's own client
+  has a connection to the real Windmill: a write that fails part way can
+  still start the job.
+- A host may supply its own HTTP client. The runtime cannot tell when
+  that client sends, so a dispatch through it may have been sent from
+  the moment the client has it, and any failure is a 504.
+- Once a dispatch may have been sent, the run reports `MayHaveMutated`.
+  No host hook approves it first: the `BeforeFirstWrite` gate
+  ([host hooks](0008-host-hooks.md)) applies to the launch of
+  write-capable steps, and the dispatching step has already launched. A
+  root script's run reports `Started` instead, as for any write of a
+  script.
+
+**The token.** Only the engine holds it. No step, harness process, error,
+trace or diagnostic line sees it, and it is never in a file or on a
+command line:
+
+- The engine masks it wherever it masks a secret value.
+- The CLI reads it from an environment variable, `WL_REMOTE_WINDMILL_TOKEN`
+  by default, once, and unsets it.
+- The Bun host SDK passes it to the engine in that variable.
+- The go-plugin configuration names the variable (`token_env`) and refuses
+  a token written in the file. The configuration digest, the file's, thus
+  covers every setting but the token's value.
+
+**The trace.** The step's call record holds the route and Windmill's
+status. The job that Windmill started is a root of its own there, unless
+the step named another parent or root, and windmill-lite never cancels
+it: deviation
+[D25](0001-equivalence-contract.md#5-named-deviations), which each flow
+run's trace lists while the setting is on.
+
+**Remote dispatch and foreign origins.** The two settings do different
+jobs, and may be used together:
+
+- Foreign origins (above) apply when a step calls a real Windmill itself,
+  with its own client and token. windmill-lite only removes the step's own
+  job ids from that call's links.
+- Remote dispatch applies when a step dispatches through windmill-lite's
+  job API, as the stock client does by default. The engine holds the
+  token, and the step never sees it.
+
+**Not covered.** The resource, variable and state reads of a step stay
+local: forwarding them is the proxied platform of hybrid dispatch, which
+is not built yet. Canceling a run does not cancel a job that it started
+there.
+
 ### Hybrid dispatch to a real Windmill
 
 Two modes, both behind interfaces in the core:
@@ -445,10 +590,12 @@ Two modes, both behind interfaces in the core:
    store and state to the real Windmill, while flow user state and the job
    tree stay local (the reference's design-note mode (a); policy case WA-51/b).
 
-Whether shipping a client that dispatches to a user's own Windmill counts as
-"wrapping" under the CE terms is open ([Q-OF-7](../semantics/openflow.md#q-of-7)(b)).
-The interfaces and selectors are built regardless; the package that talks to
-a remote Windmill (`platform/remote`) is merged only after that decision.
+Calling a user's own Windmill through its API is ordinary API use, not
+"wrapping" under the CE terms, as the licensing reference records
+([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). The package that talks to a
+real Windmill, `internal/platform/remote`, serves remote dispatch
+(§Remote dispatch); step delegation and the proxied platform are not built
+yet.
 
 ## Consequences
 
@@ -657,8 +804,10 @@ a remote Windmill (`platform/remote`) is merged only after that decision.
     detached from the call and from the dispatching run, at once or after
     `scheduled_in_secs`; `Close` cancels what still runs. `tag` is
     recorded and has no effect; `scheduled_for`, `cache_ttl` and `job_id`,
-    which no stock helper sends, answer 501. A hash names no root, since a
-    bundle records no script hash, so `jobs/run/h` is always refused.
+    which no stock helper sends, answer 501.
+  - **A hash** names no root, since a bundle records no script hash. So
+    the default dispatcher refuses every `jobs/run/h`, which then goes to
+    remote dispatch when that is on (§Remote dispatch).
   - **A dispatched job's identity** follows its links, as the oracle
     recorded for a script that `runScriptByPath` dispatched
     (`conformance/flows/client-api/dispatch`, run `identity`): its parent
@@ -675,11 +824,11 @@ a remote Windmill (`platform/remote`) is merged only after that decision.
     dispatched flow as their parent and the `root_job` as their innermost
     scope and effective root; dispatched without them (`runFlowAsync`), it
     is its own root and scope, a separate run.
-  - **The refusal.** A target that is not a root answers `501` with the
-    body `dispatch target not in bundle: <path>`, and the 501 policy's
-    error now quotes the first unsupported call's answer, so the step fails
-    with `UnsupportedPlatformCall`, `dispatch target not in bundle:
-    <path>`, as
+  - **The refusal.** A target that is not a root, and that remote
+    dispatch does not take, answers `501` with the body
+    `dispatch target not in bundle: <path>`. The 501 policy's error
+    quotes the first unsupported call's answer, so the step fails with
+    `UnsupportedPlatformCall`, `dispatch target not in bundle: <path>`, as
     [§5a of the equivalence contract](0001-equivalence-contract.md#5a-restrictions)
     says.
   - **The polls around it.** A result poll whose id is not a UUID answers

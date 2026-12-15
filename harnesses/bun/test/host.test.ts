@@ -496,6 +496,125 @@ test("resourceStore passes the store to the engine, the Redis URL in its environ
   }
 });
 
+// remoteWindmill: the engine is started with -remote-windmill and the URL,
+// a -remote-windmill-target flag for each pattern, in their order, and
+// -remote-windmill-timeout when timeoutMs is given, and without any of
+// them when the option is left out. The token reaches the engine's
+// environment as WL_REMOTE_WINDMILL_TOKEN, never its arguments, beside a
+// Redis store's URL. A value that is not usable is refused before the
+// engine starts, without repeating it. The stand-in engine reports only
+// whether the token matches, so no token is written or printed. The engine
+// checks the values itself (TestHostRemoteDispatch in cmd/windmill-lite
+// runs the real one).
+test("remoteWindmill passes the real Windmill to the engine, the token in its environment only", async () => {
+  const dir = tempDir("wl-host-remote-");
+  writeFileSync(join(dir, "manifest.json"), "{}");
+  const file = join(dir, "args.json");
+  const tokenFile = join(dir, "token.json");
+  const envFile = join(dir, "env.json");
+  const back = process.cwd();
+  process.chdir(dir);
+  process.env.WL_TEST_ARGS_FILE = file;
+  process.env.WL_TEST_TOKEN_FILE = tokenFile;
+  const token = "wm-s3cr3t-token";
+  const ambient = process.env.WL_REMOTE_WINDMILL_TOKEN;
+  delete process.env.WL_REMOTE_WINDMILL_TOKEN;
+  const remoteFlags = (args: string[]) => args.flatMap((a, i) => (a.startsWith("-remote-windmill") ? [a, args[i + 1]] : []));
+  try {
+    const start = (o: Partial<ConnectOptions>) =>
+      code(connect({ engine: process.execPath, engineArgs: [join(import.meta.dir, "argsengine.ts")], bundle: dir, workdir: dir, diag: () => {}, ...o }));
+    const url = "https://windmill.example.com/base";
+    for (const [o, want] of [
+      [
+        { remoteWindmill: { url, token, dispatchTargets: ["f/jobs/*", "*"] } },
+        ["-remote-windmill", url, "-remote-windmill-target", "f/jobs/*", "-remote-windmill-target", "*"],
+      ],
+      [
+        { remoteWindmill: { url, token, dispatchTargets: ["u/me/x"], timeoutMs: 1500 } },
+        ["-remote-windmill", url, "-remote-windmill-target", "u/me/x", "-remote-windmill-timeout", "1500ms"],
+      ],
+      [{}, []],
+    ] as [Partial<ConnectOptions>, string[]][]) {
+      rmSync(file, { force: true });
+      rmSync(tokenFile, { force: true });
+      process.env.WL_TEST_EXPECT_TOKEN = token;
+      expect(await start(o)).toBe("rejected");
+      const args = JSON.parse(await Bun.file(file).text()) as string[];
+      expect(remoteFlags(args)).toEqual(want);
+      expect(args.some((a) => a.includes("s3cr3t"))).toBe(false);
+      expect(JSON.parse(await Bun.file(tokenFile).text())).toEqual({ set: want.length > 0, expected: want.length > 0 });
+    }
+    // With a Redis store, the engine gets both values in its environment.
+    const redis = "redis://user:s3cr3t-marker@redis.invalid:6379/2";
+    process.env.WL_TEST_ENV_FILE = envFile;
+    process.env.WL_TEST_EXPECT_URL = redis;
+    rmSync(file, { force: true });
+    expect(await start({ remoteWindmill: { url, token, dispatchTargets: ["*"] }, resourceStore: { kind: "redis", url: redis } })).toBe("rejected");
+    expect(JSON.parse(await Bun.file(envFile).text())).toEqual({ set: true, expected: true });
+    expect(JSON.parse(await Bun.file(tokenFile).text())).toEqual({ set: true, expected: true });
+    delete process.env.WL_TEST_ENV_FILE;
+    delete process.env.WL_TEST_EXPECT_URL;
+    // The flags are the values that connect() checked: a change that the
+    // caller makes while connect() is pending reaches nothing.
+    rmSync(file, { force: true });
+    const shared = { url, token, dispatchTargets: ["f/a/*"] };
+    const pending = start({ remoteWindmill: shared });
+    shared.dispatchTargets[0] = "f/changed/*";
+    shared.url = "https://other.example";
+    expect(await pending).toBe("rejected");
+    expect(remoteFlags(JSON.parse(await Bun.file(file).text()) as string[])).toEqual(["-remote-windmill", url, "-remote-windmill-target", "f/a/*"]);
+    const marker = "s3cr3t-marker";
+    for (const bad of [
+      null,
+      "https://windmill.example.com",
+      [url],
+      { token, dispatchTargets: ["*"] },
+      { url: `https://user:${marker}@windmill.example.com`, token, dispatchTargets: ["*"] },
+      { url: `https://windmill.example.com/?token=${marker}`, token, dispatchTargets: ["*"] },
+      { url: `https://windmill.example.com/#${marker}`, token, dispatchTargets: ["*"] },
+      { url, dispatchTargets: ["*"] },
+      { url, token: "", dispatchTargets: ["*"] },
+      { url, token: marker },
+      { url, token: marker, dispatchTargets: [] },
+      { url, token: marker, dispatchTargets: "*" },
+      { url, token: marker, dispatchTargets: ["*", 1] },
+      { url, token: marker, dispatchTargets: ["*"], timeoutMs: -1 },
+      { url, token: marker, dispatchTargets: ["*"], timeoutMs: 1.5 },
+      { url, token: marker, dispatchTargets: ["*"], timeoutMs: "1000" },
+    ]) {
+      rmSync(file, { force: true });
+      let message = "";
+      const got = await connect({
+        engine: process.execPath,
+        engineArgs: [join(import.meta.dir, "argsengine.ts")],
+        bundle: dir,
+        workdir: dir,
+        diag: () => {},
+        remoteWindmill: bad as unknown as ConnectOptions["remoteWindmill"],
+      }).then(
+        () => "connected",
+        (e) => {
+          message = (e as Error).message;
+          return (e as { code?: string }).code;
+        },
+      );
+      expect(got).toBe("options");
+      expect(message.includes(marker)).toBe(false);
+      expect(message.includes("s3cr3t")).toBe(false);
+      expect(await Bun.file(file).exists()).toBe(false);
+    }
+  } finally {
+    delete process.env.WL_TEST_ARGS_FILE;
+    delete process.env.WL_TEST_TOKEN_FILE;
+    delete process.env.WL_TEST_EXPECT_TOKEN;
+    delete process.env.WL_TEST_ENV_FILE;
+    delete process.env.WL_TEST_EXPECT_URL;
+    if (ambient === undefined) delete process.env.WL_REMOTE_WINDMILL_TOKEN;
+    else process.env.WL_REMOTE_WINDMILL_TOKEN = ambient;
+    process.chdir(back);
+  }
+});
+
 // A run's onSettled runs in the scope the run was submitted in (H11),
 // outside every invocation, after its run_done has removed it from the runs
 // in flight; concurrent runs keep their own.
