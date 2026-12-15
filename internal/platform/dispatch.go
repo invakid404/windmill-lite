@@ -38,10 +38,11 @@ type Dispatch struct {
 	// /w/{workspace}/jobs/run/…, which the facade has checked is the
 	// caller's own. A remote dispatcher starts the job in it.
 	Workspace string
-	// Query is the dispatch's query string as the step sent it, escaped,
-	// which a remote dispatcher forwards: each parameter as sent, an empty
-	// tag or a scheduled_in_secs of 0 included, but for a parent_job or
-	// root_job that names one of the step's own jobs.
+	// Query is the dispatch's query string as the step sent it, escaped.
+	// A remote dispatcher forwards the parameters that the local dispatch
+	// reads, tag, scheduled_in_secs, parent_job and root_job, each as
+	// sent, an empty tag or a scheduled_in_secs of 0 included, but for a
+	// link that names one of the step's own jobs.
 	Query string
 	// Mutated, when set, marks the dispatching invocation's run as one that
 	// may have made a write outside windmill-lite. The facade sets it only

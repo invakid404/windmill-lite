@@ -368,9 +368,10 @@ what the bundle does not run
 ([remote dispatch](../../../docs/design/0007-platform-interface.md#remote-dispatch)):
 
 - **A dispatch** that the dispatcher refused with `NotInBundleError` goes
-  to `Remote.Dispatch`, with the workspace of the call's path, the query
-  string as the step sent it (`Dispatch.Query`) and the caller's run's
-  mark of a write. Its answer, a job id or Windmill's own error, reaches
+  to `Remote.Dispatch`, with the workspace of the call's path, the raw
+  query (`Dispatch.Query`) and the caller's run's mark of a write. The
+  remote dispatcher keeps the query's parameters that the local dispatch
+  reads. Its answer, a job id or Windmill's own error, reaches
   the step unchanged: status, content type and body. Only such a dispatch
   carries the mark: a local dispatch holds no reference to the caller's
   run.

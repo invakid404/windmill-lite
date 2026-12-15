@@ -79,9 +79,13 @@ matches the target. Otherwise it sends one request:
   is the one in the step's path, and each segment of the target is
   escaped as a path segment.
 - The body is the step's, byte for byte, typed `application/json`.
-- The query is the step's own query string (`Dispatch.Query`), each
-  parameter in its place and spelling, an empty `tag` or a
-  `scheduled_in_secs` of `0` or `007` included.
+- The query keeps the parameters of the step's own query string
+  (`Dispatch.Query`) that the local dispatch reads: `tag`,
+  `scheduled_in_secs`, `parent_job` and `root_job`. Each stays in its place
+  and spelling, an empty `tag` or a `scheduled_in_secs` of `0` or `007`
+  included. Any other parameter, such as a retry policy, is dropped, as
+  the local dispatch ignores it; the facade has refused `scheduled_for`,
+  `cache_ttl` and `job_id` with a 501 before.
 - Only a `parent_job` or a `root_job` that names the step's `WM_JOB_ID`
   or `WM_ROOT_FLOW_JOB_ID` is removed. It names that job in any spelling
   of its UUID that the facade takes as a job id: upper case, 32 digits
@@ -95,11 +99,12 @@ matches the target. Otherwise it sends one request:
 **One attempt.** A dispatch is sent at most once, so a job never starts
 twice:
 
-- Its body has no `GetBody`, so none of Go's transports can send it again
-  once read, over HTTP/1.1 or HTTP/2. They send a request without a body
-  again only when the first attempt cannot have reached Windmill's
-  handler: nothing of it was written, or an HTTP/2 server refused its
-  stream.
+- Its body has no `GetBody`, even when it is empty, so none of Go's
+  transports can send it again, over HTTP/1.1 or HTTP/2. A nil body would
+  let Go's HTTP/2 transport send a request again after a refused stream;
+  an empty body that cannot be rewound does not. They still send a request
+  again when nothing of it was written. A bodyless dispatch goes over
+  HTTP/1.1 with an empty chunked body.
 - It goes on a connection of its own (`Request.Close`).
 - The dispatcher's own client speaks HTTP/1.1 only, over a transport that
   it makes rather than clones from `http.DefaultTransport`, which a
@@ -130,9 +135,13 @@ Both methods return Windmill's answer whatever its status: the status, the
   512 MiB less 64 KiB for the rest of the reply, of which the body takes
   three quarters, since it travels as base64: about 384 MiB. A content
   type over 4 KiB fails too.
-- An answer that holds the token fails with a 502: in its body or its
-  content type, as it is or as it reads inside a JSON string. No step
-  sees the token, even when Windmill or a proxy before it echoes it.
+- An answer that holds the token fails with a 502, a success or an error
+  alike, even when Windmill or a proxy before it echoes the token:
+  - in the body or the content type, as it is or as it reads inside a
+    JSON string;
+  - when the body is JSON text, in any of its strings, keys included,
+    once decoded whatever its escapes, and in JSON text inside such a
+    string, four levels down.
 
 ## Errors
 
@@ -153,13 +162,21 @@ answers as text with their status.
   `*url.Error` quotes. On a timeout it is `no answer within <timeout>`;
   when the step's call ended first, `the step's call ended before the
   answer came`.
-- The token is replaced with `[token]` wherever it appears in the text.
+- The token is replaced with `[token]` wherever it appears in the text,
+  the route included: as it is, as it reads inside a JSON string, and
+  escaped in a URL.
 
 **What counts as sent.** A request may have been sent once the client has
 a connection to the real Windmill (`httptrace`'s `GotConn`), or an
 answer: a write that fails part way may have reached Windmill. From then
 on, the request's `Dispatch.Mutated` is called, once, and a failure is a
 504. Before then, nothing reached Windmill, and a failure is a 503.
+
+Only Go's `*http.Transport`, the dispatcher's own included, reports its
+connection. Any other transport of a host's client reports nothing. So a
+failure once that transport has the request is a 504 and calls `Mutated`,
+unless its error shows a failure to connect: a dial, a name that does not
+resolve, a proxy's `CONNECT`, or a TLS certificate refused.
 
 **Timeouts.** Each request, from its start to the end of its answer's
 body, has `Config.Timeout`, 30 s by default, and the facade ends it with
@@ -169,7 +186,9 @@ the step's invocation as well.
 
 | Question | Decision | Why |
 |---|---|---|
-| Is a dispatch retried? | Never, by the dispatcher or its transport | A run request is not idempotent: a retry could start the job twice |
+| Is a dispatch retried? | Never, by the dispatcher or its transport, a bodyless one included | A run request is not idempotent: a retry could start the job twice |
+| Which query parameters go there? | Those that the local dispatch reads, as sent | A parameter that the local dispatch ignores, such as a retry policy, would make the real Windmill's run differ from a local one |
+| Is a failure through a transport that reports nothing unknown? | Yes, unless its error is a failure to connect | Only a transport that reports its connection can show that nothing was sent |
 | When is an outcome unknown? | From the moment a connection is in hand | A partial write can still start the job; only a failure before any byte goes is known to have changed nothing |
 | May an answer that holds the token reach the step? | No: it is a 502 | The token is the host's; steps never see it. Masking it in the body would change Windmill's answer, so the answer is refused instead |
 | How are the remembered jobs bounded? | In each workspace scope, and in all | One busy tenant's dispatches must not make another's jobs unknown, and memory stays bounded |
@@ -190,6 +209,7 @@ server stands in for the real Windmill.
 | `TestDispatchFailures` | 503, with nothing sent and no `Mutated`: no server, and a call that had ended. 504, with `Mutated`: a dropped connection, a write that fails part way, a timeout and the step's end. One request only; no token or URL in the text |
 | `TestTokenInAnswer` | An answer that holds the token, in its body, its content type or a JSON string, is a 502 that does not, for a dispatch and a forwarded read |
 | `TestAnswerLimit` | An answer of the bound comes through, one byte more is the 502, a long content type fails, and the default bound is `harness.MaxPlatformBody` |
+| `TestSingleAttemptRefusedStream` | Against an HTTP/2 server that refuses each connection's first stream: a nil-body request is sent again (the control), and a bodyless dispatch is sent once and is a 504 |
 | `TestSingleAttempt` | A transport that would replay a request cannot; a supplied HTTP/2 client sends a dispatch once; the own client speaks HTTP/1.1 to a server that offers HTTP/2 |
 | `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
 | `TestNoRedirect` | A redirect is the answer, and its location sees no request |

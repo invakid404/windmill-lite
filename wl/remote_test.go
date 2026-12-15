@@ -328,11 +328,30 @@ func TestRemoteDispatch(t *testing.T) {
 			if err := json.Unmarshal(res.Result, &step); err != nil || step.Out.Status != c.status || !strings.HasPrefix(step.Out.Body, c.text) {
 				t.Errorf("the step read %s, want %d %q", res.Result, c.status, c.text)
 			}
-			if b, _ := json.Marshal(res); bytes.Contains(b, []byte(cases.Token)) {
+			if bytes.Contains(resultText(t, res), []byte(cases.Token)) {
 				t.Errorf("the run's result or trace holds the token")
 			}
 		})
 	}
+}
+
+// resultText is res as text for a test to search: its result, warnings,
+// latched error, answer and trace (traceJSON), which json.Marshal of a
+// Result cannot write.
+func resultText(t *testing.T, res *Result) []byte {
+	t.Helper()
+	m := map[string]any{"id": res.ID, "status": res.Status, "result": res.Result, "warnings": res.Warnings, "answer": res.Answer}
+	if res.Latched != nil {
+		m["latched"] = res.Latched.Error()
+	}
+	if res.Trace != nil {
+		m["trace"] = traceJSON(res.Trace)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // checkRemoteRun checks a run of a case of testdata/remote/cases.json: its
@@ -341,7 +360,7 @@ func TestRemoteDispatch(t *testing.T) {
 // hold the token.
 func checkRemoteRun(t *testing.T, cases remoteCases, failure string, out json.RawMessage, mutated bool, res *Result) {
 	t.Helper()
-	if b, _ := json.Marshal(res); bytes.Contains(b, []byte(cases.Token)) {
+	if bytes.Contains(resultText(t, res), []byte(cases.Token)) {
 		t.Errorf("the run's result or trace holds the token")
 	}
 	if res.Trace == nil || !slices.Contains(res.Trace.Deviations, "D25") {
@@ -361,7 +380,7 @@ func checkRemoteRun(t *testing.T, cases remoteCases, failure string, out json.Ra
 	}
 	var step struct {
 		Out json.RawMessage
-		Env string
+		Env stepEnv
 	}
 	if err := json.Unmarshal(res.Result, &step); err != nil {
 		t.Fatalf("the step's result %s: %v", res.Result, err)
@@ -370,9 +389,17 @@ func checkRemoteRun(t *testing.T, cases remoteCases, failure string, out json.Ra
 	if ok, err := jsonEqual(step.Out, want); err != nil || !ok {
 		t.Errorf("the step read %s, want %s", step.Out, want)
 	}
-	if strings.Contains(step.Env, cases.Token) {
-		t.Errorf("the step's environment holds the token")
+	if step.Env.Size == 0 || step.Env.Token {
+		t.Errorf("the step's environment %+v: empty, or a value holds the token", step.Env)
 	}
+}
+
+// stepEnv is what a fixture's step reports of its environment, which it
+// never returns: how many entries it has, and whether a value holds
+// s3cr3t, a part of every test's token.
+type stepEnv struct {
+	Size  int
+	Token bool
 }
 
 // lockedBuffer is a bytes.Buffer that is safe for concurrent writes, for

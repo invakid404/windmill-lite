@@ -11,6 +11,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,14 @@ const (
 // passes on, which travels in the step's reply beside the body.
 const maxContentType = 4 << 10
 
+// maxNestedJSON bounds how deep the token check reads JSON text that a
+// string of an answer holds, such as an error that quotes a request.
+const maxNestedJSON = 4
+
+// runParams are the query parameters of a run request that go to the real
+// Windmill, as the step sent them: those that the local dispatch reads.
+var runParams = []string{"tag", "scheduled_in_secs", "parent_job", "root_job"}
+
 // Config configures a Dispatcher.
 type Config struct {
 	// URL is the base URL of the real Windmill, as CheckURL gives it: the
@@ -64,10 +73,16 @@ type Config struct {
 	// Client, when set, sends the requests, such as one with a proxy or
 	// its own TLS settings. The dispatcher uses a copy that never follows
 	// a redirect. Its transport must not send a request again on its own:
-	// the dispatcher gives a dispatch's body no GetBody, so that Go's
-	// transports cannot replay it once read, but a transport that buffers
-	// the body itself could. nil means a client of the dispatcher's own,
-	// over HTTP/1.1, which sends each dispatch on a connection of its own.
+	// the dispatcher gives every dispatch a body without GetBody, an empty
+	// one included, so that Go's transports, HTTP/2 included, cannot replay
+	// it, but a transport that buffers the body itself could.
+	//
+	// Only Go's *http.Transport says when it has a connection
+	// (httptrace.ClientTrace.GotConn). With any other transport, a request
+	// that fails once the transport has it may have been sent, unless its
+	// error is a failure to connect: a dial, DNS, proxy connect or TLS
+	// verification error. nil means a client of the dispatcher's own, over
+	// HTTP/1.1, which sends each dispatch on a connection of its own.
 	Client *http.Client
 	// MaxAnswer bounds the body of an answer that the dispatcher passes on
 	// to a step; zero means the largest body that a step's reply carries
@@ -162,9 +177,10 @@ type Dispatcher struct {
 	// releases; nil with Config.Client.
 	own       *http.Transport
 	maxAnswer int64
-	// tokenForms are the token and its form inside a JSON string, which no
-	// answer that reaches a step may hold.
-	tokenForms []string
+	// tokenForms are the token and its forms inside a JSON string, which no
+	// answer that reaches a step may hold; maskForms are those and its
+	// escaped forms in a URL, which no error holds.
+	tokenForms, maskForms []string
 
 	mu sync.Mutex
 	// jobs are the jobs that the dispatcher started, each in its scope's
@@ -200,13 +216,19 @@ func New(c Config) *Dispatcher {
 		d.maxAnswer = harness.MaxPlatformBody(0)
 	}
 	if d.token != "" {
-		json := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(d.token)
-		d.tokenForms = []string{d.token}
-		for _, f := range []string{json, strings.ReplaceAll(json, "/", `\/`)} {
-			if !slices.Contains(d.tokenForms, f) {
-				d.tokenForms = append(d.tokenForms, f)
+		inJSON := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(d.token)
+		add := func(forms []string, fs ...string) []string {
+			for _, f := range fs {
+				if !slices.Contains(forms, f) {
+					forms = append(forms, f)
+				}
 			}
+			return forms
 		}
+		d.tokenForms = add(nil, d.token, inJSON, strings.ReplaceAll(inJSON, "/", `\/`))
+		d.maskForms = add(slices.Clone(d.tokenForms), url.PathEscape(d.token), url.QueryEscape(d.token))
+		// The longest first, so that no form is masked in part.
+		slices.SortStableFunc(d.maskForms, func(a, b string) int { return len(b) - len(a) })
 	}
 	var client http.Client
 	if c.Client != nil {
@@ -265,10 +287,10 @@ var kinds = map[platform.DispatchKind]string{platform.DispatchScript: "p", platf
 // /api/w/{workspace}/jobs/run/{p|f|h}/{target}:
 //
 //   - the body is dx.Args, byte for byte, as application/json;
-//   - the query has the dispatch's tag and scheduled_in_secs, when it sent
-//     them, and its parent_job and root_job, but for a value that is one
-//     of the step's own job ids, its WM_JOB_ID or WM_ROOT_FLOW_JOB_ID:
-//     those name no job there;
+//   - the query has the dispatch's tag, scheduled_in_secs, parent_job and
+//     root_job, as the step sent them, but for a link whose value is one of
+//     the step's own job ids, its WM_JOB_ID or WM_ROOT_FLOW_JOB_ID: those
+//     name no job there (runQuery);
 //   - the token goes as the bearer token, and the request follows no
 //     redirect.
 //
@@ -310,11 +332,13 @@ func (d *Dispatcher) Dispatch(ctx context.Context, dx platform.Dispatch) (*platf
 	return fw, nil
 }
 
-// runQuery is the query string of dx's request: dx.Query as the step sent
-// it, each parameter in its place and spelling, without a parent_job or a
-// root_job that own says is one of the step's own jobs. Without dx.Query,
-// it is made from dx's fields: a tag that is not empty, a positive
-// scheduled_in_secs, and the links that are not the step's own.
+// runQuery is the query string of dx's request. From dx.Query, it keeps
+// the parameters that the local dispatch reads (runParams), each in its
+// place and spelling, repeats included, without a parent_job or a root_job
+// that own says is one of the step's own jobs. Any other parameter is
+// dropped, as the local dispatch ignores it. Without dx.Query, it is made
+// from dx's fields: a tag that is not empty, a positive scheduled_in_secs,
+// and the links that are not the step's own.
 func runQuery(dx platform.Dispatch, own func(string) bool) string {
 	link := func(key, value string) bool { return (key == "parent_job" || key == "root_job") && own(value) }
 	if dx.Query != "" {
@@ -323,7 +347,7 @@ func runQuery(dx platform.Dispatch, own func(string) bool) string {
 			k, v, _ := strings.Cut(pair, "=")
 			key, kerr := url.QueryUnescape(k)
 			value, verr := url.QueryUnescape(v)
-			if kerr == nil && verr == nil && link(key, value) {
+			if kerr != nil || verr != nil || !slices.Contains(runParams, key) || link(key, value) {
 				continue
 			}
 			kept = append(kept, pair)
@@ -425,9 +449,12 @@ func (d *Dispatcher) Forward(ctx context.Context, id, workspace, scope, path, qu
 // real Windmill: from then on, a write that fails part way, or an answer
 // that never comes, leaves the outcome unknown, and wrote is called, once;
 // nil for none. Before that, a context that has ended, a failed dial, a
-// proxy or a TLS handshake that fails, nothing was sent. A POST goes on a
-// connection of its own, never one that an earlier request left open, with
-// a body that has no GetBody, so that no transport of Go's sends it again.
+// proxy or a TLS handshake that fails, nothing was sent. A transport other
+// than Go's *http.Transport does not say when it has a connection, so a
+// failure once it has the request is unknown, unless its error is a failure
+// to connect (connectFailure). A POST goes on a connection of its own, never
+// one that an earlier request left open, with a body that has no GetBody,
+// an empty one included, so that no transport of Go's sends it again.
 func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, route, unknown string, wrote func()) (*platform.Forwarded, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
@@ -446,18 +473,20 @@ func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, ro
 	if err != nil {
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
 	}
-	if len(body) > 0 {
-		// No GetBody: a transport cannot replay what it has read.
-		req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	}
-	req.Header.Set("Authorization", "Bearer "+d.token)
 	if method == http.MethodPost {
+		// No GetBody, even for an empty body, which a nil Body would let
+		// Go's HTTP/2 transport send again after a refused stream: a
+		// transport cannot replay what it has read.
+		req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Close = true
 	}
+	req.Header.Set("Authorization", "Bearer "+d.token)
+	traced := d.traced()
 	resp, err := d.client.Do(req)
 	if err != nil {
-		if sent.Load() {
+		if sent.Load() || !traced && !connectFailure(err) {
+			mark()
 			return nil, d.failure(504, "remote windmill: "+unknown+": "+route, ctx, err)
 		}
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
@@ -470,30 +499,96 @@ func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, ro
 	case err != nil:
 		return nil, d.failure(504, "remote windmill: "+unknown+": "+route, ctx, err)
 	case int64(len(b)) > d.maxAnswer || len(ctype) > maxContentType:
-		return nil, &platform.Error{Variant: "Generic", Status: 502, Message: fmt.Sprintf("remote windmill: the answer to %s exceeds %d bytes, the most that a step's reply carries", route, d.maxAnswer)}
+		return nil, d.badAnswer(route, fmt.Sprintf("exceeds %d bytes, the most that a step's reply carries", d.maxAnswer))
 	case d.holdsToken(b) || d.holdsToken([]byte(ctype)):
-		return nil, &platform.Error{Variant: "Generic", Status: 502, Message: "remote windmill: the answer to " + d.mask(route) + " holds the token, which no step may see"}
+		return nil, d.badAnswer(route, "holds the token, which no step may see")
 	}
 	return &platform.Forwarded{Status: resp.StatusCode, ContentType: ctype, Body: b}, nil
 }
 
-// holdsToken reports whether b holds the token, as it is or as it reads
-// inside a JSON string.
+// traced reports whether the client's transport is Go's *http.Transport,
+// which says when it has a connection (httptrace.ClientTrace.GotConn), as
+// the dispatcher's own is.
+func (d *Dispatcher) traced() bool {
+	t := d.client.Transport
+	if t == nil {
+		t = http.DefaultTransport
+	}
+	_, ok := t.(*http.Transport)
+	return ok
+}
+
+// connectFailure reports whether err is a failure to connect to the real
+// Windmill, before any byte of the request could reach it: a dial, a name
+// that does not resolve, a proxy's CONNECT, or a TLS certificate refused or
+// a peer that does not speak TLS.
+func connectFailure(err error) bool {
+	var dns *net.DNSError
+	var op *net.OpError
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	switch {
+	case errors.As(err, &dns), errors.As(err, &cert), errors.As(err, &record):
+		return true
+	case errors.As(err, &op):
+		return op.Op == "dial" || op.Op == "proxyconnect"
+	}
+	return false
+}
+
+// badAnswer is the 502 of an answer that no step may get: the text names
+// route and why, with the token masked.
+func (d *Dispatcher) badAnswer(route, why string) *platform.Error {
+	return &platform.Error{Variant: "Generic", Status: 502, Message: d.mask("remote windmill: the answer to " + route + " " + why)}
+}
+
+// holdsToken reports whether b holds the token: in its bytes, as it is or
+// as it reads inside a JSON string, or, when b is JSON text, in any of its
+// strings once decoded, keys included, however they are escaped
+// (jsonHoldsToken).
 func (d *Dispatcher) holdsToken(b []byte) bool {
+	if d.token == "" {
+		return false
+	}
 	for _, f := range d.tokenForms {
 		if bytes.Contains(b, []byte(f)) {
 			return true
 		}
 	}
-	return false
+	return d.jsonHoldsToken(b, 0)
 }
 
-// mask replaces the token wherever text holds it.
-func (d *Dispatcher) mask(text string) string {
-	if d.token == "" {
-		return text
+// jsonHoldsToken reads b as a stream of JSON values and reports whether a
+// string among them, decoded, holds the token, or holds JSON text of its
+// own that does, up to maxNestedJSON levels down. It reads one token at a
+// time, so an answer's size does not multiply in memory. Text that is not
+// JSON from its start holds no JSON string; the bytes up to the first
+// error are read.
+func (d *Dispatcher) jsonHoldsToken(b []byte, depth int) bool {
+	b = bytes.TrimLeft(b, " \t\r\n")
+	if depth > maxNestedJSON || len(b) == 0 || !strings.ContainsRune(`{["`, rune(b[0])) {
+		return false
 	}
-	return strings.ReplaceAll(text, d.token, "[token]")
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if s, ok := tok.(string); ok && (strings.Contains(s, d.token) || d.jsonHoldsToken([]byte(s), depth+1)) {
+			return true
+		}
+	}
+}
+
+// mask replaces the token wherever text holds it, as it is, inside a JSON
+// string or escaped in a URL.
+func (d *Dispatcher) mask(text string) string {
+	for _, f := range d.maskForms {
+		text = strings.ReplaceAll(text, f, "[token]")
+	}
+	return text
 }
 
 // failure is the error of a request that got no answer: the text what,

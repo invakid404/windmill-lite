@@ -364,7 +364,10 @@ func TestHostRemoteDispatch(t *testing.T) {
 			} else {
 				var step struct {
 					Out json.RawMessage
-					Env string
+					Env struct {
+						Size  int
+						Token bool
+					}
 				}
 				if r.Status != "success" || json.Unmarshal(r.Result, &step) != nil {
 					t.Fatalf("%+v\n%s", r, s.gen(0).log())
@@ -376,9 +379,11 @@ func TestHostRemoteDispatch(t *testing.T) {
 					t.Errorf("the step read %s, want %s", step.Out, c.Out)
 				}
 				// The stock client's step is an ordinary Bun step and the
-				// other a native one: each reads the host's environment.
-				if step.Env == "" || strings.Contains(step.Env, cases.Token) {
-					t.Errorf("the step's environment is empty or holds the token")
+				// other a native one: each reads the host's environment, and
+				// reports only its size and whether a value holds s3cr3t, a
+				// part of the token.
+				if step.Env.Size == 0 || step.Env.Token {
+					t.Errorf("the step's environment %+v: empty, or a value holds the token", step.Env)
 				}
 			}
 			checkSeen(t, server.take(), c.Requests, cases.DispatchID, cases.Token)

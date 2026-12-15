@@ -689,7 +689,7 @@ rt, err := wl.Open(bundle, wl.Options{
 | `Token` | The Windmill token that each request carries as its bearer token. The jobs belong to its user. | None, required |
 | `DispatchTargets` | The patterns of the targets that go there. `*` means every target that is not a root of the bundle, a hash included. Any other pattern is a script's or a flow's path in which each `*` stands for any characters but `/`, such as `f/jobs/*` | None, required |
 | `Timeout` | How long each request waits for its answer, never longer than the dispatching step | 30 s |
-| `HTTPClient` | The client that sends the requests, such as one with a proxy or its own TLS settings. The runtime uses a copy that never follows a redirect. Its transport must not send a request again on its own, as one that buffers the body could; Go's transports, HTTP/2 included, never resend a dispatch's body. | A client of the runtime's own, over HTTP/1.1 |
+| `HTTPClient` | The client that sends the requests, such as one with a proxy or its own TLS settings. The runtime uses a copy that never follows a redirect. Its transport must not send a request again on its own, as one that buffers the body could; Go's transports, HTTP/2 included, never resend a dispatch's body. Through a transport other than Go's, a failure counts as possibly sent unless it is a failure to connect. | A client of the runtime's own, over HTTP/1.1 |
 
 **What a step sees.**
 
@@ -702,11 +702,12 @@ rt, err := wl.Open(bundle, wl.Options{
 | A request that may have been sent, with no whole answer | `504`, `remote windmill: dispatch outcome unknown: …` |
 | An answer that holds the token, or that is larger than a step's reply carries (about 384 MiB) | `502`, `remote windmill: the answer to …` |
 
-- **The request.** The step's body goes byte for byte, and its query as
-  the step sent it. The runtime removes `parent_job` and `root_job` when
-  their value is one of the step's own job ids, in any spelling of its
-  UUID, and keeps any other. It follows no redirect, and sends each
-  dispatch once.
+- **The request.** The step's body goes byte for byte, and its `tag`,
+  `scheduled_in_secs`, `parent_job` and `root_job` as the step sent them;
+  any other query parameter is dropped, as the local dispatch ignores it.
+  The runtime removes `parent_job` and `root_job` when their value is one
+  of the step's own job ids, in any spelling of its UUID, and keeps any
+  other. It follows no redirect, and sends each dispatch once.
 - **Polls and job reads.** `waitJob`, `getResultMaybe`, `getResult`, the
   job reads and the root lookup of a job that the runtime started there go
   to the same Windmill, with the step's path and query, and the step gets

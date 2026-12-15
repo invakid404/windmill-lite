@@ -3,8 +3,9 @@
 // realm's fetch, as the stock client does, with the step's own job ids as
 // the links, a tag and a schedule, and its body as written here. When the
 // answer is 2xx, it reads the job through each job route. It returns what
-// each call answered, and its whole environment, which must not hold the
-// real Windmill's token.
+// each call answered, and what its environment shows (env): how many
+// entries it has, and whether any value holds s3cr3t, a part of every
+// test's token, which no step may see.
 export async function main(target: string) {
   const e = process.env;
   const base = `${e.BASE_URL}/api/w/${e.WM_WORKSPACE}`;
@@ -30,6 +31,6 @@ export async function main(target: string) {
   }
   return {
     out: { status: r.status, type: r.headers.get("content-type"), body: id, reads },
-    env: JSON.stringify(e),
+    env: { size: Object.keys(e).length, token: Object.values(e).some((v) => v?.includes("s3cr3t")) },
   };
 }

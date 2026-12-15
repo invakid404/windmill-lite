@@ -1,7 +1,9 @@
 package remote
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -160,14 +162,18 @@ func TestDispatchRequest(t *testing.T) {
 	if r := s.take()[0]; len(r.Query) != 0 || r.Body != "" {
 		t.Errorf("a bare dispatch sent the query %v and the body %q", r.Query, r.Body)
 	}
-	// The step's own query goes as it sent it, but for the links to its
-	// own jobs, in whatever spelling of their UUID.
+	// The parameters that the local dispatch reads go as the step sent
+	// them, but for the links to its own jobs, in whatever spelling of
+	// their UUID. Any other parameter, such as a retry policy, is dropped,
+	// as the local dispatch ignores it.
 	upper := strings.ToUpper(stepJob)
 	bare := strings.ReplaceAll(stepRun, "-", "")
 	for _, c := range []struct{ query, want string }{
 		{"tag=&scheduled_in_secs=0", "tag=&scheduled_in_secs=0"},
 		{"scheduled_in_secs=007&tag=a%20b&tag=c", "scheduled_in_secs=007&tag=a%20b&tag=c"},
-		{"parent_job=" + upper + "&root_job=%7B" + stepRun + "%7D&x=1", "x=1"},
+		{"parent_job=" + upper + "&root_job=%7B" + stepRun + "%7D&x=1", ""},
+		{"retry=%7B%7D&tag=a&invisible_to_owner=true&scheduled_in_secs=3&skip_preprocessor=1&tag=b", "tag=a&scheduled_in_secs=3&tag=b"},
+		{"Tag=x&tag%5B%5D=y&%74ag=z&memory_id=m", "%74ag=z"},
 		{"parent_job=" + bare + "&root_job=%7B" + bare + "%7D", "root_job=%7B" + bare + "%7D"},
 		{"parent_job=urn:uuid:" + stepRun + "&root_job=" + other, "root_job=" + other},
 		{"parent_job=" + topJob, "parent_job=" + topJob},
@@ -429,6 +435,40 @@ func TestDispatchFailures(t *testing.T) {
 		t.Errorf("a partial write: Mutated called %d times, want 1", pm.Load())
 	}
 
+	// A supplied transport that is not Go's says nothing of its
+	// connection: once it has the request, a failure may have sent it,
+	// unless the error is a failure to connect.
+	for _, c := range []struct {
+		name   string
+		err    error
+		status int
+		text   string
+	}{
+		{"an opaque transport's failure", errors.New("the stream was reset"), 504, "remote windmill: dispatch outcome unknown: "},
+		{"an opaque transport's timeout", context.DeadlineExceeded, 504, "remote windmill: dispatch outcome unknown: "},
+		{"an opaque transport's refused dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, 503, "remote windmill unavailable: "},
+		{"an opaque transport's unknown name", fmt.Errorf("lookup: %w", &net.DNSError{Err: "no such host", Name: "windmill.invalid"}), 503, "remote windmill unavailable: "},
+		{"an opaque transport's refused proxy", &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connection refused")}, 503, "remote windmill unavailable: "},
+	} {
+		var calls atomic.Int32
+		opaque := New(Config{URL: u, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return nil, c.err
+		})}})
+		_, err, mutated = run(opaque, context.Background())
+		check(c.name, err, c.status, c.text)
+		if want := int32(map[int]int{503: 0, 504: 1}[c.status]); mutated != want || calls.Load() != 1 {
+			t.Errorf("%s: Mutated called %d times, want %d; the transport called %d times", c.name, mutated, want, calls.Load())
+		}
+	}
+	// Go's own transport, supplied, still says when it has a connection.
+	goOwn := New(Config{URL: closed, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: &http.Transport{}}})
+	_, err, mutated = run(goOwn, context.Background())
+	check("a supplied Go transport with no server", err, 503, "remote windmill unavailable: ")
+	if mutated != 0 {
+		t.Errorf("a supplied Go transport with no server: Mutated called %d times", mutated)
+	}
+
 	// The token in a server's error text, which a transport error could
 	// quote, is masked too.
 	if err := d(closed, 0).failure(503, "remote windmill unavailable: x", context.Background(), fmt.Errorf("refused %s", token)); strings.Contains(err.Error(), token) {
@@ -455,6 +495,10 @@ func TestTokenInAnswer(t *testing.T) {
 		{"the body", d, "text/plain", "echo: " + token},
 		{"the content type", d, "text/plain; x=" + token, "fine"},
 		{"a JSON string", d2, "application/json", `{"auth":"Bearer ` + jsonToken + `"}`},
+		{"a JSON string with an escape", d, "application/json", `{"auth":"Bearer \u0077m-s3cr3t-tok\u0065n"}`},
+		{"a JSON key", d, "text/plain", `[{"wm-s3cr3t\u002dtoken":1}]`},
+		{"JSON inside a JSON string", d, "application/json", `{"error":"{\"request\":{\"auth\":\"\\u0077m-s3cr3t-token\"}}"}`},
+		{"a second JSON value", d, "application/json", `{"ok":true} "wm\u002ds3cr3t-token"`},
 	} {
 		s.setAnswer(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", c.ctype)
@@ -464,7 +508,7 @@ func TestTokenInAnswer(t *testing.T) {
 		var mutated atomic.Int32
 		fw, err := c.d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/remote/" + token, Caller: caller, Workspace: "ws", Mutated: func() { mutated.Add(1) }})
 		var pe *platform.Error
-		if fw != nil || !errors.As(err, &pe) || pe.Status != 502 || !strings.HasPrefix(pe.Message, "remote windmill: the answer to jobs/run/p/f/remote/") || !strings.HasSuffix(pe.Message, " holds the token, which no step may see") || strings.Contains(pe.Message, c.d.token) || mutated.Load() != 1 {
+		if fw != nil || !errors.As(err, &pe) || pe.Status != 502 || pe.Message != c.d.mask("remote windmill: the answer to jobs/run/p/f/remote/"+token+" holds the token, which no step may see") || strings.Contains(pe.Message, c.d.token) || mutated.Load() != 1 {
 			t.Errorf("%s: %+v %v, Mutated %d", c.name, fw, err, mutated.Load())
 		}
 		id := strings.ToLower(newJob)
@@ -472,6 +516,27 @@ func TestTokenInAnswer(t *testing.T) {
 		fw, err = c.d.Forward(context.Background(), id, "ws", "scope", "/api/w/ws/jobs_u/get/"+id, "")
 		if fw != nil || !errors.As(err, &pe) || pe.Status != 502 || strings.Contains(pe.Message, token) {
 			t.Errorf("%s, a forwarded read: %+v %v", c.name, fw, err)
+		}
+	}
+	// An error answer is checked as a success is, and JSON that holds no
+	// token, or text that only looks like an escape of it, comes through.
+	for _, c := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{400, `{"error":"bad token \u0077m-s3cr3t-token"}`, false},
+		{500, `{"error":"bad request","detail":"{\"a\":1}"}`, true},
+		{201, `"0193c1e0-0000-7000-8000-00000000f00d"`, true},
+		{400, `not JSON: \u0077m-s3cr3t-token`, true},
+	} {
+		s.setAnswer(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(c.status)
+			io.WriteString(w, c.body)
+		})
+		fw, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"})
+		if got := err == nil && fw.Status == c.status && string(fw.Body) == c.body; got != c.ok {
+			t.Errorf("%d %s: %+v %v; want it through %t", c.status, c.body, fw, err, c.ok)
 		}
 	}
 }
@@ -501,6 +566,12 @@ func TestAnswerLimit(t *testing.T) {
 	})
 	if _, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws"}); err == nil {
 		t.Errorf("a content type past %d bytes came through", maxContentType)
+	}
+	// The error names the route with the token masked.
+	s.setAnswer(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); w.Write(make([]byte, 1001)) })
+	_, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/" + token, Caller: caller, Workspace: "ws"})
+	if err == nil || err.Error() != "remote windmill: the answer to jobs/run/p/f/[token] exceeds 1000 bytes, the most that a step's reply carries" {
+		t.Errorf("an answer past the limit, to a route that holds the token: %v", err)
 	}
 	if def := New(Config{URL: u, Token: token}); def.maxAnswer != harness.MaxPlatformBody(0) {
 		t.Errorf("the default limit %d, want %d", def.maxAnswer, harness.MaxPlatformBody(0))
@@ -579,6 +650,97 @@ func TestSingleAttempt(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{`HTTP/2.0 {"x":2}`, `HTTP/1.1 {"x":3}`}; !slices.Equal(seenProto, want) {
 		t.Errorf("the server saw %q, want %q", seenProto, want)
+	}
+}
+
+// h2cRefusing serves HTTP/2 without TLS (prior knowledge) and refuses the
+// first stream of each connection with REFUSED_STREAM, a refusal after
+// which an HTTP/2 client may send a request again; it answers 200 to any
+// later stream. heads counts the requests, the HEADERS frames, it got.
+func h2cRefusing(t *testing.T) (addr string, heads *atomic.Int32) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	heads = &atomic.Int32{}
+	frame := func(w io.Writer, typ, flags byte, stream uint32, payload []byte) {
+		h := make([]byte, 9)
+		h[0], h[1], h[2] = byte(len(payload)>>16), byte(len(payload)>>8), byte(len(payload))
+		h[3], h[4] = typ, flags
+		binary.BigEndian.PutUint32(h[5:], stream)
+		w.Write(append(h, payload...))
+	}
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				if _, err := io.ReadFull(r, make([]byte, 24)); err != nil { // the client preface
+					return
+				}
+				frame(conn, 0x4, 0, 0, nil) // SETTINGS
+				first := true
+				for {
+					h := make([]byte, 9)
+					if _, err := io.ReadFull(r, h); err != nil {
+						return
+					}
+					payload := make([]byte, int(h[0])<<16|int(h[1])<<8|int(h[2]))
+					if _, err := io.ReadFull(r, payload); err != nil {
+						return
+					}
+					stream := binary.BigEndian.Uint32(h[5:]) &^ (1 << 31)
+					switch {
+					case h[3] == 0x4 && h[4]&0x1 == 0: // SETTINGS, not an ACK
+						frame(conn, 0x4, 0x1, 0, nil)
+					case h[3] == 0x1: // HEADERS
+						heads.Add(1)
+						if first {
+							first = false
+							frame(conn, 0x3, 0, stream, []byte{0, 0, 0, 0x7}) // RST_STREAM REFUSED_STREAM
+						} else {
+							frame(conn, 0x1, 0x5, stream, []byte{0x88}) // :status 200, END_HEADERS|END_STREAM
+						}
+					}
+				}
+			}()
+		}
+	}()
+	return l.Addr().String(), heads
+}
+
+// A dispatch without a body is sent once too, over a supplied HTTP/2
+// client: after a refused stream, Go's HTTP/2 transport sends again a
+// request whose body is nil, as the control shows, and the dispatcher's
+// empty body, which it cannot rewind, keeps it from doing so. The refusal
+// comes after the request went out, so the outcome is unknown.
+func TestSingleAttemptRefusedStream(t *testing.T) {
+	h2c := func() *http.Transport {
+		tr := &http.Transport{Protocols: new(http.Protocols)}
+		tr.Protocols.SetUnencryptedHTTP2(true)
+		t.Cleanup(tr.CloseIdleConnections)
+		return tr
+	}
+	addr, heads := h2cRefusing(t)
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/control", nil)
+	resp, err := (&http.Client{Transport: h2c()}).Do(req)
+	if err != nil || resp.StatusCode != 200 || heads.Load() != 2 {
+		t.Fatalf("the control: %v %v, %d requests; want a 200 after one refusal", resp, err, heads.Load())
+	}
+	resp.Body.Close()
+
+	heads.Store(0)
+	var mutated atomic.Int32
+	d := New(Config{URL: "http://" + addr, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: h2c()}})
+	fw, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/a", Caller: caller, Workspace: "ws", Mutated: func() { mutated.Add(1) }})
+	var pe *platform.Error
+	if fw != nil || !errors.As(err, &pe) || pe.Status != 504 || heads.Load() != 1 || mutated.Load() != 1 {
+		t.Errorf("a bodyless dispatch: %+v %v, %d requests, Mutated %d; want one request and a 504", fw, err, heads.Load(), mutated.Load())
 	}
 }
 

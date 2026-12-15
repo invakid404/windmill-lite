@@ -41,9 +41,12 @@ type RemoteWindmill struct {
 	// HTTPClient, when set, sends the requests, such as a client with a
 	// proxy or its own TLS settings. The runtime uses a copy that follows no
 	// redirect. Its transport must not send a request again on its own: a
-	// dispatch's body cannot be rewound, so Go's transports never resend
-	// it, but one that buffers the body could. nil means a client of the
-	// runtime's own, over HTTP/1.1.
+	// dispatch's body, an empty one included, cannot be rewound, so Go's
+	// transports never resend it, but one that buffers the body could. Only
+	// Go's *http.Transport reports when it has a connection; through any
+	// other transport, a failed dispatch counts as possibly sent, unless its
+	// error is a failure to connect. nil means a client of the runtime's
+	// own, over HTTP/1.1.
 	HTTPClient *http.Client
 }
 

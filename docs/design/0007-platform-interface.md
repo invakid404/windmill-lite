@@ -467,8 +467,12 @@ step's path, which is its run's workspace. So the run's workspace, as the
 host's identity sets it, must be the real Windmill's.
 
 - The body is the step's, byte for byte, as `application/json`.
-- The query goes as the step sent it, each parameter in its place and
-  spelling: an empty `tag` and a `scheduled_in_secs` of 0 stay.
+- The query keeps the parameters that the local dispatch reads, `tag`,
+  `scheduled_in_secs`, `parent_job` and `root_job`, as the step sent them,
+  each in its place and spelling: an empty `tag` and a
+  `scheduled_in_secs` of 0 stay. Any other parameter is dropped, as the
+  local dispatch ignores it, so the real Windmill's run takes no option
+  that a local one would not.
 - `parent_job` and `root_job` are removed when their value is one of the
   step's own job ids, its `WM_JOB_ID` or `WM_ROOT_FLOW_JOB_ID`, which name
   no job there, in any spelling of the UUID that the job API takes. Any
@@ -476,20 +480,21 @@ host's identity sets it, must be the real Windmill's.
 - The token goes as the bearer token. The job belongs to the token's user.
 - Redirects are not followed: the step gets the redirect as the answer, and
   the token goes nowhere else.
-- The request is sent at most once. A run request is not idempotent, so a
-  retry could start the job twice. The body cannot be rewound, so no
-  transport replays it, and the runtime's own client speaks HTTP/1.1, on
-  a connection of its own for each dispatch. A host's own HTTP client must
-  not replay a request either.
+- The request is sent at most once, as a run request is not idempotent.
+  The body cannot be rewound, even when it is empty, so none of Go's
+  transports replays it, HTTP/2 after a refused stream included. The
+  runtime's own client speaks HTTP/1.1, on a connection of its own for
+  each dispatch, and a host's own HTTP client must not replay a request.
 
 **The answer.** Windmill's status, content type and body reach the step
 unchanged: a job id, or Windmill's own error. A 501 from Windmill is
 Windmill's, not an unsupported call of windmill-lite's, so the 501 policy
 leaves it alone.
 
-- **Answers that never reach the step**, which gets a 502 instead: one
-  that holds the token, which the step must never see, and one larger
-  than a step's reply carries in a message of the
+- **Answers that never reach the step**, which gets a 502 instead. One
+  holds the token, in its bytes or in a JSON string once decoded, which
+  the step must never see. The other is larger than a step's reply carries
+  in a message of the
   [harness protocol](0004-harness-protocol.md). That is about 384 MiB,
   once the body's base64 encoding is counted.
 - **The remembered jobs.** The runtime remembers each job id that
@@ -520,8 +525,10 @@ run:
   a step that has ended sends nothing.
 - A request may have been sent from the moment the runtime has a
   connection to the real Windmill: a write that fails part way can still
-  start the job. From then on, the run reports `MayHaveMutated`. No host
-  hook approves it first: the `BeforeFirstWrite` gate
+  start the job. A transport that is not Go's reports no connection, so
+  its failures are 504s, but for a failure to connect.
+- Once a dispatch may have been sent, the run reports `MayHaveMutated`.
+  No host hook approves it first: the `BeforeFirstWrite` gate
   ([host hooks](0008-host-hooks.md)) applies to the launch of
   write-capable steps, and the dispatching step has already launched. A
   root script's run reports `Started` instead, as for any write of a
