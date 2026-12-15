@@ -1,0 +1,8 @@
+summary: Runs the flow f/rd/one, which a step dispatches locally
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rd/cb/runflow
+        input_transforms: {}

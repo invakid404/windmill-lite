@@ -35,6 +35,9 @@ type run struct {
 	// its invocations carry to the facade; own says which.
 	platform *platform.Services
 	own      bool
+	// dispatched says that a step dispatched the run locally
+	// (RunRequest.dispatched).
+	dispatched bool
 
 	// rootID is the effective root of the run's jobs: the run itself,
 	// unless the links of a dispatch tracked in its parent place it in

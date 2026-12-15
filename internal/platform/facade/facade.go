@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/invakid404/windmill-lite/internal/harness"
 	"github.com/invakid404/windmill-lite/internal/platform"
 )
 
@@ -207,6 +208,13 @@ type Config struct {
 	// MaxBody bounds a TCP request's body; zero means 512 MiB, the
 	// protocol's largest message (ADR 0004).
 	MaxBody int64
+	// MaxReplyBody bounds a reply's body: a handler's reply with a longer
+	// one answers a 502 in its place, which names the route and both
+	// sizes, since a reply that does not fit in a message of the harness
+	// protocol is never sent and the step would wait for it. Zero means
+	// the most that a message of the protocol's default size carries
+	// (harness.MaxPlatformBody).
+	MaxReplyBody int64
 	// Recorded, if not nil, receives each invocation's calls when its
 	// record is released (Session.Release): after it settled and its
 	// outcome was decided.
@@ -240,6 +248,7 @@ type Config struct {
 type Facade struct {
 	policy   Policy
 	maxBody  int64
+	maxReply int64
 	recorded func(string, []Record)
 	answered func(string, Record)
 	platform *platform.Services
@@ -285,6 +294,7 @@ func New(cfg Config) (*Facade, error) {
 	f := &Facade{
 		policy:   cfg.Policy,
 		maxBody:  cfg.MaxBody,
+		maxReply: cfg.MaxReplyBody,
 		recorded: cfg.Recorded,
 		answered: cfg.Answered,
 		platform: cfg.Platform,
@@ -299,6 +309,9 @@ func New(cfg Config) (*Facade, error) {
 	}
 	if f.maxBody == 0 {
 		f.maxBody = 512 << 20
+	}
+	if f.maxReply <= 0 {
+		f.maxReply = harness.MaxPlatformBody(0)
 	}
 	if f.platform == nil {
 		f.platform = &platform.Services{}
@@ -624,6 +637,10 @@ func (f *Facade) route(req request, byID string, intercepted bool) func(context.
 				rep = Error{Variant: "BadGateway", Message: fmt.Sprintf("windmill-lite: the handler of %s failed: %v", call.Route.Name(), p)}.Reply()
 			} else if rep.Status < 200 || rep.Status > 599 {
 				rep = Error{Variant: "BadGateway", Message: fmt.Sprintf("windmill-lite: the handler of %s answered status %d", call.Route.Name(), rep.Status)}.Reply()
+			} else if int64(len(rep.Body)) > f.maxReply {
+				// Such as a resource whose interpolation repeats a large
+				// value: every read fits, and the answer does not.
+				rep = Error{Variant: "BadGateway", Message: fmt.Sprintf("windmill-lite: the answer to %s has %d bytes, over the %d that a step's reply carries", call.Route.Name(), len(rep.Body), f.maxReply)}.Reply()
 			}
 			f.mu.Lock()
 			rec.Status = rep.Status
@@ -667,8 +684,17 @@ func authenticated(r *Route) bool {
 // neither is taken to be of every workspace.
 func ownWorkspace(c *Call) bool {
 	ws, ok := c.Params["workspace"]
-	own := cmp.Or(c.Caller.Host.Workspace, c.Caller.Env["WM_WORKSPACE"])
+	own := callerWorkspace(c)
 	return !ok || own == "" || ws == own
+}
+
+// callerWorkspace is the workspace of c's caller (ownWorkspace), or "" for
+// a caller of every workspace.
+func callerWorkspace(c *Call) string {
+	if c.Caller == nil {
+		return ""
+	}
+	return cmp.Or(c.Caller.Host.Workspace, c.Caller.Env["WM_WORKSPACE"])
 }
 
 // answer returns the call to Answered for a record whose answer is

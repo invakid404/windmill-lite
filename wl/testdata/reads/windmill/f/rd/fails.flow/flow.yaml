@@ -1,0 +1,10 @@
+summary: Fails in a step with an error that names the password of f/app/db
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rd/quiet
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
+          fail: {type: static, value: true}

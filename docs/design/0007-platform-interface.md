@@ -17,9 +17,10 @@ default `fail` policy a step that called an unsupported route fails with
 **Not built yet:**
 
 - hybrid dispatch to a real Windmill: step delegation and the proxied
-  platform, with their interfaces. Remote dispatch is built: a step's
+  platform's writes, with their interfaces. Two parts are built: a step's
   dispatch of a target outside the bundle can start on a real Windmill
-  (§Remote dispatch), but its resource and variable reads stay local;
+  (§Remote dispatch), and its reads of the resources and variables that
+  no local source holds can go there (§Remote reads);
 - the `Resume` provider, and cacheable answers from TypeScript providers;
 - `createVariable`, resource writes of a type other than `state`, object
   deletion, generated object keys and presigning, which answer 501;
@@ -124,8 +125,15 @@ first answer of these sources, in this order:
 3. the host plugin's `resource` and `variable` providers;
 4. the runtime's host values, `wl`'s `Options.Resources` and `Variables`,
    which the go-plugin adapter's configuration fills;
-5. the bundle's `data/`;
-6. for a resource, the resource store's entries.
+5. the bundle's `data/`, unless remote reads are on;
+6. for a resource, the resource store's entries;
+7. with remote reads, the real Windmill (§Remote reads).
+
+The order holds for every run: a flow run, a root script and a run that a
+step dispatches locally. The host plugin's providers answer all three,
+each through a binding of the run's own, so a provider's failure latches
+that run. Sources 1 and 2 belong to one flow run: they never reach a run
+that it dispatches.
 
 With the read cache on
 ([D21](0001-equivalence-contract.md#5-named-deviations)), a run keeps the
@@ -134,10 +142,9 @@ answers its later reads of that path from it. An error is not kept, a
 variable that a step updates is read again, and the resource store's
 entries, below the providers, are read each time.
 
-A source that reads a real
-Windmill's API is the proxied platform of hybrid dispatch (§Hybrid dispatch
-to a real Windmill), which is not built yet. A host's own provider may read
-any source that the host chooses.
+A host's own provider may read any source that the host chooses, a real
+Windmill's API included. Remote reads are windmill-lite's own source of
+that kind, with the engine holding the token.
 
 **Flows that suspend until notified**, such as a step that waits for a
 semaphore that another job releases. windmill-lite runs no `suspend`: the
@@ -565,10 +572,151 @@ jobs, and may be used together:
   job API, as the stock client does by default. The engine holds the
   token, and the step never sees it.
 
-**Not covered.** The resource, variable and state reads of a step stay
-local: forwarding them is the proxied platform of hybrid dispatch, which
-is not built yet. Canceling a run does not cancel a job that it started
-there.
+**Not covered.** Canceling a run does not cancel a job that it started
+there. The reads of resources and variables are a setting of their own
+(§Remote reads).
+
+### Remote reads
+
+With a real Windmill set as for remote dispatch, a host may also turn on
+remote reads: each resource and variable that no local source holds is
+read on that Windmill, with the same token. The setting is `reads` (`Reads`
+in `wl`, `-remote-windmill-reads` on the command line), with or without
+dispatch targets. Without it, nothing is read there.
+
+**Which reads go there.** A read takes the first answer of the local
+sources (above), and goes to the real Windmill only when none of them
+holds the path:
+
+| Source | With remote reads |
+|---|---|
+| The run's own values and providers, the host plugin's, the host values | Read first, as always |
+| The resource store's entries that steps wrote | Read next, as always |
+| The bundle's copy of the sync folder's resources and variables | Not read: the real Windmill holds the originals |
+| The real Windmill | Read last, in the workspace of the read (below) |
+
+**The workspace of a read.** A read goes to the real Windmill in one
+workspace, and the run keeps its record under that workspace:
+
+- A step's job-API read goes there in its caller's workspace: the run's
+  configured one, or else the `WM_WORKSPACE` of the step, which an
+  `InvocationEnv` hook may set. The facade refuses a path of any other
+  workspace before it reads. The references inside the record are read in
+  the same workspace, and so are the exists checks and the listing.
+- A worker's `$res:` and `$var:` arguments, `flow_env` and the expression
+  helpers read in the run's workspace, whatever a hook set for the step.
+- The resource store keeps the run's workspace for both.
+
+**The requests.** For a resource, the runtime sends `GET
+{url}/api/w/{workspace}/resources/get/{path}`, and for a variable `GET
+.../variables/get/{path}`, with the token as the bearer token. Both return
+the record as Windmill stores it: a resource's type and raw value, a
+variable's value, a secret's plaintext as Windmill decrypts it by default,
+and whether it is secret.
+
+The record must be the one that the API's schema describes, for the path
+and the workspace asked. Only the fields that windmill-lite reads are
+checked:
+
+| Record | Must hold | May leave out |
+|---|---|---|
+| `Resource` | `path`, the path asked; `resource_type`, a string; `is_oauth`, a boolean | `workspace_id`, which must be the workspace asked when present; `value`, which is then null, as is a null `value`; the other fields |
+| `ListableVariable` | `workspace_id`, the workspace asked; `path`, the path asked; `is_secret`, a boolean; `value`, a string, which a read answers with | the other fields |
+
+Any other answer with a success status, such as an error object that a
+gateway sends with status 200, or the record of another workspace, is a
+502 and is not kept. A field that windmill-lite does not read, such as
+`extra_perms`, is not checked, although the schema requires it: requiring
+it would refuse the records of a Windmill version that differs there.
+
+- A 404 means that the real Windmill holds no such path, and the read is
+  answered as a missing path is answered locally.
+- windmill-lite interpolates the record itself. So the raw read
+  (`get_value`), the client's interpolated read (`get_value_interpolated`)
+  and a worker's `$res:` and `$var:` arguments keep their own rules
+  ([WA-40](../semantics/client-api.md#wa-40)), the same as for a local
+  value. A `$var:` or `$res:` reference inside the record is read through
+  the same sources, and may itself go to the real Windmill.
+
+**One record lookup per path and run.** A run keeps the record of its
+first successful lookup of a resource or variable path in a workspace,
+found or missing, and answers its later reads of that path from it.
+Windmill reads a value at each job and each call: deviation
+[D26](0001-equivalence-contract.md#5-named-deviations), which each flow
+run's trace lists while the setting is on.
+
+- Reads of one path that overlap share one request.
+- A lookup that fails is not kept, so the next read asks again.
+- The routes sent as they are (below), the listing and the exists checks,
+  are never kept: each call sends one.
+- A run that a step dispatches locally is a run of its own, and looks the
+  path up again. Its parent keeps its own record.
+- Go's HTTP client may send a read again on its own when a reused
+  connection closes before the answer; such a retry is not counted here.
+
+**Routes sent as they are.** Three read routes go to the real Windmill
+with the step's own path and query, and the step gets Windmill's status,
+content type and body unchanged:
+
+| Route | When it goes there |
+|---|---|
+| `GET /w/{ws}/resources/list`, with its query (`resource_type`, `page`, `per_page` and any other) | Always, with remote reads. Without them it answers 501, as windmill-lite lists no resource itself |
+| `GET /w/{ws}/resources/exists/{path}` | When no local source holds the path |
+| `GET /w/{ws}/variables/exists/{path}` | When no variable provider holds the path |
+
+**Writes stay local.** No write goes to the real Windmill:
+
+- A variable update of a path that only the real Windmill holds answers
+  404, as for a variable that does not exist.
+- A state write goes to the resource store, whose entry later reads find
+  first. A path that only the real Windmill holds exists, so the stock
+  client's `setState` and `setResource`, which check first, send an update
+  there, which answers 404 and fails the step.
+
+**Errors.** A read that the real Windmill answers with an error status
+gets Windmill's status and text. That answer is Windmill's: a 501 among
+them is not a route that windmill-lite does not serve, so the 501 policy
+leaves the step's outcome alone. Otherwise the rules of remote dispatch
+apply, with one difference: a read is not a write, so it never sets
+`MayHaveMutated`.
+
+| What happened | Status | Body starts with |
+|---|---|---|
+| Nothing was sent, or the step had already ended | 503 | `remote windmill unavailable: …` |
+| The request may have been sent and no whole answer came, such as the timeout | 504 | `remote windmill: no answer: …` |
+| The answer holds the token, is larger than a step's reply carries, has a status that is neither a success nor an error, or is not the record that the route returns | 502 | `remote windmill: the answer to …` |
+| The reply that windmill-lite builds from the records, such as a resource whose interpolation repeats a large value, is larger than a step's reply carries | 502 | `Bad gateway: windmill-lite: the answer to …` |
+
+A worker's `$res:` or `$var:` argument whose read got no answer fails
+with that error, not with the missing path's error.
+
+**Secrets.** A variable that Windmill marks secret stays secret here: a
+`flow_env` entry that references it is secret
+([JE-38](../semantics/expressions.md#je-38)), and its secrecy is checked
+as a local secret's. A record that holds the token never reaches a step.
+
+The host never gave a remote secret's value, so windmill-lite masks it as
+it masks the host's secret harness entries:
+
+- Each run masks the plaintext of every secret variable that it read from
+  the real Windmill, from that read on.
+- The masking covers what leaves the engine of the run: the trace, the
+  resolved arguments of each step included, the records that hooks get,
+  the warnings, the errors and the host plugin's run-end answer. The
+  requested result stays the host's data, but for the errors in it.
+- A run that a step dispatches locally masks its own reads; its parent
+  does not know them. So the dispatched run's errors are masked with its
+  secrets before its parent sees them: the error of a failed run, and the
+  errors inside a flow's result, in the result polls, the job reads and
+  a failed job's record. Its successful results stay as they are.
+- The result cache keeps no result that holds a secret that its run read
+  there, raw or in a masked form. A later run that the cache answered
+  would never read the secret, so it could not mask it. This holds for
+  the runtime's own cache and a host's shared one; the job runs again
+  instead.
+- A step's own output, which the runtime passes on as diagnostic lines,
+  is masked with the host's secrets alone: a host that forwards logs owns
+  their masking ([Q-WA-9](../semantics/client-api.md#q-wa-9)).
 
 ### Hybrid dispatch to a real Windmill
 
@@ -589,13 +737,14 @@ Two modes, both behind interfaces in the core:
 2. **Proxied platform.** The facade forwards resources, variables, object
    store and state to the real Windmill, while flow user state and the job
    tree stay local (the reference's design-note mode (a); policy case WA-51/b).
+   Remote reads (§Remote reads) are its resource and variable reads; its
+   writes, the object store and state are not built.
 
 Calling a user's own Windmill through its API is ordinary API use, not
 "wrapping" under the CE terms, as the licensing reference records
 ([Q-OF-7](../semantics/licensing.md#q-of-7)(b)). The package that talks to a
 real Windmill, `internal/platform/remote`, serves remote dispatch
-(§Remote dispatch); step delegation and the proxied platform are not built
-yet.
+(§Remote dispatch) and remote reads (§Remote reads).
 
 ## Consequences
 

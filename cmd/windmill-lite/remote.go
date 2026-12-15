@@ -20,11 +20,13 @@ const remoteTokenEnv = "WL_REMOTE_WINDMILL_TOKEN"
 type remoteFlags struct {
 	url      *string
 	targets  []string
+	reads    *bool
 	timeout  *time.Duration
 	tokenEnv *string
 }
 
-// defineRemoteFlags defines the remote dispatch flags on fs.
+// defineRemoteFlags defines the remote dispatch and remote reads flags on
+// fs.
 func defineRemoteFlags(fs *flag.FlagSet) *remoteFlags {
 	r := &remoteFlags{}
 	r.url = fs.String("remote-windmill", "", "the base `URL` of a real Windmill on which steps' dispatches to targets outside the bundle start, such as https://windmill.example.com; its token comes from the environment variable that -remote-windmill-token-env names")
@@ -32,6 +34,7 @@ func defineRemoteFlags(fs *flag.FlagSet) *remoteFlags {
 		r.targets = append(r.targets, v)
 		return nil
 	})
+	r.reads = fs.Bool("remote-windmill-reads", false, "read on -remote-windmill each resource and variable that no local source holds, in place of the bundle's own")
 	r.timeout = fs.Duration("remote-windmill-timeout", 0, "how long each request to -remote-windmill waits for its answer (default 30s)")
 	r.tokenEnv = fs.String("remote-windmill-token-env", remoteTokenEnv, "the environment `variable` that holds the token of -remote-windmill, which the engine reads once and unsets")
 	return r
@@ -44,8 +47,8 @@ func defineRemoteFlags(fs *flag.FlagSet) *remoteFlags {
 // the token.
 func (r *remoteFlags) options() (*wl.RemoteWindmill, error) {
 	if *r.url == "" {
-		if len(r.targets) > 0 || *r.timeout != 0 {
-			return nil, errors.New("-remote-windmill-target and -remote-windmill-timeout need -remote-windmill")
+		if len(r.targets) > 0 || *r.reads || *r.timeout != 0 {
+			return nil, errors.New("-remote-windmill-target, -remote-windmill-reads and -remote-windmill-timeout need -remote-windmill")
 		}
 		return nil, nil
 	}
@@ -57,5 +60,5 @@ func (r *remoteFlags) options() (*wl.RemoteWindmill, error) {
 	if token == "" {
 		return nil, fmt.Errorf("-remote-windmill: %s is not set; it holds the token, which no flag takes", *r.tokenEnv)
 	}
-	return &wl.RemoteWindmill{URL: *r.url, Token: token, DispatchTargets: r.targets, Timeout: *r.timeout}, nil
+	return &wl.RemoteWindmill{URL: *r.url, Token: token, DispatchTargets: r.targets, Reads: *r.reads, Timeout: *r.timeout}, nil
 }

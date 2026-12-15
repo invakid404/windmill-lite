@@ -252,7 +252,9 @@ type Providers struct {
 // s's, where p sets them, and share s's job registry, flow user state,
 // object store, dispatchers, result cache and resource store: a run that chose its own
 // providers (H13) is still one of the runtime's runs, whose jobs s's
-// registry knows. Fields of s set later are not seen.
+// registry knows. They are one run's services: their remote reads, over
+// s's, keep one record lookup of each path (RemoteReads). Fields of s set
+// later are not seen.
 func (s *Services) WithProviders(p Providers) *Services {
 	if s == nil {
 		s = &Services{}
@@ -260,7 +262,7 @@ func (s *Services) WithProviders(p Providers) *Services {
 	v := &Services{
 		Resources: s.Resources, Variables: s.Variables, Secrets: s.Secrets, Resolvers: s.Resolvers,
 		Jobs: s.jobs(), UserState: s.userState(), Objects: s.Objects, Dispatcher: s.Dispatcher, Remote: s.Remote, Results: s.ResultCache(),
-		ResourceStore: s.ResourceStore, Workspace: s.Workspace,
+		ResourceStore: s.ResourceStore, Workspace: s.Workspace, RemoteReads: newRunReads(s.RemoteReads),
 	}
 	if p.Resources != nil {
 		v.Resources = p.Resources
@@ -319,8 +321,19 @@ type Services struct {
 	ResourceStore ResourceStore
 	// Workspace is the workspace the store keys the services' entries
 	// under: the runtime's WM_WORKSPACE, the one workspace its jobs run in
-	// and the facade answers; empty means DefaultHost's.
+	// and the facade answers; empty means DefaultHost's. The remote reads
+	// read that workspace too.
 	Workspace string
+
+	// RemoteReads, when set, reads from a real Windmill each resource and
+	// variable that no local source holds: not the providers, nor, for a
+	// resource, the resource store (ADR 0007, remote reads). The facade
+	// also answers the resource listing from it, and the exists checks of
+	// a path that no local source holds. Services that WithProviders
+	// returns, one run's, keep one successful record lookup of each path
+	// through it; these services ask it at each read. nil reads nothing
+	// there.
+	RemoteReads RemoteReader
 
 	localOnce   sync.Once
 	local       *Registry
@@ -397,12 +410,22 @@ func (s *Services) userState() FlowUserState {
 	return s.defaultStates()
 }
 
-// resource reads the resource at path: from the providers first, then from
-// the resource store, whose entries are never cached, so another runtime's
-// write to a shared store shows at the next read (WA-13). A provider's
-// resource shadows a stored one at the same path. A store that fails gives
-// a storeFailure.
+// resource reads the resource at path: from the local sources first
+// (localResource), then from the real Windmill (RemoteReads).
 func (s *Services) resource(ctx context.Context, path string) (Resource, bool, error) {
+	r, ok, err := s.localResource(ctx, path)
+	if err != nil || ok || s == nil || s.RemoteReads == nil {
+		return r, ok, err
+	}
+	return s.RemoteReads.Resource(ctx, s.remoteWorkspace(ctx), path)
+}
+
+// localResource reads the resource at path: from the providers first, then
+// from the resource store, whose entries are never cached, so another
+// runtime's write to a shared store shows at the next read (WA-13). A
+// provider's resource shadows a stored one at the same path. A store that
+// fails gives a storeFailure.
+func (s *Services) localResource(ctx context.Context, path string) (Resource, bool, error) {
 	if s == nil {
 		return Resource{}, false, nil
 	}
@@ -423,7 +446,17 @@ func (s *Services) resource(ctx context.Context, path string) (Resource, bool, e
 	return r, ok, nil
 }
 
+// variable reads the variable at path: from the variable providers first,
+// then from the real Windmill (RemoteReads).
 func (s *Services) variable(ctx context.Context, path string) (Variable, bool, error) {
+	v, ok, err := s.localVariable(ctx, path)
+	if err != nil || ok || s == nil || s.RemoteReads == nil {
+		return v, ok, err
+	}
+	return s.RemoteReads.Variable(ctx, s.remoteWorkspace(ctx), path)
+}
+
+func (s *Services) localVariable(ctx context.Context, path string) (Variable, bool, error) {
 	if s == nil || s.Variables == nil {
 		return Variable{}, false, nil
 	}

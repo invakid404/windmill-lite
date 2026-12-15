@@ -147,15 +147,18 @@ export type ConnectOptions = {
    * any characters but "/". The engine sends the step's arguments with
    * token, which no step sees, without the step's own job ids as the
    * job's links, and passes Windmill's answer to the step unchanged.
-   * timeoutMs bounds each request (default 30000). The engine gets url,
-   * dispatchTargets and timeoutMs as flags, and the token in its
-   * environment as WL_REMOTE_WINDMILL_TOKEN, never on its command line.
-   * connect() refuses (options) a url with user information, a query or a
-   * fragment, an empty token, no target and a timeoutMs that is not a
-   * whole number of 0 or more, before it starts the engine, and the engine
-   * refuses the host (engine_refused) for a value that wl refuses.
-   * Neither refusal repeats a value. */
-  remoteWindmill?: { url: string; token: string; dispatchTargets: string[]; timeoutMs?: number };
+   * With reads, the engine also reads there each resource and variable
+   * that no local source holds (remote reads), and not the bundle's own;
+   * dispatchTargets may then be left out. timeoutMs bounds each request
+   * (default 30000). The engine gets url, dispatchTargets, reads and
+   * timeoutMs as flags, and the token in its environment as
+   * WL_REMOTE_WINDMILL_TOKEN, never on its command line. connect() refuses
+   * (options) a url with user information, a query or a fragment, an
+   * empty token, neither a target nor reads, a reads that is not a boolean
+   * and a timeoutMs that is not a whole number of 0 or more, before it
+   * starts the engine, and the engine refuses the host (engine_refused)
+   * for a value that wl refuses. Neither refusal repeats a value. */
+  remoteWindmill?: { url: string; token: string; dispatchTargets?: string[]; reads?: boolean; timeoutMs?: number };
   /** Recycle triggers (none by default): health() reports the first that
    * trips, and onRecycle is called once with it ("rss", "modules" or
    * "retired"). A host that sees one drains and exits, and its supervisor
@@ -623,7 +626,7 @@ async function engineChecks(spawn: typeof import("node:child_process").spawn, o:
   }
 }
 
-type RemoteWindmill = { url: string; token: string; dispatchTargets: string[]; timeoutMs?: number };
+type RemoteWindmill = { url: string; token: string; dispatchTargets: string[]; reads: boolean; timeoutMs?: number };
 
 /** The remoteWindmill option, checked and copied, so that the engine's flags
  * and environment come from the values checked here whatever the caller
@@ -633,23 +636,24 @@ type RemoteWindmill = { url: string; token: string; dispatchTargets: string[]; t
 function remoteWindmillOf(r: unknown): RemoteWindmill | undefined {
   if (r === undefined) return undefined;
   if (r === null || typeof r !== "object" || Array.isArray(r)) {
-    throw new HostError("options", `remoteWindmill is an object of url, token and dispatchTargets; got ${r === null ? "null" : Array.isArray(r) ? "an array" : typeof r}`);
+    throw new HostError("options", `remoteWindmill is an object of url, token, and dispatchTargets or reads; got ${r === null ? "null" : Array.isArray(r) ? "an array" : typeof r}`);
   }
-  const { url, token, dispatchTargets, timeoutMs } = r as Record<string, unknown>;
+  const { url, token, dispatchTargets, reads, timeoutMs } = r as Record<string, unknown>;
   if (typeof url !== "string" || url === "") throw new HostError("options", "remoteWindmill.url is a base URL, such as https://windmill.example.com");
   if (/[@?#]/.test(url)) throw new HostError("options", "remoteWindmill.url is not a base URL: it has user information, a query or a fragment");
   if (typeof token !== "string" || token === "") throw new HostError("options", "remoteWindmill.token is the real Windmill's token, a string that is not empty");
-  if (!Array.isArray(dispatchTargets) || dispatchTargets.length === 0) {
-    throw new HostError("options", 'remoteWindmill.dispatchTargets is an array of one or more target patterns, such as ["*"]');
+  if (reads !== undefined && typeof reads !== "boolean") throw new HostError("options", "remoteWindmill.reads is a boolean");
+  if (dispatchTargets === undefined ? !reads : !Array.isArray(dispatchTargets) || (dispatchTargets.length === 0 && !reads)) {
+    throw new HostError("options", 'remoteWindmill.dispatchTargets is an array of one or more target patterns, such as ["*"], unless reads is true');
   }
-  const targets = [...dispatchTargets];
+  const targets = [...((dispatchTargets as unknown[] | undefined) ?? [])];
   targets.forEach((target, i) => {
     if (typeof target !== "string") throw new HostError("options", `remoteWindmill.dispatchTargets[${i}] is a string; got ${target === null ? "null" : typeof target}`);
   });
   if (timeoutMs !== undefined && !(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 0)) {
     throw new HostError("options", "remoteWindmill.timeoutMs is a whole number of milliseconds, 0 or more");
   }
-  return { url, token, dispatchTargets: targets as string[], timeoutMs: timeoutMs as number | undefined };
+  return { url, token, dispatchTargets: targets as string[], reads: reads === true, timeoutMs: timeoutMs as number | undefined };
 }
 
 function register(modules: Record<string, object> | undefined, listed: string[], diag: (line: string) => void) {
@@ -743,6 +747,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
       : [
           ...["-remote-windmill", remote.url],
           ...remote.dispatchTargets.flatMap((target) => ["-remote-windmill-target", target]),
+          ...(remote.reads ? ["-remote-windmill-reads"] : []),
           ...(remote.timeoutMs === undefined ? [] : ["-remote-windmill-timeout", `${remote.timeoutMs}ms`]),
         ];
   // Without collect, false: a host with no trigger takes no idle check.

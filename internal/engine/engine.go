@@ -7,6 +7,7 @@ import (
 	crand "crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -63,6 +64,12 @@ type Engine struct {
 	sharedCode  bool
 	// provide answers the named host-provided sites.
 	provide ProvideFunc
+	// runServices is Config.RunServices.
+	runServices func(id string, flow bool) (*platform.Services, func(context.Context, Run))
+	// cacheable is Config.Cacheable.
+	cacheable func(p *platform.Services, stored json.RawMessage) bool
+	// maskDispatched is Config.MaskDispatched.
+	maskDispatched func(p *platform.Services, result jsonval.Value, errors []string) jsonval.Value
 }
 
 // Config configures an Engine.
@@ -121,6 +128,29 @@ type Config struct {
 	// static provided site needs no Provide. nil answers every named
 	// site by declining.
 	Provide ProvideFunc
+	// RunServices, when not nil, gives the platform services of the run
+	// id that a step dispatched locally, a flow's when flow is set, and a
+	// callback for its request's Started (RunRequest.Started,
+	// ScriptRequest.Started), which may be nil: the runtime's own
+	// providers for the run, which no run-specific provider of its parent
+	// reaches. nil services leave the run Platform's.
+	RunServices func(id string, flow bool) (*platform.Services, func(context.Context, Run))
+	// Cacheable, when not nil, says whether a job's result may go into the
+	// result cache (FX-40): p is the services of the run that produced it,
+	// and stored the result as the cache would keep it. A result that it
+	// refuses is not stored, and the job runs again next time. wl refuses
+	// one that holds a secret that the run read from a real Windmill,
+	// which a later run that the cache answers would not know to mask. nil
+	// stores every result.
+	Cacheable func(p *platform.Services, stored json.RawMessage) bool
+	// MaskDispatched, when not nil, masks the result of a run that a step
+	// dispatched locally before the dispatching run sees it, through its
+	// result polls and job reads: p is the dispatched run's services, and
+	// errors the JSON pointers of the parts of result that are errors, ""
+	// for the whole result. wl masks there the secrets that the dispatched
+	// run read from a real Windmill, which the dispatching run does not
+	// know. nil leaves the result as it is.
+	MaskDispatched func(p *platform.Services, result jsonval.Value, errors []string) jsonval.Value
 	// QuickJSOnly turns off the expression pipeline's Go evaluator of
 	// templates, arithmetic, comparisons and predicates over JSON values
 	// (ADR 0003): every expression that the shortcuts and the member paths
@@ -161,7 +191,8 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("engine: no expression engine")
 	}
 	e := &Engine{prog: cfg.Program, bundle: cfg.Bundle, exec: cfg.Exec, host: cfg.Host, cap: cfg.InstanceTimeout, platform: cfg.Platform,
-		results: resultCache(cfg.Platform), moduleState: cfg.ModuleState, provide: cfg.Provide}
+		results: resultCache(cfg.Platform), moduleState: cfg.ModuleState, provide: cfg.Provide, runServices: cfg.RunServices,
+		cacheable: cfg.Cacheable, maskDispatched: cfg.MaskDispatched}
 	switch e.moduleState {
 	case "":
 		e.moduleState = ModuleStateWarm
@@ -550,6 +581,11 @@ type RunRequest struct {
 	Deviations []string
 	// Limits are the run's own limits (ADR 0004 §Pooling); zero sets none.
 	Limits RunLimits
+
+	// dispatched says that a step dispatched the run locally (Dispatcher):
+	// the errors in its jobs' records and polls are masked by
+	// Config.MaskDispatched (runView).
+	dispatched bool
 }
 
 // RunLimits are a run's own limits (ADR 0004 §Pooling). A zero field sets
@@ -699,6 +735,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) (*Trace, error) {
 	if req.Platform != nil {
 		r.platform, r.own = req.Platform, true
 	}
+	r.dispatched = req.dispatched
 	r.rootID = cmp.Or(req.RootJob, req.ParentJob, id)
 	r.root.scope = cmp.Or(req.RootJob, id)
 	r.root.input = jsonval.FromProducer(flowInputText(stored, r.root.rng))

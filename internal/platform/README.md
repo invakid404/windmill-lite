@@ -8,9 +8,10 @@ of a live run. Flow user state lasts as long as its flow run, unlike a
 step's state in the resource store. The package never decrypts Windmill's
 ciphertext.
 
-The package defines the interfaces of two dispatchers and implements
-neither: the engine implements the local one, and
-[internal/platform/remote](remote/README.md) the remote one.
+The package defines the interfaces of two dispatchers and of the remote
+reads, and implements none of them: the engine implements the local
+dispatcher, and [internal/platform/remote](remote/README.md) the remote
+dispatcher and the remote reads.
 
 Once a run has ended, the package keeps only the id, kind, root and path of
 its jobs, for the root lookup: not their records, arguments or variables.
@@ -66,6 +67,7 @@ names the departure among its
 | `results.go` | The result cache: `ResultCache`, `MemoryResults` |
 | `interpolate.go` | The interpolation walker and the variable reads and updates |
 | `rootseal.go` | `SealForRoot` and the secret test of a `flow_env` entry |
+| `reads.go` | The remote reads: `RemoteReader`, one run's record of each path, the remote secrets it read, the workspace of a call's reads, `Services.ForwardRead` |
 | `json.go` | JSON as Windmill's backend JSON library parses and writes it |
 | `errors.go` | `Error`, the variants of Windmill's API error type |
 
@@ -89,6 +91,9 @@ Every exported name, grouped by concern. "Engine", "facade", "`wl`" and
 | `ResourceChain`, `VariableChain` | types | Services in order: the first that has a path answers for it | `wl` |
 | `LocalSecrets` | struct | The default secret service | the package |
 | `Providers` | struct | The providers a run chooses for itself ([Per-run providers](#per-run-providers)) | `wl` |
+| `RemoteReader`, `Services.RemoteReads`, `Services.ForwardRead` | interface, field, method | The reads of a real Windmill ([Remote reads](#remote-reads)) | [remote](remote/README.md) implements it; `wl` sets it; facade calls `ForwardRead` |
+| `WithReadWorkspace` | function | The workspace of one platform call's remote reads | facade |
+| `Services.RemoteSecrets` | method | The secret values that a run read from the real Windmill, for masking | `wl` |
 
 ### Identity and environment
 
@@ -287,7 +292,8 @@ starts.
 | `Remote` | Starts on a real Windmill the dispatches that `Dispatcher` refuses, and forwards the job reads and result polls of the jobs that it started | none: such a dispatch answers 501 |
 | `Results` | The result cache, which only the engine uses | one `MemoryResults` per `Services` (`Services.ResultCache`), made when first needed |
 | `ResourceStore` | The resources that steps write ([The resource store](#the-resource-store)) | no store: no read finds an entry there, and the facade answers the writes 501 |
-| `Workspace` | The workspace that the store keys entries under, the runtime's `WM_WORKSPACE` | `DefaultHost`'s workspace |
+| `Workspace` | The workspace that the store keys entries under, the runtime's `WM_WORKSPACE`, and that the remote reads read | `DefaultHost`'s workspace |
+| `RemoteReads` | Reads on a real Windmill each resource and variable that no local source holds, and sends the listing and exists routes there ([Remote reads](#remote-reads)) | every read is local |
 
 The facade and the engine that share a `*Services` share its default
 registry, user state and result cache. A nil `*Services` has no services of
@@ -403,6 +409,50 @@ job registry, flow user state, object store, dispatcher, result cache and
 resource store, so a run with its own providers is still one of the
 runtime's runs, whose jobs the shared registry knows. Fields set on the
 original services later are not seen.
+
+They are one run's services: their remote reads keep one record of each
+path ([Remote reads](#remote-reads)). The engine and `wl` give every run such
+services when the runtime has remote reads, even a run that chose no
+provider.
+
+### Remote reads
+
+`Services.RemoteReads`, a `RemoteReader`, reads on a real Windmill each
+resource and variable that no local source holds
+([remote reads](../../docs/design/0007-platform-interface.md#remote-reads)).
+
+- **The order.** A read asks the local sources first: the resource
+  providers and then the resource store for a resource, the variable
+  providers for a variable. Only when none holds the path does it ask
+  `RemoteReads`.
+- **The workspace.** A read under a context from `WithReadWorkspace` asks
+  in that workspace, the references inside the record included; the
+  facade gives each call's reads its caller's workspace. Any other read,
+  such as a worker's argument, asks in the services' `Workspace`. The
+  resource store keeps the services' `Workspace` either way.
+- **The record.** `RemoteReads` returns a `Resource` or a `Variable` as
+  Windmill stores it, so the walker interpolates it as it interpolates a
+  local value, in all three contracts. A secret variable keeps `IsSecret`.
+- **One record lookup per path and run.** The services that
+  `WithProviders` returns wrap `RemoteReads` so that a run keeps the record
+  of its first successful lookup of a path in a workspace, found or
+  missing, and answers its later reads of that path from it. Overlapping
+  reads share one request; a failed lookup and `ForwardRead` are never
+  kept. The runtime's own services ask at each read.
+- **Secrets.** `RemoteSecrets` gives the plaintext of each secret variable
+  that the run's services read there, so that the host masks it
+  ([wl](../../wl/README.md)).
+- **The exists checks** (`ResourceExists`, `VariableExists`) answer from
+  the local sources alone. The facade sends the route itself when they
+  answer `false` (`Services.ForwardRead`).
+- **Writes** never reach `RemoteReads`. An update of a variable that only
+  the real Windmill holds is the 404 of a missing variable, a change of
+  its secrecy alone included: the update checks the local variable.
+- **Errors.** A `RemoteReads` error is a `*Error`, which the read answers
+  as it is. Windmill's own error answer is marked `Upstream`, so the
+  facade never takes its 501 for a route it does not serve. One marked
+  `Unanswered` is a worker's `$res:`, `$var:` or `$jsonvar:` argument's
+  error as it is, not a missing path.
 
 ### The read cache
 
@@ -917,6 +967,7 @@ The package's own errors:
 | `Internal: windmill-lite: a value resolver replaced the secret variable <p> with a value that is not a string` (500) | A host resolver turns a secret's plaintext into a value other than a string | The facade's answer; a `$var:` argument's cause |
 | `Internal: windmill-lite: a value resolver answered <p> with text that is not JSON: <error>` (500) | A host resolver's answer for a resource is not JSON | as above, for `$res:` |
 | `Internal: windmill-lite: the resource store failed: <err>` (500, `StoreFailure`) | The resource store fails | The facade's 500 and a trace warning; a `$res:` argument keeps it |
+| A `RemoteReads` error (503, 504 or 502, `Unanswered`) | The real Windmill gave no answer that a step may get ([internal/platform/remote](remote/README.md#errors)) | The facade's answer; a `$res:`, `$var:` or `$jsonvar:` argument keeps it |
 | `ErrSecretUnavailable` | `LocalSecrets` meets ciphertext or an `$encrypted:` value | The services answer it as a value that cannot be decrypted |
 | `ErrReadOnlyVariables` | An update through a variable service that takes no writes | The facade answers 501 |
 | `ErrProvidedResource`, `ErrNotStateResource` | An update or a delete of a provider's resource, or of a stored entry of another type | The facade answers 501 |
@@ -970,6 +1021,10 @@ CI runs every package's tests with `-race` in its Go jobs
 | | `TestSecrets`, `TestCustomInstanceDB`, `TestChains`, `TestAPIEnv` | The secret layer (plaintext, ciphertext with and without a host's `Secrets`, a host's resolvers); `CUSTOM_INSTANCE_DB/`; the chains; `APIEnv` |
 | | `TestInterpolatedReadJobLookup` | A read's job is looked up only for a `$WM_*` string, nested resources included, and a failed lookup fails the read |
 | | `TestUpdateVariable`, `TestWithProviders` | The variable updates, a chain's included, and their refusals; the per-run providers and what they share |
+| `reads_test.go` | `TestRemoteReads`, `TestRemoteReadErrors` | On a fake real Windmill: the three contracts and the worker arguments over a remote record, with a secret kept. The local sources come first, and the exists checks are local only. A run's services look each path up once, and keep nothing across runs. Windmill's error is passed through, a worker argument keeps an unanswered read, and an error is not kept |
+| | `TestRemoteReadWorkspace`, `TestRemoteReadsShareRequest` | A call's workspace for its reads and their references, two workspaces' records kept apart under 8 overlapping reads; 16 overlapping reads of one path held open make one request |
+| | `TestRemoteSecrets`, `TestUpdateVariableReadsNoRemote` | The secret values that a run read, once each; a secrecy-only update of a remote variable is a 404 with the real Windmill up or down, and reads nothing there |
+| | `TestRemoteReadAfterStateWrite`, `TestRemoteReadsMatchLocal` | A state created after a remote read answers the next read; one graph of resources and variables, held locally and remotely, reads alike: interpolation, nested references, `$jsonvar:`, a cycle and the secrecy of `flow_env` entries |
 | `rootseal_test.go` | `TestSealForRoot` | Sealed values: standard base64 that differs every time, opened for their own root only, a tampered one refused, and the host's `Secrets` asked for any other value |
 | | `TestSecretEntry` | Which `flow_env` entries are secret, and that a failed variable lookup is an error |
 | `readcache_test.go` | `TestReadCache` | One provider read per path, through the walker, a variable read or a missing path. An error is not kept. 16 overlapping reads share one, and a reader whose context ends leaves. An update is read again |

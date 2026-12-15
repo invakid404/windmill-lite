@@ -131,20 +131,23 @@ func (s *Services) InterpolatedResourceOf(ctx context.Context, path string, job 
 	return n.write(nil), nil
 }
 
-// ResourceExists answers resources/exists.
+// ResourceExists answers resources/exists from the local sources alone
+// (localResource): the facade sends the route to the real Windmill, when
+// the services have remote reads, for a path that none of them holds.
 func (s *Services) ResourceExists(ctx context.Context, path string) (bool, error) {
-	_, ok, err := s.resource(ctx, path)
+	_, ok, err := s.localResource(ctx, path)
 	if err != nil {
 		return false, readError(err)
 	}
 	return ok, nil
 }
 
-// VariableExists answers variables/exists.
+// VariableExists answers variables/exists from the variable providers
+// alone, as ResourceExists.
 func (s *Services) VariableExists(ctx context.Context, path string) (bool, error) {
-	_, ok, err := s.variable(ctx, path)
+	_, ok, err := s.localVariable(ctx, path)
 	if err != nil {
-		return false, internal("%v", err)
+		return false, providerError(err)
 	}
 	return ok, nil
 }
@@ -173,10 +176,12 @@ func (s *Services) UpdateVariable(ctx context.Context, path string, value *strin
 		return ErrReadOnlyVariables
 	}
 	if value == nil && secret != nil {
-		v, found, err := s.variable(ctx, path)
+		// Only a local variable can be updated: the real Windmill is not
+		// asked.
+		v, found, err := s.localVariable(ctx, path)
 		switch {
 		case err != nil:
-			return internal("%v", err)
+			return providerError(err)
 		case !found:
 			return notFound("Variable not found at name %s", path)
 		case v.IsSecret != *secret:
@@ -220,7 +225,7 @@ func (s *Services) variableValue(ctx context.Context, path string) (string, *Err
 	v, ok, err := s.variable(ctx, path)
 	switch {
 	case err != nil:
-		return "", internal("%v", err)
+		return "", providerError(err)
 	case !ok:
 		return "", notFound("Variable %s not found", path)
 	case !v.IsSecret:
@@ -494,6 +499,11 @@ func (w *workerWalk) walk(name string, n *node, depth int) (*node, *Error) {
 		case strings.HasPrefix(s, "$var:"):
 			p := s[len("$var:"):]
 			v, e := w.s.variableValue(w.ctx, p)
+			if e != nil && e.Unanswered {
+				// A real Windmill that did not answer is not a missing
+				// variable.
+				return nil, e
+			}
 			if e != nil {
 				return nil, notFound("Variable %s not found for `%s`: %s", p, name, e.Body())
 			}
@@ -501,6 +511,11 @@ func (w *workerWalk) walk(name string, n *node, depth int) (*node, *Error) {
 		case strings.HasPrefix(s, "$jsonvar:"):
 			p := s[len("$jsonvar:"):]
 			v, e := w.s.variableValue(w.ctx, p)
+			if e != nil && e.Unanswered {
+				// A real Windmill that did not answer is not a missing
+				// variable.
+				return nil, e
+			}
 			if e != nil {
 				return nil, notFound("Variable %s not found for `%s`: %s", p, name, e.Body())
 			}
@@ -515,8 +530,9 @@ func (w *workerWalk) walk(name string, n *node, depth int) (*node, *Error) {
 				return nil, internal("Argument `%s` is an invalid resource path: %s", name, p)
 			}
 			r, e := (&apiWalk{s: w.s, ctx: w.ctx, job: heldJob(w.apiEnv)}).resource(p, 0, false)
-			if e != nil && e.StoreFailure {
-				// An outage of the store is not a missing resource.
+			if e != nil && (e.StoreFailure || e.Unanswered) {
+				// An outage of the store, or a real Windmill that did not
+				// answer, is not a missing resource.
 				return nil, e
 			}
 			if e != nil {

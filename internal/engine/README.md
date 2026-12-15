@@ -86,7 +86,7 @@ share one vocabulary.
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
 | `New` | func | Opens a program: checks every flow, compiles every expression once. Returns an error wrapping `ErrUnsupported` for a feature it does not run. Other errors are plain: a missing program or expression engine, an unknown module state, shared code outside warm mode, a malformed module, a root script missing from the inventory, or an uncompiled expression (an `ir.json` of version 1) | `wl`, `wltest check` |
-| `Config` | struct | The program, the bundle's digest, the default `StepExecutor`, the expression engine, the host's job environment, `InstanceTimeout`, `TransitionTimeout`, `Platform`, `ModuleState`, `SharedCode`, `Provide`, `QuickJSOnly` | `wl`, `wltest check` |
+| `Config` | struct | The program, the bundle's digest, the default `StepExecutor`, the expression engine, the host's job environment, `InstanceTimeout`, `TransitionTimeout`, `Platform`, `ModuleState`, `SharedCode`, `Provide`, `RunServices`, `Cacheable`, `MaskDispatched`, `QuickJSOnly` | `wl`, `wltest check` |
 | `Engine` | struct | An opened program. Safe for concurrent use | `wl` holds one per bundle |
 | `Engine.Run` | method | Runs one flow to its end and returns its `*Trace`. An error means the run could not start | `wl` (and through it `wltest check`) |
 | `RunRequest` | struct | One run: `ID`, `Path`, `Args`, `Hooks`, `Exec`, `ParentJob`, `RootJob`, `ParentPath`, `Seed`, `Clock`, `Jitter`, `Platform`, `PreWriteDeadline`, `Around`, `Started`, `Deviations`, `Limits` | `wl` |
@@ -181,7 +181,7 @@ The engine fills the trace; `wl` returns it to its host and adds the platform ca
 
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
-| `Engine.RunScript`, `ScriptRequest`, `ScriptResult` | method, structs | Runs a root script as a script job. `ScriptResult` has `Failed`, `Result`, `Canceled` and `Latched` | `wl`, the dispatcher |
+| `Engine.RunScript`, `ScriptRequest`, `ScriptResult` | method, structs | Runs a root script as a script job. `ScriptRequest.Started` hands the job's context and a handle whose `Latch` latches the job, as `RunRequest.Started` does for a flow run. `ScriptResult` has `Failed`, `Result`, `Canceled` and `Latched` | `wl`, the dispatcher |
 | `Dispatcher`, `NewDispatcher` | struct, func | The default dispatcher: runs a dispatched root as a separate run; `Dispatch`, `Result`, `Close`, `InFlight`, and `SetRuns`, which gives each run a host part (`DispatchRun`), prepared before `Dispatch` returns the run's id. Once `Close` has begun, a dispatch refused at its admission calls none of it; one admitted before is prepared, its context possibly canceled, then refused with its end and settlement calls made. `Close` waits for those within the context that it is given | a host's `platform.Services` |
 
 ## Hooks
@@ -1493,7 +1493,23 @@ variables, secrets and value resolvers from them:
 - they share the engine's job registry, flow user state, object store,
   dispatcher and result cache (`platform.Services.WithProviders`);
 - the engine registers runs and child flows with its own services, and
-  the runs that the dispatcher starts read its own.
+  the runs that the dispatcher starts never read them.
+
+A run that the dispatcher starts reads the services that
+`Config.RunServices` gives for its id and kind, with the callback that its
+request calls when it starts (`Started`). They hold the runtime's own
+providers for that run, such as a host plugin's, bound to it, and a
+flow's own read cache. Without them it reads the engine's services, or
+services of its own when the engine's have remote reads or the run is of
+another workspace.
+
+`Config.MaskDispatched` masks the errors of such a run before the
+dispatching run sees them. It masks the result of a failed run and the
+errors inside a flow's result, in the dispatcher's result polls and in the
+records and polls of the run's jobs. It gets the dispatched run's
+services, whose secrets the dispatching run does not know. A successful
+result stays as it is, and a run that the host starts shows its own jobs
+unmasked.
 
 ## Host-provided sites
 
@@ -1840,6 +1856,10 @@ services keeps one of its own, per engine (`New` makes it), a
   time, rounded down the same way, is earlier.
 - **A store's failure** is a miss, and a `result_cache_unavailable`
   warning in the trace. It never fails the run.
+- **A result that `Config.Cacheable` refuses** is not stored, given the
+  services of the run that produced it, and its job runs again next time.
+  wl refuses one that holds a secret that the run read from a real
+  Windmill, which a run that the cache answered would not know to mask.
 
 ### S3 object arguments
 
@@ -2410,6 +2430,7 @@ engine on the real Bun harness in `wltest check`
 | `identity_test.go` | Refused runs: one whose id another workspace's job holds, also through a registry two engines share, and one in another workspace than the engine's with a host's registry or store. Controls: an engine configured with a workspace over a host's registry or store, and a host registry shared with another engine, run as before. A run's record lists the state of its registration; a completed child flow's record has none |
 | | A result poll of a running flow whose user state a host's store cannot list gives its owner the store's error, and another workspace's caller no job (`TestResultPollOfAFlowWhoseStateCannotBeListed`) |
 | `dispatch_test.go` | The dispatcher: a script root and a flow root as separate runs, a failure's value, the arguments resolved and stored. The script job's identity, alone and with a dispatch's links; the refusals (`TestDispatchRefusesUnstorableArguments`). `Close`, a scheduled start, links that outlive the parent, a script job's own timeout, the records following their root, `flow_user_state()`, and a script root's own `cache_ttl` (`TestRunScriptCache`) |
+| | `TestDispatchedErrorsMasked`: a dispatched script's and flow's failure, and a failed job's record while its flow runs, are masked; a success, and the host's run, are not |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
 | `flowenv_test.go` | What input transforms store from `flow_env`, with the sealed values unmasked (`TestFlowEnvStoredArguments`): exact reads in both spellings, computed reads, a `$res:` entry, a chained reference, a computed key and the whole object. A subflow's input, a collapsed body, the failure module, a host-provided site and a failed secrecy lookup. A secret entry under the empty key (`TestFlowEnvEmptyKey`), and the texts that read an entry by name (`TestReadsByName`) |
