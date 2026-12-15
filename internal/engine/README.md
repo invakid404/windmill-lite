@@ -106,7 +106,7 @@ share one vocabulary.
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
 | `StepExecutor` | interface | `Execute(ctx, Invocation)`: runs one leaf step in a harness | implemented by `internal/harness` (`Pool`, `Process`); wrapped by the facade's `Executor` |
-| `Invocation` | struct | One leaf run: ids, site, attempt, script, entry, arguments, environment, boundary, module state, `Report`, `Platform`, `Around`, `Budget` | built by the engine |
+| `Invocation` | struct | One leaf run: ids, site, attempt, script, entry, arguments, environment, boundary, module state, `Report`, `Platform`, `Around`, `Budget`, `Mutated` | built by the engine |
 | `Budget`, `ByteTotal`, `NewByteTotal`, `ErrBudgetSettled` | interface, struct, func, var | An invocation's draw on its run's byte budget (`Reserve`), the runtime's total that runs share, and `Reserve`'s error once the invocation has settled | `internal/harness` (`Budget`), `wl` (`ByteTotal`) |
 | `StepOutcome` | struct | How the invocation ended: `Kind`, `Body`, `Tail`, `ExitCode`, `Signal`, `Origin` | returned by the executor and by `Hooks.Intercept` |
 | `OutcomeKind` | string type | `OutcomeOK`, `OutcomeError`, `OutcomeEscaped`, `OutcomeEmpty` | set by `internal/harness`, the facade's `Executor`, `wl` (an `Intercept` outcome) and `wltest check` (its Node runs); read by the engine |
@@ -554,6 +554,14 @@ A leaf's launch then goes through these steps:
 5. The step runs through the `StepExecutor`, with its timeout as a timer
    in the engine.
 6. `StoreOutcome` maps the outcome, an `Intercept`'s included.
+
+**A write outside windmill-lite.** A step's dispatch that may have reached
+a real Windmill also sets `MayHaveMutated`: the facade calls the
+invocation's `Mutated`
+([remote dispatch](../../docs/design/0007-platform-interface.md#remote-dispatch)).
+No `BeforeFirstWrite` approves it first, as the step has already launched.
+A script job, which `RunScript` runs, has no `Mutated`: `wl` reports a
+script run's possible write by its invocation's start instead.
 
 **The step's timeout** is the module's own positive timeout, static or
 evaluated, else a path script's own positive timeout metadata. A timeout

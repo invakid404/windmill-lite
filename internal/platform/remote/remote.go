@@ -300,8 +300,8 @@ var kinds = map[platform.DispatchKind]string{platform.DispatchScript: "p", platf
 // could start the job twice. Windmill's answer comes back whatever its
 // status, and a job id that it answered with 2xx is remembered, for the
 // job reads and result polls of the dispatching run's workspace scope
-// (Forward). dx.Mutated is called once the request has been written, or
-// once an answer has come.
+// (Forward). dx.Mutated is called once, when the request may have been
+// sent (send).
 func (d *Dispatcher) Dispatch(ctx context.Context, dx platform.Dispatch) (*platform.Forwarded, error) {
 	if !d.Sends(dx.Kind, dx.Target) {
 		return nil, nil

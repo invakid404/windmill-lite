@@ -698,7 +698,7 @@ rt, err := wl.Open(bundle, wl.Options{
 | A root of the bundle | It runs in the runtime, as always |
 | Another target that a pattern matches | Windmill's answer, unchanged: `201` with the job id, or Windmill's own error |
 | Another target that no pattern matches | `501`, `dispatch target not in bundle: <target>`, which fails the step |
-| A request that was never sent, such as a refused connection, or one of a step that has ended | `503`, `remote windmill unavailable: …` |
+| A request that was never sent: one of a step that has ended, or, with the runtime's own client, a refused connection | `503`, `remote windmill unavailable: …` |
 | A request that may have been sent, with no whole answer | `504`, `remote windmill: dispatch outcome unknown: …` |
 | An answer that holds the token, or that is larger than a step's reply carries (about 384 MiB) | `502`, `remote windmill: the answer to …` |
 
@@ -712,7 +712,7 @@ rt, err := wl.Open(bundle, wl.Options{
   job reads and the root lookup of a job that the runtime started there go
   to the same Windmill, with the step's path and query, and the step gets
   Windmill's answer. The runtime remembers the latest 4,096 such jobs of
-  each workspace scope.
+  each workspace scope, and 65,536 in all.
 - **The workspace.** The request goes to the workspace of the step's
   path, its run's workspace. Set `Identity.Workspace` to the real
   Windmill's.

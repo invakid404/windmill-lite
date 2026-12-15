@@ -1189,7 +1189,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 
 | File | What it checks | Needs |
 |---|---|---|
-| `frame_test.go` | A platform reply of `MaxPlatformBody` bytes, with 8 KiB of headers, fits its message (`TestMaxPlatformBody`). | |
+| `frame_test.go` | A platform reply of `MaxPlatformBody` bytes, with 8 KiB of headers, fits a 1 MiB limit; the default limit gives three quarters of what the reserve leaves, and a limit below the reserve gives 0 (`TestMaxPlatformBody`). | |
 | `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). A false or null `process_only` capability is absent, and a wrong type refused (`TestHelloProcessOnlyFalseIsAbsent`). | |
 | `secrets_test.go` | A line past 64 KiB goes out in parts that hold no piece of a secret (`TestLineWriterCutsNoSecret`). The cases: a secret cut in two where a part must go, and a secret that ends there while a longer one that starts with it goes on. Also a percent-encoded secret cut after an escape, inside one and after its `%` | |
 | `screen_test.go` | The search that spares `MaskJSON` a value with no secret. `TestScreenClearsNoSecret` compares it with the full masking on random secrets and values from a fixed seed; `TestScreenSpellings` goes through the spellings of a secret one by one; `TestScreenNeedsAFragment` checks the secrets that allow no search; `TestMaskJSONClearsWithoutDecoding` bounds the memory for a value with none | |

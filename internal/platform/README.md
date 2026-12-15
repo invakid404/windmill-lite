@@ -5,10 +5,12 @@ local defaults, the read cache, the resource store and the interpolation
 walker work, and so do the job registry,
 [flow user state](#the-job-registry-and-flow-user-state) and the job reads
 of a live run. Flow user state lasts as long as its flow run, unlike a
-step's state in the resource store. The package defines the dispatcher's
-interface but has no dispatcher of its own, and the remote dispatcher's,
-which [internal/platform/remote](remote/README.md) implements. It never
-decrypts Windmill's ciphertext.
+step's state in the resource store. The package never decrypts Windmill's
+ciphertext.
+
+The package defines the interfaces of two dispatchers and implements
+neither: the engine implements the local one, and
+[internal/platform/remote](remote/README.md) the remote one.
 
 Once a run has ended, the package keeps only the id, kind, root and path of
 its jobs, for the root lookup: not their records, arguments or variables.

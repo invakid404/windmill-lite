@@ -39,7 +39,7 @@ The package uses only Go's standard library.
 | `Dispatcher.Close` | method | Releases the idle connections of its own client | `wl` (`Runtime.Close`) |
 | `CheckURL` | function | Checks a base URL and returns it without a trailing slash, or why it refuses it | `wl` |
 | `CheckTarget`, `Matches` | functions | Check a target pattern, and match one against a target | `wl`, `Dispatcher` |
-| `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` | constants | 30 s for each request when `Config.Timeout` is zero; 4,096 remembered jobs in each scope, and 65,536 in all | `wl`'s docs; tests |
+| `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` | constants | 30 s for each request when `Config.Timeout` is zero; 4,096 remembered jobs in each scope, and 65,536 in all | `Dispatcher`; tests |
 
 ## Settings
 
@@ -150,8 +150,8 @@ answers as text with their status.
 
 | When | Status | Text |
 |---|---|---|
-| Nothing was sent: the step's call had ended, no connection, a refused one, a name that does not resolve, a failed TLS handshake | 503 | `remote windmill unavailable: <route>: <reason>` |
-| A dispatch may have been sent and no whole answer came | 504 | `remote windmill: dispatch outcome unknown: <route>: <reason>` |
+| Nothing was sent: the step's call had ended; or, with the dispatcher's own client, no connection, a refused one, a name that does not resolve, a failed TLS handshake | 503 | `remote windmill unavailable: <route>: <reason>` |
+| A dispatch may have been sent and no whole answer came, which is any failure through a host's client | 504 | `remote windmill: dispatch outcome unknown: <route>: <reason>` |
 | A forwarded read may have been sent and no whole answer came | 504 | `remote windmill: no answer: <route>: <reason>` |
 | The answer is larger than a step's reply carries | 502 | `remote windmill: the answer to <route> exceeds <n> bytes, the most that a step's reply carries` |
 | The answer holds the token | 502 | `remote windmill: the answer to <route> holds the token, which no step may see` |

@@ -97,7 +97,7 @@ names it, such as "recorded on CE `v1.767.0`".
 | [languages.md](languages.md) | How a script runs, by language: Bun in depth (arguments, results, errors, environment, bundling and imports), codebase bundles, the native runtime of `nativets` and `bunnative` steps, and Deno, Python, Go and Bash in summary. | `WR-` |
 | [client-api.md](client-api.md) | The `wmill` client surface a script can call, the endpoint behind each call, and the platform services windmill-lite must provide. | `WA-` |
 | [oracle.md](oracle.md) | Differential testing against a real Windmill CE `v1.862.0`: topology, bootstrap, running flows, capturing per-step results, normalisation, fixture format, and the observations recorded. | `OR-` |
-| [licensing.md](licensing.md) | The licence map of Windmill's repository, what windmill-lite may read, depend on or copy, and the decision on using the CE image as a test oracle. | `LIC-` |
+| [licensing.md](licensing.md) | The licence map of Windmill's repository, what windmill-lite may read, depend on or copy, and the decisions on using the CE image as a test oracle and on calling a user's own Windmill through its API. | `LIC-` |
 | [conformance.md](conformance.md) | The catalogue of conformance cases of the findings that have cases, grouped by area and tagged by scope: the seed of the shared Go and harness conformance suite. | case IDs |
 
 ### Counts
