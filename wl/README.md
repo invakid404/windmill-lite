@@ -816,10 +816,10 @@ rt, err := wl.Open(bundle, wl.Options{
   output lines to `Diagnostics` are masked with the host's secrets alone.
 - **Dispatched runs and the result cache.** A run that a step dispatches
   locally masks its own reads. Its errors reach the dispatching step
-  masked with them, through the result polls and the job reads; its
-  successful results stay as they are. No result cache stores a result
-  that holds such a secret, so a run that the cache answers never shows
-  one that it did not read.
+  masked with them, through the result polls and the job reads, a
+  flow's tolerated last failure included; results without an error stay
+  as they are. No result cache stores a result that holds such a secret,
+  so a run that the cache answers never shows one that it did not read.
 - **The token** is handled as for a dispatch: no step, error, trace or
   diagnostic line holds it, and an answer that holds it never reaches a
   step.
