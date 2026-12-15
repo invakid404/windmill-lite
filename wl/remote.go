@@ -14,7 +14,8 @@ import (
 
 // RemoteWindmill is a real Windmill on which the runtime starts the jobs
 // that steps dispatch to targets outside the bundle (ADR 0007, remote
-// dispatch). Options.RemoteWindmill sets it.
+// dispatch), and reads the resources and variables that no local source
+// holds, with Reads (remote reads). Options.RemoteWindmill sets it.
 type RemoteWindmill struct {
 	// URL is the base URL of the real Windmill, http or https, such as
 	// "https://windmill.example.com", with an optional path prefix under
@@ -27,16 +28,23 @@ type RemoteWindmill struct {
 	// process, error, trace or diagnostic line sees it.
 	Token string
 	// DispatchTargets are the dispatch targets that go to the real
-	// Windmill, once the bundle has refused them: "*" for every target
+	// Windmill, once the bundle has refused them, none when the runtime
+	// only reads there: "*" for every target
 	// that is not a root of the bundle, a script's hash included, or a
 	// script's or a flow's path, in which each "*" stands for any
 	// characters other than "/", such as "f/jobs/*". A hash goes only
 	// with "*". A target that no pattern matches keeps the 501 of a
 	// target not in the bundle.
 	DispatchTargets []string
+	// Reads turns the remote reads on (ADR 0007): each resource and
+	// variable that no local source holds is read on the real Windmill,
+	// and the bundle's own resources and variables are not read. The
+	// resource listing goes there, and so do the exists checks of a path
+	// that no local source holds. Writes stay local.
+	Reads bool
 	// Timeout bounds each request, from its start to the end of the
-	// answer, and the end of the dispatching step's invocation bounds it
-	// too. Zero means 30 s.
+	// answer, and the end of the step's invocation bounds it too. Zero
+	// means 30 s.
 	Timeout time.Duration
 	// HTTPClient, when set, sends the requests, such as a client with a
 	// proxy or its own TLS settings. The runtime uses a copy that follows no
@@ -65,8 +73,8 @@ func checkRemote(r *RemoteWindmill) (remote.Config, error) {
 		return remote.Config{}, errors.New("wl: RemoteWindmill.Token is empty: the real Windmill takes a token")
 	case strings.ContainsFunc(r.Token, func(c rune) bool { return c < ' ' || c == 0x7f }):
 		return remote.Config{}, errors.New("wl: RemoteWindmill.Token holds a control character, which no request header can carry")
-	case len(r.DispatchTargets) == 0:
-		return remote.Config{}, errors.New(`wl: RemoteWindmill.DispatchTargets is empty: name the targets that go to the real Windmill, or "*" for every target that is not in the bundle`)
+	case len(r.DispatchTargets) == 0 && !r.Reads:
+		return remote.Config{}, errors.New(`wl: RemoteWindmill.DispatchTargets is empty and RemoteWindmill.Reads is off: name the targets that go to the real Windmill, or "*" for every target that is not in the bundle, or turn Reads on`)
 	case r.Timeout < 0:
 		return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.Timeout is %s: a bound is not negative", r.Timeout)
 	}
@@ -75,7 +83,7 @@ func checkRemote(r *RemoteWindmill) (remote.Config, error) {
 			return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.DispatchTargets[%d] is not a target pattern: %s", i, reason)
 		}
 	}
-	return remote.Config{URL: base, Token: r.Token, Targets: slices.Clone(r.DispatchTargets), Timeout: r.Timeout, Client: r.HTTPClient}, nil
+	return remote.Config{URL: base, Token: r.Token, Targets: slices.Clone(r.DispatchTargets), Reads: r.Reads, Timeout: r.Timeout, Client: r.HTTPClient}, nil
 }
 
 // checkRemoteRoots refuses a target pattern that names a root of the

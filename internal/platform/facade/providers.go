@@ -2,6 +2,7 @@ package facade
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,13 @@ import (
 // variable service takes writes. Creating a variable is not served, and
 // answers 501; the resource writes of state are resources.go's.
 //
+// With remote reads (platform.Services.RemoteReads), a read of a path that
+// no local source holds goes to the real Windmill, inside the services.
+// The exists checks of such a path, and the resource listing, are sent
+// there as the step made them, and answered with Windmill's answer
+// unchanged; without remote reads the listing answers 501. The writes never
+// go there.
+//
 // [WA-40]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-40
 // [WA-10]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-10
 // [WA-12]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/client-api.md#wa-12
@@ -26,6 +34,7 @@ func (f *Facade) serveProviders() {
 	f.Handle("getResourceValueInterpolated", f.resourceInterpolated)
 	f.Handle("getResourceValue", f.resourceRaw)
 	f.Handle("existsResource", f.resourceExists)
+	f.Handle("listResource", f.resourceList)
 	f.Handle("getVariableValue", f.variableValue)
 	f.Handle("existsVariable", f.variableExists)
 	f.Handle("updateVariable", f.variableUpdate)
@@ -50,6 +59,8 @@ func (f *Facade) resourceInterpolated(ctx context.Context, c *Call) Reply {
 	if refused != nil {
 		return *refused
 	}
+	ctx, done := reading(ctx, c, f.providers(c))
+	defer done()
 	var job platform.JobLookup
 	if id != "" {
 		job = func() (map[string]string, error) {
@@ -66,20 +77,81 @@ func (f *Facade) resourceInterpolated(ctx context.Context, c *Call) Reply {
 // resourceRaw answers GET /w/{ws}/resources/get_value/{path}: contract
 // (a), nothing resolved.
 func (f *Facade) resourceRaw(ctx context.Context, c *Call) Reply {
-	body, err := f.providers(c).RawResource(ctx, c.Params["path"])
+	s := f.providers(c)
+	ctx, done := reading(ctx, c, s)
+	defer done()
+	body, err := s.RawResource(ctx, c.Params["path"])
 	return answer(body, err)
 }
 
+// resourceExists answers GET /w/{ws}/resources/exists/{path}: true when a
+// local source holds the path; else, with remote reads, the real
+// Windmill's answer.
 func (f *Facade) resourceExists(ctx context.Context, c *Call) Reply {
-	ok, err := f.providers(c).ResourceExists(ctx, c.Params["path"])
+	s := f.providers(c)
+	ctx, done := reading(ctx, c, s)
+	defer done()
+	ok, err := s.ResourceExists(ctx, c.Params["path"])
+	if err == nil && !ok {
+		if rep, sent := forwardRead(ctx, c, s); sent {
+			return rep
+		}
+	}
 	return answer(boolJSON(ok), err)
+}
+
+// resourceList answers GET /w/{ws}/resources/list, with its query, such as
+// resource_type, page and per_page, from the real Windmill, unchanged.
+// windmill-lite lists no resource itself: without remote reads it answers
+// 501.
+func (f *Facade) resourceList(ctx context.Context, c *Call) Reply {
+	s := f.providers(c)
+	ctx, done := reading(ctx, c, s)
+	defer done()
+	if rep, sent := forwardRead(ctx, c, s); sent {
+		return rep
+	}
+	return unsupported(c)
+}
+
+// forwardRead sends c's own path and query to the real Windmill of s's
+// remote reads, and returns the reply to the step: Windmill's answer, or
+// the error of a request that got none. It returns false, with nothing
+// sent, when s has no remote reads.
+func forwardRead(ctx context.Context, c *Call, s *platform.Services) (Reply, bool) {
+	fw, err := s.ForwardRead(ctx, c.Path, c.RawQuery)
+	switch {
+	case err != nil:
+		return answer(nil, err), true
+	case fw == nil:
+		return Reply{}, false
+	}
+	return forwardedReply(fw), true
+}
+
+// reading returns the context of a read of c that may go to the real
+// Windmill of s's remote reads: ctx, which then also ends with c's
+// invocation (Caller.within). Each such read, and each that its
+// interpolation makes, goes there in c's workspace: its caller's, which
+// the facade checked c's path against (ownWorkspace), else the one c's
+// path names, as the listing and the exists checks that go there do
+// (platform.WithReadWorkspace).
+func reading(ctx context.Context, c *Call, s *platform.Services) (context.Context, func()) {
+	if s == nil || s.RemoteReads == nil {
+		return ctx, func() {}
+	}
+	ctx = platform.WithReadWorkspace(ctx, cmp.Or(callerWorkspace(c), c.Params["workspace"]))
+	return c.Caller.within(ctx)
 }
 
 // variableValue answers GET /w/{ws}/variables/get_value/{path} (WA-11):
 // the value as a JSON string, a secret's plaintext through Secrets and
 // the value resolvers.
 func (f *Facade) variableValue(ctx context.Context, c *Call) Reply {
-	v, err := f.providers(c).VariableValue(ctx, c.Params["path"])
+	s := f.providers(c)
+	ctx, done := reading(ctx, c, s)
+	defer done()
+	v, err := s.VariableValue(ctx, c.Params["path"])
 	if err != nil {
 		return answer(nil, err)
 	}
@@ -136,8 +208,18 @@ func quotePath(p string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"`
 }
 
+// variableExists answers GET /w/{ws}/variables/exists/{path}, as
+// resourceExists.
 func (f *Facade) variableExists(ctx context.Context, c *Call) Reply {
-	ok, err := f.providers(c).VariableExists(ctx, c.Params["path"])
+	s := f.providers(c)
+	ctx, done := reading(ctx, c, s)
+	defer done()
+	ok, err := s.VariableExists(ctx, c.Params["path"])
+	if err == nil && !ok {
+		if rep, sent := forwardRead(ctx, c, s); sent {
+			return rep
+		}
+	}
 	return answer(boolJSON(ok), err)
 }
 
@@ -166,6 +248,8 @@ func answer(body []byte, err error) Reply {
 		if pe.StoreFailure {
 			rep.Warning = pe.Body()
 		}
+		// A real Windmill's own error answer is passed on as it came.
+		rep.forwarded = pe.Upstream
 		return rep
 	case err != nil:
 		return Error{Variant: "InternalErr", Message: err.Error()}.Reply()

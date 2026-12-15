@@ -283,13 +283,14 @@ func (e *Engine) cacheGet(ctx context.Context, key string, now time.Time) (cache
 // without its NUL escapes ([FX-48]), whether the caller passes the stored
 // copy (a leaf's job) or the value carried in memory (a flow's, whose last
 // module's result kept them); a value jsonb still refuses is never stored,
-// since no job completes with it.
+// since no job completes with it, and nor is one that Config.Cacheable
+// refuses for p, the services of the run that produced it.
 //
 // [FX-48]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/execution.md#fx-48
 // [FX-40]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/execution.md#fx-40
-func (e *Engine) cachePut(ctx context.Context, key string, now time.Time, ttl time.Duration, v jsonval.Value, origin Origin, nested errorParts) error {
+func (e *Engine) cachePut(ctx context.Context, p *platform.Services, key string, now time.Time, ttl time.Duration, v jsonval.Value, origin Origin, nested errorParts) error {
 	stored, err := v.WithoutNUL().Stored()
-	if err != nil {
+	if err != nil || e.cacheable != nil && !e.cacheable(p, stored) {
 		return nil
 	}
 	entry := cacheEntry{Result: stored, Origin: origin, Nested: nested.generated(), AllErrors: true}
@@ -318,7 +319,7 @@ func (r *run) lookup(ctx context.Context, key string) (cacheEntry, bool) {
 // store is cachePut for a run: on its clock, with a store's failure a
 // warning in the trace.
 func (r *run) store(ctx context.Context, key string, ttl time.Duration, v jsonval.Value, origin Origin, nested errorParts) {
-	if err := r.e.cachePut(ctx, key, r.clock.Now(), ttl, v, origin, nested); err != nil {
+	if err := r.e.cachePut(ctx, r.platform, key, r.clock.Now(), ttl, v, origin, nested); err != nil {
 		r.cacheWarning("the result cache failed to store a result: " + err.Error())
 	}
 }

@@ -58,7 +58,7 @@ from the client API findings of the
 | `transport.go` | The two origins, and the harness's handler (`Platform`) |
 | `executor.go` | `Executor`: a step executor that registers each invocation and applies the 501 policy |
 | `jobs.go` | The root lookup, the job reads, flow user state, the result polls and the restart route, and the forwarding of a remote job's reads |
-| `providers.go` | The resource and variable reads, a read's `job_id`, and the variable update |
+| `providers.go` | The resource and variable reads, a read's `job_id`, the variable update, and the routes sent to a real Windmill with remote reads |
 | `resources.go` | The writes of state |
 | `dispatch.go` | The dispatch routes, and the remote dispatch of a target not in the bundle |
 | `objects.go` | The object store's job helpers |
@@ -69,7 +69,7 @@ from the client API findings of the
 
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
-| `New`, `Config`, `Facade` | function, structs | Make a facade with its two origins; the host receives a `*Facade`, safe for concurrent use. `Config` holds the 501 policy (`Policy`), the largest TCP body (`MaxBody`, 512 MiB when zero), the `Recorded` and `Answered` callbacks, the services (`Platform`), and `ResultPollsForAllJobs`, off by default | `wl`, `wltest` |
+| `New`, `Config`, `Facade` | function, structs | Make a facade with its two origins; the host receives a `*Facade`, safe for concurrent use. `Config` holds the 501 policy (`Policy`), the largest TCP body (`MaxBody`, 512 MiB when zero), the largest reply body (`MaxReplyBody`, `harness.MaxPlatformBody` when zero), the `Recorded` and `Answered` callbacks, the services (`Platform`), and `ResultPollsForAllJobs`, off by default | `wl`, `wltest` |
 | `Facade.Close` | method | Release the origins; the listening one stops serving | `wl`, `wltest` |
 | `Facade.Executor` | method | A step executor that registers each invocation, applies the 501 policy and ends the registration when it settles | `wl`, `wltest` |
 | `Facade.Register`, `Session` (`Calls`, `End`, `Release`, `Unsupported`) | method, struct | One invocation's registration ([Attribution and transports](#attribution-and-transports)) | `Executor`; tests |
@@ -131,6 +131,15 @@ its place on both transports: `Bad gateway: windmill-lite: the handler of
 handler of <route> answered status <n>` for a status. The record keeps that status. The call stops
 counting as in flight however the handler ended, so the 501 policy never
 waits on a call that has failed.
+
+A reply whose body is longer than `Config.MaxReplyBody` gets a 502 in its
+place too: `Bad gateway: windmill-lite: the answer to <route> has <n>
+bytes, over the <max> that a step's reply carries`. A reply that does not
+fit in a message of the harness protocol is never sent, and the step would
+wait for it until its timeout. The bound is `harness.MaxPlatformBody` by
+default, the most that a message of the protocol's default size carries.
+A resource whose interpolation repeats a large value can pass it, though
+each value that it read fits.
 
 ## Routes served
 
@@ -203,7 +212,8 @@ routes answer `application/json` on success, and the platform's
 |---|---|---|
 | `getResourceValueInterpolated` | `GET /w/{ws}/resources/get_value_interpolated/{path}` | The interpolated value ([WA-12](../../../docs/semantics/client-api.md#wa-12)), with `$WM_*` strings literal unless `job_id` names a job. `allow_cache` is ignored. A path under `CUSTOM_INSTANCE_DB/` answers `401` before it is looked up, after the `job_id` check, because the caller holds a job's token |
 | `getResourceValue` | `GET /w/{ws}/resources/get_value/{path}` | The stored value, nothing resolved |
-| `existsResource`, `existsVariable` | `GET /w/{ws}/resources/exists/{path}`, `GET /w/{ws}/variables/exists/{path}` | `true` or `false` |
+| `existsResource`, `existsVariable` | `GET /w/{ws}/resources/exists/{path}`, `GET /w/{ws}/variables/exists/{path}` | `true` or `false`; with remote reads, a path that no local source holds gets the real Windmill's answer |
+| `listResource` | `GET /w/{ws}/resources/list` | With remote reads, the real Windmill's answer to the step's path and query; without them, `501` |
 | `getVariableValue` | `GET /w/{ws}/variables/get_value/{path}` | The value as a JSON string: a secret's plaintext through `Secrets` and the value resolvers ([WA-11](../../../docs/semantics/client-api.md#wa-11)). A secret that no secret service can reveal answers `500` with Windmill's one decryption text |
 | `updateVariable` | `POST /w/{ws}/variables/update/{path}` | `200` `text/plain; charset=utf-8` `variable <path> updated (npath: "<path>")`, with the path quoted with `"` and `\` escaped ([WA-11](../../../docs/semantics/client-api.md#wa-11)) |
 
@@ -395,6 +405,34 @@ what the bundle does not run
   caller's invocation does (`Caller`'s invocation context, from the
   executor), and carries its deadline. A call of an invocation that has
   already ended starts with its context ended, so nothing is sent.
+
+### Remote reads
+
+With `platform.Services.RemoteReads` set, a read that no local source
+answers goes to a real Windmill
+([remote reads](../../../docs/design/0007-platform-interface.md#remote-reads)):
+
+- **The reads** (`getResourceValueInterpolated`, `getResourceValue`,
+  `getVariableValue`) ask the services, which read the record there and
+  interpolate it here. Each answers as for a local value.
+- **The workspace** of a call's reads is its caller's, the one that the
+  facade checks the path against: the run's configured workspace, or else
+  the step's `WM_WORKSPACE`, which an `InvocationEnv` hook may set. The
+  record and the references inside it are read there, as the exists checks
+  and the listing go there (`platform.WithReadWorkspace`).
+- **Windmill's own error,** a 501 among them, is the step's answer: the
+  call's record does not mark it unsupported, and the 501 policy leaves it
+  alone.
+- **Sent as they are:** `listResource`, and `existsResource` or
+  `existsVariable` once the local sources answer `false`, go to
+  `ForwardRead` with the step's path and raw query. Windmill's status,
+  content type and body reach the step unchanged.
+- **The writes** (`updateVariable`, the state writes) stay local, and read
+  nothing there: a path that only the real Windmill holds answers 404, an
+  update of its secrecy alone included.
+- **The request ends with the step,** as a remote dispatch does: each of
+  these routes runs in the caller's invocation context, and an error is
+  the step's answer as text: `503`, `504` or `502`.
 
 ### Objects
 
@@ -649,6 +687,7 @@ The facade answers the services' errors as Windmill's API does
 | 501 | `Not implemented in windmill-lite: <METHOD> <route template>`, or a handler's reason after the route's name | A route that windmill-lite does not serve ([The 501 policy](#the-501-policy)) |
 | 501 | `dispatch target not in bundle: <target>` | A dispatch target that is not a root of the bundle, and that no remote dispatcher takes |
 | 502 | `Bad gateway: windmill-lite: the handler of <route> failed: <panic>`, or `… answered status <n>` | A handler panics or answers a status outside 200 to 599 |
+| 502 | `Bad gateway: windmill-lite: the answer to <route> has <n> bytes, over the <max> that a step's reply carries` | A reply longer than `MaxReplyBody` |
 | 413 | `Bad request: the request body exceeds windmill-lite's limit` | A TCP body larger than `MaxBody`; recorded nowhere |
 | 400 | `Bad request: the request body could not be read` | A TCP body that cannot be read; recorded nowhere |
 | 500 | `Internal: windmill-lite: no object store is configured` | An object route with no object store |
@@ -701,6 +740,9 @@ CI sets all three in its Go jobs
 | `workspace_test.go` | — | A job of another workspace: the job lookups when the registry's entry for an id changes between two lookups (`TestJobLookupsAgainstARegistrationChange`), and a job record listing the checked registration's state. A run that ends during a read; a step whose hook gives it another workspace's job id; a flow user state write's order of checks; a read's `job_id`; with `ResultPollsForAllJobs`, the result polls of another workspace's jobs (`TestResultPollsWorkspace`) |
 | `remote_test.go` | — | `TestRemoteDispatch`: dispatches that the bundle refuses, a hash's too, reach a fake remote dispatcher with the path's workspace and the write mark. Its answer, a forwarded 501 that is not unsupported, and its 503 reach the step; a target that it does not take keeps the 501, and a root never reaches it. `TestRemoteDispatchQuery`: the query arrives as sent, with an empty `tag`, a `scheduled_in_secs` of 0 and a repeated parameter |
 | | | `TestRemoteWithinInvocation`: a request ends with its invocation. `TestRemoteAfterInvocation`: a step whose invocation has ended sends nothing, and a request carries the invocation's deadline. `TestRemoteForward`: a remote job's five job routes go there with the step's path and query; no other id or workspace does |
+| `reads_test.go` | — | `TestRemoteReadRoutes`, with a fake remote reader: the reads of a remote record, and local paths never sent. The exists checks go only for a path that no local source holds, and the listing with its raw query. An update of a remote variable or resource, a secrecy-only one included, is a local 404 and reads nothing there; a state create goes to the store; an ended invocation's read starts ended. Without remote reads, the listing answers 501 |
+| | — | `TestRemoteReadsHookedWorkspace`: overlapping calls of a default and a hook-set workspace each read their own record and its references; the hooked caller's other workspace is refused before any read |
+| | — | `TestRemoteRead501`: Windmill's 501 for a record reaches the step and is not unsupported, while an unserved route is. `TestReplyBound`: an interpolated resource that repeats a value past a reduced `MaxReplyBody` is a bounded 502, and the raw read that fits answers |
 | `jobreads_test.go` | — | `TestJobReadRoutes`: the job reads of a live run's jobs, a UUID in upper case, the 404 texts, the framework's `400`, and the 501 of an ended run's job while the root lookup still answers. `TestUnservedJobRoutes`: the `jobs_u` routes that stay unserved |
 | `providers_test.go` | — | The resource and variable reads on both transports; a facade with no services; a read's `job_id` (`TestReadWithAJobID`); the variable update and its refusals (`TestVariableUpdate`); a run's own providers next to the facade's (`TestCallerPlatform`) |
 | `resources_test.go` | — | The writes of state against the oracle's recording of `client-api/state` (`TestStateRoutes`, `TestStateValuesAndPaths`); the writes that answer 501 and the 422s (`TestStateWriteRefusals`); no store (`TestStateWritesWithoutAStore`); a failing store's 500 and warning (`TestStoreFailureAnswers`) |

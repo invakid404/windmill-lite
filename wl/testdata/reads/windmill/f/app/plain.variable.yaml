@@ -1,0 +1,3 @@
+value: from the bundle
+is_secret: false
+description: The sync folder's copy, which a runtime with remote reads never reads

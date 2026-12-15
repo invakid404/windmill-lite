@@ -50,3 +50,22 @@ func ExampleRemoteWindmill() {
 	}
 	defer rt.Close()
 }
+
+// This example is the one in the README's Remote reads section: a runtime
+// that reads on a real Windmill, in its workspace prod, each resource and
+// variable that no local source holds. go test compiles it and does not
+// run it.
+func ExampleRemoteWindmill_reads() {
+	rt, err := wl.Open("fixture.wlb", wl.Options{
+		Identity: wl.Identity{Workspace: "prod"},
+		RemoteWindmill: &wl.RemoteWindmill{
+			URL:   "https://windmill.example.com",
+			Token: os.Getenv("WINDMILL_TOKEN"),
+			Reads: true,
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rt.Close()
+}

@@ -169,7 +169,58 @@ func (v runView) JobRecord(j platform.Job) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return v.record(j.ID, states, hasStates)
+	rec, err := v.record(j.ID, states, hasStates)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := pollState(rec); err == nil && st.Completed {
+		rec = v.masked(j.ID, rec, "/result", st.Success)
+	}
+	return rec, nil
+}
+
+// masked is text, the record of the job id (with at "/result") or its
+// polled result (at ""), with Config.MaskDispatched applied to the parts
+// of the job's result that are errors when a step dispatched the run
+// locally, as the dispatcher masks the run's own result: the whole result
+// of a job that failed, and of a flow job that succeeded with an error,
+// such as a tolerated failure of its last module; else the errors inside
+// a flow job's result. That holds for the run's own flow job
+// (Trace.ResultOrigin, Trace.ResultErrors) and for each nested flow job
+// that has ended (its flowEnd). The run's secrets are its own, which the
+// run that dispatched it does not know.
+func (v runView) masked(id string, text []byte, at string, success bool) []byte {
+	r := v.r
+	if !r.dispatched || r.e.maskDispatched == nil {
+		return text
+	}
+	var errs []string
+	if !success {
+		errs = []string{at}
+	} else {
+		r.mu.Lock()
+		if ref, err := r.lookupJob(id); err == nil && ref.idx < 0 {
+			origin, parts := OriginNone, []string(nil)
+			switch {
+			case ref.fr == r.root:
+				origin, parts = r.trace.ResultOrigin, r.trace.ResultErrors
+			case ref.end != nil:
+				origin, parts = ref.end.origin, ref.end.nested.pointers()
+			}
+			if origin != OriginNone {
+				errs = []string{at}
+			} else {
+				for _, p := range parts {
+					errs = append(errs, at+p)
+				}
+			}
+		}
+		r.mu.Unlock()
+	}
+	if len(errs) == 0 {
+		return text
+	}
+	return r.e.maskDispatched(r.platform, jsonval.FromProducer(text), errs).Producer()
 }
 
 // record renders the record of the job id names, with the flow user state
@@ -211,25 +262,34 @@ func (v runView) JobPoll(j platform.Job) (platform.JobResult, error) {
 	if err != nil || !st.Completed {
 		return st, err
 	}
+	if st.Result, err = v.stored(id, st.Result); err != nil {
+		return platform.JobResult{}, err
+	}
+	st.Result = v.masked(id, st.Result, "", st.Success)
+	return st, nil
+}
+
+// stored is the whole stored result of the completed job id, in jsonb's
+// text output, or result, the record's, for a flow job with no end.
+func (v runView) stored(id string, result json.RawMessage) (json.RawMessage, error) {
 	r := v.r
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ref, err := r.lookupJob(id)
 	if err != nil {
-		return platform.JobResult{}, err
+		return nil, err
 	}
 	if ref.idx >= 0 {
-		st.Result = databaseText(recordText(r.trace.Steps[ref.idx].Result))
-		return st, nil
+		return databaseText(recordText(r.trace.Steps[ref.idx].Result)), nil
 	}
 	end := ref.end
 	if ref.fr == r.root {
 		end = r.rootEnd
 	}
 	if end != nil {
-		st.Result = databaseText(recordText(end.result))
+		return databaseText(recordText(end.result)), nil
 	}
-	return st, nil
+	return result, nil
 }
 
 // pollState reads the result polls' state of a job from its record: a

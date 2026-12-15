@@ -14,6 +14,7 @@ import (
 	"github.com/invakid404/windmill-lite/internal/engine"
 	"github.com/invakid404/windmill-lite/internal/harness"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
+	"github.com/invakid404/windmill-lite/internal/platform"
 )
 
 // The masking of a runtime's secret harness entries (EnvValue.Secret) in
@@ -23,6 +24,40 @@ import (
 // plugin's run-end answer. The harness
 // processes' own output is masked in internal/harness (harness.Secrets).
 // Every function here returns its input unchanged when secrets is nil.
+
+// runSecrets are the secrets that one run masks: the runtime's
+// (Runtime.secrets), and the plaintext of each secret variable that the run
+// read from the real Windmill (RemoteWindmill.Reads), which only the run
+// knows and the host never gave. A read can add one at any time, so each
+// use takes them as of then (get).
+type runSecrets struct {
+	rt       *Runtime
+	services *platform.Services
+
+	mu     sync.Mutex
+	remote int
+	all    *harness.Secrets
+}
+
+// runSecrets returns the secrets of the run whose services are s.
+func (rt *Runtime) runSecrets(s *platform.Services) *runSecrets {
+	return &runSecrets{rt: rt, services: s}
+}
+
+// get returns the run's secrets as of now: the runtime's, until the run
+// reads a secret from the real Windmill.
+func (r *runSecrets) get() *harness.Secrets {
+	remote := r.services.RemoteSecrets()
+	if len(remote) == 0 {
+		return r.rt.secrets
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.all == nil || len(remote) != r.remote {
+		r.all, r.remote = harness.NewSecrets(append(slices.Clone(r.rt.secretValues), remote...)), len(remote)
+	}
+	return r.all
+}
 
 // maskTrace returns a copy of t whose values, warnings, platform calls and
 // latched error have each secret masked, or t itself when secrets is nil.
@@ -351,12 +386,48 @@ func maskErrorParts(secrets *harness.Secrets, t *Trace, result jsonval.Value) js
 	// round changes nothing or a bound on the rounds masks the errors whole,
 	// so what the host gets is masked either way, but for a secret that the
 	// mask's own text holds (harness.Secrets.MaskJSON).
+	return maskAt(secrets, result, pointers)
+}
+
+// maskAt returns result with each secret masked in the parts of it that
+// pointers point at, "" for the whole result (harness.Secrets.MaskJSONAt),
+// or result itself when that changes nothing.
+func maskAt(secrets *harness.Secrets, result jsonval.Value, pointers []string) jsonval.Value {
 	text := result.Producer()
 	masked := secrets.MaskJSONAt(text, pointers)
 	if bytes.Equal(masked, text) {
 		return result
 	}
 	return jsonval.FromProducer(masked)
+}
+
+// maskDispatched returns result, the result of a run that a step
+// dispatched locally, whose services are p, with each secret that the run
+// read from the real Windmill masked in the parts of it that errs points
+// at (engine.Config.MaskDispatched). The dispatching run masks its own
+// secrets in what it shows, but does not know these: without this, an
+// error of the dispatched run that quotes one would reach the dispatching
+// step, through its result polls and job reads, and the trace. The other
+// parts, the host's data, stay as they are, as in a run's requested
+// result (maskErrorParts).
+func maskDispatched(p *platform.Services, result jsonval.Value, errs []string) jsonval.Value {
+	remote := p.RemoteSecrets()
+	if len(remote) == 0 {
+		return result
+	}
+	return maskAt(harness.NewSecrets(remote), result, errs)
+}
+
+// cacheable reports whether a job's result may go into the result cache
+// (engine.Config.Cacheable): not when it holds a secret that the run whose
+// services are p read from the real Windmill, raw or in the forms that
+// Secrets masks. That run masks it, but a later run that the cache
+// answers, of this runtime or of another that shares the cache
+// (Options.Results), never reads it, so would not mask it. The job runs
+// again next time instead.
+func cacheable(p *platform.Services, stored json.RawMessage) bool {
+	remote := p.RemoteSecrets()
+	return len(remote) == 0 || !harness.NewSecrets(remote).HoldsJSON(stored)
 }
 
 // maskedError is an error whose text has the runtime's secrets masked.

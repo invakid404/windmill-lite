@@ -11,9 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -90,6 +92,9 @@ func newRemoteStandIn(t *testing.T, id string) *remoteStandIn {
 			reply(200, "application/json", `{"x":1}`)
 		case strings.Contains(p, "/jobs_u/get_root_job_id/"):
 			reply(200, "application/json", `"`+id+`"`)
+		case r.Method == "GET" && strings.Contains(p, "/variables/get/f/app/"):
+			ws, path, _ := strings.Cut(strings.TrimPrefix(p, "/api/w/"), "/variables/get/")
+			reply(200, "application/json", fmt.Sprintf(`{"workspace_id":%q,"path":%q,"value":"from the real Windmill","is_secret":false}`, ws, path))
 		default:
 			reply(404, "text/plain", "not found")
 		}
@@ -158,15 +163,23 @@ func windmillClient(t *testing.T) string {
 // node_modules, from which the build inlines it.
 func buildRemoteHostBundle(t *testing.T, bun, client string) string {
 	t.Helper()
+	return buildClientFixture(t, bun, client, remoteDir, "f/rt/cb")
+}
+
+// buildClientFixture builds the sync folder of the fixture at dir for this
+// binary's engine version, with the stock client copied into the
+// node_modules of the codebase at the slash-separated path codebase.
+func buildClientFixture(t *testing.T, bun, client, dir, codebase string) string {
+	t.Helper()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	folder := filepath.Join(t.TempDir(), "windmill")
-	if err := os.CopyFS(folder, os.DirFS(filepath.Join(remoteDir, "windmill"))); err != nil {
+	if err := os.CopyFS(folder, os.DirFS(filepath.Join(dir, "windmill"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(filepath.Join(folder, "f", "rt", "cb", "node_modules"), os.DirFS(filepath.Join(client, "node_modules"))); err != nil {
+	if err := os.CopyFS(filepath.Join(folder, filepath.FromSlash(codebase), "node_modules"), os.DirFS(filepath.Join(client, "node_modules"))); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "bundle")
@@ -182,6 +195,109 @@ func buildRemoteHostBundle(t *testing.T, bun, client string) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// TestHostRemoteReads is the host-mode acceptance test of remote reads: the
+// compiled test host connects with the SDK's remoteWindmill and reads, and
+// the flow f/rd/main of wl's fixture wl/testdata/reads reads through the
+// stock client, a $res: argument and a native step's fetch. A stand-in for
+// the real Windmill answers in the host identity's workspace: each path is
+// read there once, with the token; the bundle's own copies are not read,
+// the listing goes with its query, an update stays local; the stock
+// client's listing and setState get the real answers' shapes; the run
+// lists D26.
+// It needs WL_BUN and WL_WINDMILL_CLIENT.
+func TestHostRemoteReads(t *testing.T) {
+	host := compiledHost(t)
+	client := windmillClient(t)
+	bundlePath := buildClientFixture(t, os.Getenv("WL_BUN"), client, "../../wl/testdata/reads", "f/rd/cb")
+	const token = "wm-host-reads-s3cr3t"
+	var mu sync.Mutex
+	var seen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The stock client's listing spells its query in its own order.
+		q, _ := url.ParseQuery(r.URL.RawQuery)
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.EscapedPath()+"?"+q.Encode()+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch p := r.URL.Path; {
+		case p == "/api/w/acme/resources/get/f/app/db":
+			io.WriteString(w, `{"workspace_id":"acme","path":"f/app/db","resource_type":"postgresql","value":{"host":"db.remote","password":"$var:f/app/pw"},"is_oauth":false}`)
+		case p == "/api/w/acme/variables/get/f/app/pw":
+			io.WriteString(w, `{"workspace_id":"acme","path":"f/app/pw","value":"pw-remote","is_secret":true}`)
+		case p == "/api/w/acme/variables/get/f/app/plain":
+			io.WriteString(w, `{"workspace_id":"acme","path":"f/app/plain","value":"from the real Windmill","is_secret":false}`)
+		case p == "/api/w/acme/resources/list":
+			io.WriteString(w, `[{"path":"f/app/db","resource_type":"postgresql"}]`)
+		case strings.HasPrefix(p, "/api/w/acme/resources/exists/"), strings.HasPrefix(p, "/api/w/acme/variables/exists/"):
+			io.WriteString(w, strconv.FormatBool(p == "/api/w/acme/resources/exists/f/app/db"))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	opt, _ := json.Marshal(map[string]any{"url": server.URL, "token": token, "reads": true})
+	s := superviseHost(t, []string{host}, bundlePath, 30000, "WL_REMOTE_WINDMILL="+string(opt), `WL_IDENTITY={"workspace":"acme"}`)
+	r, err := s.post("/run", map[string]any{"path": "f/rd/main", "args": map[string]any{}, "deadlineMs": 60000})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, s.gen(0).log())
+	}
+	var got struct {
+		Client struct {
+			First struct{ Host, Password string }
+			Plain string
+			Env   struct {
+				Size  int
+				Token bool
+			}
+		}
+		Stock struct {
+			List         json.RawMessage
+			Fresh        json.RawMessage
+			HeldRemotely string
+		}
+		Raw, Update struct{ Status int }
+	}
+	if r.Status != "success" || json.Unmarshal(r.Result, &got) != nil {
+		t.Fatalf("%+v\n%s", r, s.gen(0).log())
+	}
+	if got.Client.First.Host != "db.remote" || got.Client.First.Password != "pw-remote" || got.Client.Plain != "from the real Windmill" || got.Raw.Status != 200 || got.Update.Status != 404 {
+		t.Errorf("the run read %s", r.Result)
+	}
+	// The stock client's own listing gets the array; its setState creates
+	// a state that no source holds locally, and fails on one that only the
+	// real Windmill holds.
+	var list, wantList any
+	json.Unmarshal(got.Stock.List, &list)
+	json.Unmarshal([]byte(`[{"path":"f/app/db","resource_type":"postgresql"}]`), &wantList)
+	if !jsonValuesEqual(list, wantList) || string(got.Stock.Fresh) != "1" || got.Stock.HeldRemotely == "no error" {
+		t.Errorf("the stock client's listing and states %+v", got.Stock)
+	}
+	if !slices.Contains(r.Deviations, "D26") || slices.Contains(r.Deviations, "D25") {
+		t.Errorf("the deviations %v, want D26 and not D25", r.Deviations)
+	}
+	if got.Client.Env.Size == 0 || got.Client.Env.Token || bytes.Contains(r.Result, []byte(token)) {
+		t.Errorf("a step's environment %+v, or the result holds the token", got.Client.Env)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"GET /api/w/acme/resources/get/f/app/db? Bearer " + token,
+		"GET /api/w/acme/resources/list?page=2&per_page=1&resource_type=postgresql Bearer " + token,
+		"GET /api/w/acme/resources/list?page=2&per_page=1&resource_type=postgresql Bearer " + token,
+		"GET /api/w/acme/resources/exists/f/app/db? Bearer " + token,
+		"GET /api/w/acme/resources/exists/f/app/db? Bearer " + token,
+		"GET /api/w/acme/resources/exists/f/app/fresh? Bearer " + token,
+		"GET /api/w/acme/variables/exists/f/app/none? Bearer " + token,
+		"GET /api/w/acme/variables/get/f/app/plain? Bearer " + token,
+		"GET /api/w/acme/variables/get/f/app/pw? Bearer " + token,
+	}
+	slices.Sort(seen)
+	slices.Sort(want)
+	if !slices.Equal(seen, want) {
+		t.Errorf("the stand-in saw\n%q\nwant\n%q", seen, want)
+	}
 }
 
 // TestRemoteFlags checks the remote dispatch flags of run and host: the
@@ -218,6 +334,11 @@ func TestRemoteFlags(t *testing.T) {
 	if got, err := parse().options(); got != nil || err != nil {
 		t.Errorf("no flags: %+v, %v", got, err)
 	}
+	// Reads alone, without a target pattern.
+	t.Setenv(remoteTokenEnv, token)
+	if got, err := parse("-remote-windmill", "https://w.example", "-remote-windmill-reads").options(); err != nil || !got.Reads || len(got.DispatchTargets) != 0 || got.Token != token {
+		t.Errorf("reads: %+v, %v", got, err)
+	}
 	for _, c := range []struct {
 		args []string
 		text string
@@ -225,6 +346,7 @@ func TestRemoteFlags(t *testing.T) {
 		{[]string{"-remote-windmill", "https://w.example", "-remote-windmill-target", "*"}, remoteTokenEnv + " is not set"},
 		{[]string{"-remote-windmill-target", "*"}, "need -remote-windmill"},
 		{[]string{"-remote-windmill-timeout", "1s"}, "need -remote-windmill"},
+		{[]string{"-remote-windmill-reads"}, "need -remote-windmill"},
 		{[]string{"-remote-windmill", "https://w.example", "-remote-windmill-token-env", ""}, "-remote-windmill-token-env: empty"},
 	} {
 		if _, err := parse(c.args...).options(); err == nil || !strings.Contains(err.Error(), c.text) {
@@ -470,9 +592,28 @@ func TestPluginRemoteWindmill(t *testing.T) {
 		}
 	}
 	cfg = pluginConfigOf(t, bun, out)
-	cfg["remote_windmill"] = map[string]any{"url": server.URL, "token_env": env, "dispatch_targets": []string{"*"}, "reads": true}
-	if code, stderr := startRefused(t, cfg, env+"="+inline); code != 1 || !strings.Contains(stderr, "reads") {
+	cfg["remote_windmill"] = map[string]any{"url": server.URL, "token_env": env, "dispatch_targets": []string{"*"}, "writes": true}
+	if code, stderr := startRefused(t, cfg, env+"="+inline); code != 1 || !strings.Contains(stderr, "writes") {
 		t.Errorf("an unknown field: exit %d, stderr %q", code, stderr)
+	}
+
+	// reads, without dispatch_targets: a variable that no local source
+	// holds is the real Windmill's, and no dispatch goes there.
+	cfg = pluginConfigOf(t, bun, out)
+	cfg["remote_windmill"] = map[string]any{"url": server.URL, "token_env": env, "reads": true}
+	reads := launchPlugin(t, cfg, env+"="+token)
+	server.take()
+	res = reads.mustRun(t, &plugin.RunRequest{Path: "f/opt/variable", Args: []byte(`{"path":"f/app/v"}`)})
+	if res.GetStatus() != "success" || string(res.GetResult()) != `{"body":"\"from the real Windmill\"","status":200}` || !slices.Contains(res.GetDeviations(), "D26") || slices.Contains(res.GetDeviations(), "D25") {
+		t.Errorf("a remote read: %s %s, deviations %v", res.GetStatus(), res.GetResult(), res.GetDeviations())
+	}
+	checkSeen(t, server.take(), []remoteRequest{{Method: "GET", Path: "/api/w/windmill-lite/variables/get/f/app/v"}}, id, token)
+	res = reads.mustRun(t, &plugin.RunRequest{Path: "f/opt/remote", Args: []byte(`{"path":"f/remote/x"}`)})
+	if res.GetStatus() != "failure" || !strings.Contains(string(res.GetResult()), "dispatch target not in bundle: f/remote/x") {
+		t.Errorf("a dispatch with reads alone: %s %s", res.GetStatus(), res.GetResult())
+	}
+	if seen := server.take(); len(seen) != 0 {
+		t.Errorf("the stand-in saw %+v", seen)
 	}
 	// wl.Open refuses these, so the start fails after go-plugin's handshake.
 	for _, c := range []struct {

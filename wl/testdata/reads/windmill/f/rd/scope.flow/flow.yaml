@@ -1,0 +1,22 @@
+summary: Reads f/app/db in a step, in a run that a step dispatches locally, and in a step again
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rd/quiet
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
+    - id: b
+      value:
+        type: script
+        path: f/rd/cb/dispatch
+        input_transforms:
+          prev: {type: javascript, expr: results.a.hosts}
+    - id: c
+      value:
+        type: script
+        path: f/rd/quiet
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
+          prev: {type: javascript, expr: results.b.hosts}

@@ -1,0 +1,26 @@
+summary: Two steps whose results the cache may keep, the first of which returns the password of f/app/db
+value:
+  modules:
+    - id: a
+      cache_ttl: 600
+      value:
+        type: rawscript
+        language: bun
+        content: "export async function main(db: { password: string }) { return db.password; }"
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
+    - id: b
+      cache_ttl: 600
+      value:
+        type: rawscript
+        language: bun
+        content: "export async function main(db: { host: string }) { return db.host; }"
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
+    - id: c
+      value:
+        type: rawscript
+        language: bun
+        content: "export async function main(host: string) { return { host }; }"
+        input_transforms:
+          host: {type: javascript, expr: results.b}

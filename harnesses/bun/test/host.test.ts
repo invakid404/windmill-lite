@@ -497,7 +497,8 @@ test("resourceStore passes the store to the engine, the Redis URL in its environ
 });
 
 // remoteWindmill: the engine is started with -remote-windmill and the URL,
-// a -remote-windmill-target flag for each pattern, in their order, and
+// a -remote-windmill-target flag for each pattern, in their order,
+// -remote-windmill-reads when reads is true, with or without patterns, and
 // -remote-windmill-timeout when timeoutMs is given, and without any of
 // them when the option is left out. The token reaches the engine's
 // environment as WL_REMOTE_WINDMILL_TOKEN, never its arguments, beside a
@@ -532,6 +533,15 @@ test("remoteWindmill passes the real Windmill to the engine, the token in its en
       [
         { remoteWindmill: { url, token, dispatchTargets: ["u/me/x"], timeoutMs: 1500 } },
         ["-remote-windmill", url, "-remote-windmill-target", "u/me/x", "-remote-windmill-timeout", "1500ms"],
+      ],
+      [{ remoteWindmill: { url, token, reads: true } }, ["-remote-windmill", url, "-remote-windmill-reads"]],
+      [
+        { remoteWindmill: { url, token, dispatchTargets: ["f/a/*"], reads: true } },
+        ["-remote-windmill", url, "-remote-windmill-target", "f/a/*", "-remote-windmill-reads"],
+      ],
+      [
+        { remoteWindmill: { url, token, dispatchTargets: ["f/a/*"], reads: false } },
+        ["-remote-windmill", url, "-remote-windmill-target", "f/a/*"],
       ],
       [{}, []],
     ] as [Partial<ConnectOptions>, string[]][]) {
@@ -581,6 +591,10 @@ test("remoteWindmill passes the real Windmill to the engine, the token in its en
       { url, token: marker, dispatchTargets: ["*"], timeoutMs: -1 },
       { url, token: marker, dispatchTargets: ["*"], timeoutMs: 1.5 },
       { url, token: marker, dispatchTargets: ["*"], timeoutMs: "1000" },
+      { url, token: marker, reads: false },
+      { url, token: marker, dispatchTargets: [], reads: false },
+      { url, token: marker, reads: "true" },
+      { url, token: marker, dispatchTargets: ["*"], reads: 1 },
     ]) {
       rmSync(file, { force: true });
       let message = "";

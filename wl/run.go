@@ -496,13 +496,18 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 		}
 		defer rt.exec.end(id)
 		ctx = calls.reportStoreFailures(ctx)
-		req := engine.ScriptRequest{ID: id, Path: path, Args: jsonval.FromProducer(args), Around: rt.aroundAt(), Host: opts.Identity.host(), Platform: rt.workspaceServices(nil, opts.Identity),
+		req := engine.ScriptRequest{ID: id, Path: path, Args: jsonval.FromProducer(args), Around: rt.aroundAt(), Host: opts.Identity.host(),
 			MaxHeldBytes: opts.Limits.MaxHeldBytes, Bytes: opts.Limits.Bytes, ByteTotal: rt.byteTotal}
 		p, settled, unpin, err := rt.pin(id, opts.Pin, settled)
 		if err != nil {
 			return nil, err
 		}
 		defer unpin()
+		// The script reads the host plugin's resources and variables, as a
+		// flow run does, through a binding of its own.
+		bind := &runBinding{id: id, pin: p}
+		req.Platform, req.Started = rt.workspaceServices(rt.detachedServices(bind), opts.Identity), bind.started
+		secrets := rt.runSecrets(req.Platform)
 		ctx = harness.WithPin(ctx, p)
 		ctx, _, settled = withRunData(ctx, id, data, settled)
 		var s *engine.RunSettlement
@@ -519,11 +524,12 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 			rt.forgetPin(p)
 			return nil, err
 		}
-		out := &Result{ID: res.ID, Status: StatusSuccess, Result: storedText(res.Result), Warnings: maskWarnings(rt.secrets, calls.warned()), Started: sent.sent()}
+		out := &Result{ID: res.ID, Status: StatusSuccess, Result: storedText(res.Result), Warnings: maskWarnings(secrets.get(), calls.warned()), Started: sent.sent()}
 		switch {
 		case res.Latched != nil:
-			// Its step latched the run (H5): wl.latch, or a failed around.
-			out.Status, out.Result, out.Latched = StatusLatched, nil, maskError(rt.secrets, res.Latched)
+			// Its step latched the run (H5): wl.latch, a failed around or
+			// a provider's failure.
+			out.Status, out.Result, out.Latched = StatusLatched, nil, maskError(secrets.get(), res.Latched)
 		case res.Failed && ctx.Err() != nil:
 			// The script failed because the run's context ended (FX-38).
 			out.Status, out.CancelCause = StatusCanceled, engine.CancelCauseOf(ctx)
@@ -532,7 +538,7 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 		}
 		if res.Failed {
 			// A failed script returns its error value, an error text.
-			out.Result = storedText(maskValue(rt.secrets, res.Result))
+			out.Result = storedText(maskValue(secrets.get(), res.Result))
 		}
 		// The run settles once its outcome is decided: in host mode the
 		// settlement's callback releases the run's hard deadline, which
@@ -581,9 +587,6 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 	}
 	defer unpin()
 	ctx = harness.WithPin(ctx, p)
-	if h != nil {
-		h.pin, h.secrets = p, rt.secrets
-	}
 	var services *platform.Services
 	bind := &runBinding{id: id, pin: p}
 	if opts.Platform != nil || rt.answersPlatform() || rt.readCache || bp.answersPlatform() {
@@ -592,7 +595,11 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 			return nil, err
 		}
 	}
-	services = rt.workspaceServices(services, opts.Identity)
+	services = rt.workspaceServices(rt.ownServices(services), opts.Identity)
+	secrets := rt.runSecrets(services)
+	if h != nil {
+		h.pin, h.secrets = p, secrets.get
+	}
 	req := engine.RunRequest{ID: id, Path: path, Args: jsonval.FromProducer(args), Seed: opts.Seed, Platform: services, Host: opts.Identity.host(),
 		PreWriteDeadline: opts.PreWriteDeadline, Clock: opts.Clock, Jitter: opts.Jitter, Around: rt.aroundAt(), Started: bind.started,
 		Limits: engine.RunLimits{MaxInFlight: opts.Limits.MaxInFlight, MaxHeldBytes: opts.Limits.MaxHeldBytes, Bytes: opts.Limits.Bytes, ByteTotal: rt.byteTotal}}
@@ -605,8 +612,11 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 	if rt.capped {
 		req.Deviations = append(req.Deviations, "D15")
 	}
-	if rt.remote != nil {
+	if rt.remote != nil && rt.remote.Dispatches() {
 		req.Deviations = append(req.Deviations, "D25")
+	}
+	if rt.services.RemoteReads != nil {
+		req.Deviations = append(req.Deviations, "D26")
 	}
 	switch {
 	case h != nil && extra != nil:
@@ -638,13 +648,14 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 	}
 	tr.Warnings = append(tr.Warnings, calls.warned()...)
 	// The requested result is the run's; its copy in the trace, like the
-	// rest of what leaves the engine, has the runtime's secrets masked.
-	masked := maskTrace(rt.secrets, tr)
+	// rest of what leaves the engine, has the run's secrets masked.
+	masking := secrets.get()
+	masked := maskTrace(masking, tr)
 	// The result is the host's data, but for the errors in it, which are
 	// error texts: the result itself when it is a step's error, of a run
 	// that failed or of a flow that carried on past it, or a part of it,
 	// such as a tolerated branch's error in a branchall's array.
-	result := maskErrorParts(rt.secrets, tr, tr.Result)
+	result := maskErrorParts(masking, tr, tr.Result)
 	return &Result{
 		ID:             tr.RunID,
 		Status:         string(tr.Status),
@@ -655,7 +666,7 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 		Latched:        masked.Latched,
 		CancelCause:    tr.CancelCause,
 		// The answer is data that the host plugin's process produced.
-		Answer: maskAnswer(rt.secrets, answer.get()),
+		Answer: maskAnswer(masking, answer.get()),
 	}, nil
 }
 
@@ -696,6 +707,17 @@ func (rt *Runtime) workspaceServices(services *platform.Services, id Identity) *
 		services = rt.services.WithProviders(platform.Providers{})
 	}
 	services.Workspace = id.Workspace
+	return services
+}
+
+// ownServices returns services, or, when they are nil and the runtime has
+// remote reads, services of the run's own, so that the run keeps one
+// record lookup of each path on the real Windmill
+// (platform.Services.WithProviders).
+func (rt *Runtime) ownServices(services *platform.Services) *platform.Services {
+	if services == nil && rt.services.RemoteReads != nil {
+		return rt.services.WithProviders(platform.Providers{})
+	}
 	return services
 }
 

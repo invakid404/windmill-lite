@@ -1,0 +1,9 @@
+summary: Reads through the stock client and a worker argument, in one step
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rd/cb/read
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
