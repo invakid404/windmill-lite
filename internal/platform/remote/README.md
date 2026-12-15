@@ -166,17 +166,20 @@ answers as text with their status.
   the route included: as it is, as it reads inside a JSON string, and
   escaped in a URL.
 
-**What counts as sent.** A request may have been sent once the client has
-a connection to the real Windmill (`httptrace`'s `GotConn`), or an
-answer: a write that fails part way may have reached Windmill. From then
-on, the request's `Dispatch.Mutated` is called, once, and a failure is a
-504. Before then, nothing reached Windmill, and a failure is a 503.
+**What counts as sent.** It depends on the client.
 
-Only Go's `*http.Transport`, the dispatcher's own included, reports its
-connection. Any other transport of a host's client reports nothing. So a
-failure once that transport has the request is a 504 and calls `Mutated`,
-unless its error shows a failure to connect: a dial, a name that does not
-resolve, a proxy's `CONNECT`, or a TLS certificate refused.
+- **The dispatcher's own client.** A request may have been sent once the
+  client has a connection to the real Windmill (`httptrace`'s `GotConn`),
+  or an answer: a write that fails part way may have reached Windmill.
+  From then on, the request's `Dispatch.Mutated` is called, once, and a
+  failure is a 504. Before then, nothing reached Windmill, and a failure
+  is a 503.
+- **A host's client (`Config.Client`).** The dispatcher cannot tell when
+  it sends a request. Its transport may hand the request on, as an
+  `*http.Transport` does for a scheme registered with `RegisterProtocol`,
+  and may send it before it reports anything. So `Mutated` is called
+  before the client gets the request, and any failure is a 504; a run
+  canceled while the client holds a dispatch reports `MayHaveMutated`.
 
 **Timeouts.** Each request, from its start to the end of its answer's
 body, has `Config.Timeout`, 30 s by default, and the facade ends it with
@@ -188,7 +191,7 @@ the step's invocation as well.
 |---|---|---|
 | Is a dispatch retried? | Never, by the dispatcher or its transport, a bodyless one included | A run request is not idempotent: a retry could start the job twice |
 | Which query parameters go there? | Those that the local dispatch reads, as sent | A parameter that the local dispatch ignores, such as a retry policy, would make the real Windmill's run differ from a local one |
-| Is a failure through a transport that reports nothing unknown? | Yes, unless its error is a failure to connect | Only a transport that reports its connection can show that nothing was sent |
+| When may a dispatch through a host's client have been sent? | From the moment the client has it: `Mutated` is called before, and any failure is a 504 | Only the dispatcher's own transport reports reliably when a request leaves. A host's transport may send it first and report later, or never, and the run may end in between |
 | When is an outcome unknown? | From the moment a connection is in hand | A partial write can still start the job; only a failure before any byte goes is known to have changed nothing |
 | May an answer that holds the token reach the step? | No: it is a 502 | The token is the host's; steps never see it. Masking it in the body would change Windmill's answer, so the answer is refused instead |
 | How are the remembered jobs bounded? | In each workspace scope, and in all | One busy tenant's dispatches must not make another's jobs unknown, and memory stays bounded |
@@ -206,7 +209,7 @@ server stands in for the real Windmill.
 | `TestDispatchRequest` | The method, the escaped path, the body byte for byte, the token and the content type. The tag and schedule, and each kind of link removed or kept, in each spelling of a UUID. The step's query as sent, an empty tag and a zero schedule included. An error answer passed through; `Mutated` called once |
 | `TestTargets` | `Matches` on each form of pattern; a target that no pattern matches sends nothing |
 | `TestChecks` | `CheckTarget` and `CheckURL`, and that a refusal never repeats the value |
-| `TestDispatchFailures` | 503, with nothing sent and no `Mutated`: no server, and a call that had ended. 504, with `Mutated`: a dropped connection, a write that fails part way, a timeout and the step's end. One request only; no token or URL in the text |
+| `TestDispatchFailures` | 503, with nothing sent and no `Mutated`: no server, and a call that had ended, a host's client never called included. 504, with `Mutated`: a dropped connection, a write that fails part way, a timeout and the step's end. Through a host's client, `Mutated` comes before the transport has the request and once only, and every failure is a 504, through Go's transport with a registered protocol too. No token or URL in the text |
 | `TestTokenInAnswer` | An answer that holds the token, in its body, its content type or a JSON string, is a 502 that does not, for a dispatch and a forwarded read |
 | `TestAnswerLimit` | An answer of the bound comes through, one byte more is the 502, a long content type fails, and the default bound is `harness.MaxPlatformBody` |
 | `TestSingleAttemptRefusedStream` | Against an HTTP/2 server that refuses each connection's first stream: a nil-body request is sent again (the control), and a bodyless dispatch is sent once and is a 504 |

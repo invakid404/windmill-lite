@@ -333,7 +333,58 @@ func TestRemoteDispatch(t *testing.T) {
 			}
 		})
 	}
+
+	// A host's client that has the dispatch and has not answered when the
+	// run is canceled: the run that comes back may have mutated, though
+	// the client has not returned yet.
+	t.Run("canceled while a supplied client holds the dispatch", func(t *testing.T) {
+		got, release := make(chan struct{}), make(chan struct{})
+		var gotOnce, releaseOnce sync.Once
+		client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			gotOnce.Do(func() { close(got) })
+			<-release
+			return nil, io.ErrUnexpectedEOF
+		})}
+		rt, err := Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, ModuleState: ModuleStateWarm,
+			RemoteWindmill: &RemoteWindmill{URL: closed, Token: cases.Token, DispatchTargets: []string{"*"}, HTTPClient: client}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Close()
+		defer releaseOnce.Do(func() { close(release) })
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan *Result, 1)
+		go func() {
+			res, err := rt.Run(ctx, "f/rt/native", json.RawMessage(`{"target":"f/remote/script"}`), RunOptions{})
+			if err != nil {
+				t.Error(err)
+			}
+			done <- res
+		}()
+		select {
+		case <-got:
+		case <-time.After(time.Minute):
+			t.Fatal("the client never got the dispatch")
+		}
+		cancel()
+		var res *Result
+		select {
+		case res = <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("the canceled run did not end while the client held the dispatch")
+		}
+		if res == nil || res.Status != StatusCanceled || !res.MayHaveMutated {
+			t.Fatalf("the canceled run: %+v; want canceled, MayHaveMutated", res)
+		}
+		releaseOnce.Do(func() { close(release) })
+	})
 }
+
+// transportFunc is a function as an HTTP transport.
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // resultText is res as text for a test to search: its result, warnings,
 // latched error, answer and trace (traceJSON), which json.Marshal of a

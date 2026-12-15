@@ -77,12 +77,14 @@ type Config struct {
 	// one included, so that Go's transports, HTTP/2 included, cannot replay
 	// it, but a transport that buffers the body itself could.
 	//
-	// Only Go's *http.Transport says when it has a connection
-	// (httptrace.ClientTrace.GotConn). With any other transport, a request
-	// that fails once the transport has it may have been sent, unless its
-	// error is a failure to connect: a dial, DNS, proxy connect or TLS
-	// verification error. nil means a client of the dispatcher's own, over
-	// HTTP/1.1, which sends each dispatch on a connection of its own.
+	// The dispatcher cannot tell when a supplied client sends a request:
+	// its transport may hand it on, as an *http.Transport does for a
+	// scheme registered with RegisterProtocol, and may send it before it
+	// reports anything. So a dispatch through it may have been sent from
+	// the moment the client has it: the dispatch's Mutated is called
+	// before, and a failure is a 504. nil means a client of the
+	// dispatcher's own, over HTTP/1.1, which sends each dispatch on a
+	// connection of its own and says when it has one.
 	Client *http.Client
 	// MaxAnswer bounds the body of an answer that the dispatcher passes on
 	// to a step; zero means the largest body that a step's reply carries
@@ -445,16 +447,17 @@ func (d *Dispatcher) Forward(ctx context.Context, id, workspace, scope, path, qu
 // whole answer came, 502 for an answer that a step's reply cannot carry or
 // that holds the token.
 //
-// The request may have been sent once the client has a connection to the
-// real Windmill: from then on, a write that fails part way, or an answer
-// that never comes, leaves the outcome unknown, and wrote is called, once;
-// nil for none. Before that, a context that has ended, a failed dial, a
-// proxy or a TLS handshake that fails, nothing was sent. A transport other
-// than Go's *http.Transport does not say when it has a connection, so a
-// failure once it has the request is unknown, unless its error is a failure
-// to connect (connectFailure). A POST goes on a connection of its own, never
-// one that an earlier request left open, with a body that has no GetBody,
-// an empty one included, so that no transport of Go's sends it again.
+// With the dispatcher's own client, the request may have been sent once
+// the client has a connection to the real Windmill: from then on, a write
+// that fails part way, or an answer that never comes, leaves the outcome
+// unknown, and wrote is called, once; nil for none. Before that, a context
+// that has ended, a failed dial, a proxy or a TLS handshake that fails,
+// nothing was sent. A supplied client may send the request as soon as it
+// has it, and says nothing reliable of when (Config.Client), so wrote is
+// called before the client gets it, and any failure is unknown. A POST
+// goes on a connection of its own, never one that an earlier request left
+// open, with a body that has no GetBody, an empty one included, so that no
+// transport of Go's sends it again.
 func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, route, unknown string, wrote func()) (*platform.Forwarded, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
@@ -482,11 +485,14 @@ func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, ro
 		req.Close = true
 	}
 	req.Header.Set("Authorization", "Bearer "+d.token)
-	traced := d.traced()
+	if d.own == nil {
+		// Marked before the client has it: once it does, the run may end
+		// while the client is still sending.
+		mark()
+	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		if sent.Load() || !traced && !connectFailure(err) {
-			mark()
+		if sent.Load() {
 			return nil, d.failure(504, "remote windmill: "+unknown+": "+route, ctx, err)
 		}
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
@@ -504,36 +510,6 @@ func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, ro
 		return nil, d.badAnswer(route, "holds the token, which no step may see")
 	}
 	return &platform.Forwarded{Status: resp.StatusCode, ContentType: ctype, Body: b}, nil
-}
-
-// traced reports whether the client's transport is Go's *http.Transport,
-// which says when it has a connection (httptrace.ClientTrace.GotConn), as
-// the dispatcher's own is.
-func (d *Dispatcher) traced() bool {
-	t := d.client.Transport
-	if t == nil {
-		t = http.DefaultTransport
-	}
-	_, ok := t.(*http.Transport)
-	return ok
-}
-
-// connectFailure reports whether err is a failure to connect to the real
-// Windmill, before any byte of the request could reach it: a dial, a name
-// that does not resolve, a proxy's CONNECT, or a TLS certificate refused or
-// a peer that does not speak TLS.
-func connectFailure(err error) bool {
-	var dns *net.DNSError
-	var op *net.OpError
-	var cert *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	switch {
-	case errors.As(err, &dns), errors.As(err, &cert), errors.As(err, &record):
-		return true
-	case errors.As(err, &op):
-		return op.Op == "dial" || op.Op == "proxyconnect"
-	}
-	return false
 }
 
 // badAnswer is the 502 of an answer that no step may get: the text names

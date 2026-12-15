@@ -301,8 +301,10 @@ func TestChecks(t *testing.T) {
 // A request that was never written answers 503, and Mutated is not
 // called; one that was written and got no answer answers 504, outcome
 // unknown, and Mutated is called; so does one whose answer did not come
-// within the timeout. A request is sent once. No error names the token or
-// the URL's path, which the dispatcher built.
+// within the timeout. Through a supplied client, Mutated is called before
+// the client has the request, and every failure is a 504. A request is
+// sent once. No error names the token or the URL's path, which the
+// dispatcher built.
 func TestDispatchFailures(t *testing.T) {
 	d := func(base string, timeout time.Duration) *Dispatcher {
 		u, _ := CheckURL(base)
@@ -435,38 +437,65 @@ func TestDispatchFailures(t *testing.T) {
 		t.Errorf("a partial write: Mutated called %d times, want 1", pm.Load())
 	}
 
-	// A supplied transport that is not Go's says nothing of its
-	// connection: once it has the request, a failure may have sent it,
-	// unless the error is a failure to connect.
+	// A supplied client may send the request as soon as it has it, so
+	// Mutated is called before, once, and any failure is a 504, a failure
+	// to connect included: a transport may report one after it has sent
+	// the request, as one that tries again would.
 	for _, c := range []struct {
-		name   string
-		err    error
-		status int
-		text   string
+		name string
+		err  error
 	}{
-		{"an opaque transport's failure", errors.New("the stream was reset"), 504, "remote windmill: dispatch outcome unknown: "},
-		{"an opaque transport's timeout", context.DeadlineExceeded, 504, "remote windmill: dispatch outcome unknown: "},
-		{"an opaque transport's refused dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, 503, "remote windmill unavailable: "},
-		{"an opaque transport's unknown name", fmt.Errorf("lookup: %w", &net.DNSError{Err: "no such host", Name: "windmill.invalid"}), 503, "remote windmill unavailable: "},
-		{"an opaque transport's refused proxy", &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connection refused")}, 503, "remote windmill unavailable: "},
+		{"an opaque transport's failure", errors.New("the stream was reset")},
+		{"an opaque transport's timeout", context.DeadlineExceeded},
+		{"an opaque transport's refused dial", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}},
+		{"an opaque transport's unknown name", fmt.Errorf("lookup: %w", &net.DNSError{Err: "no such host", Name: "windmill.invalid"})},
 	} {
-		var calls atomic.Int32
+		var calls, before atomic.Int32
+		var m *atomic.Int32
 		opaque := New(Config{URL: u, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
 			calls.Add(1)
+			before.Store(m.Load())
 			return nil, c.err
 		})}})
-		_, err, mutated = run(opaque, context.Background())
-		check(c.name, err, c.status, c.text)
-		if want := int32(map[int]int{503: 0, 504: 1}[c.status]); mutated != want || calls.Load() != 1 {
-			t.Errorf("%s: Mutated called %d times, want %d; the transport called %d times", c.name, mutated, want, calls.Load())
+		var mutated atomic.Int32
+		m = &mutated
+		_, err := opaque.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchScript, Target: "f/remote/" + token, Caller: caller, Workspace: "ws", Mutated: func() { mutated.Add(1) }})
+		check(c.name, err, 504, "remote windmill: dispatch outcome unknown: ")
+		if mutated.Load() != 1 || before.Load() != 1 || calls.Load() != 1 {
+			t.Errorf("%s: Mutated called %d times, %d before the transport had the request; the transport called %d times; want 1, 1, 1", c.name, mutated.Load(), before.Load(), calls.Load())
 		}
 	}
-	// Go's own transport, supplied, still says when it has a connection.
-	goOwn := New(Config{URL: closed, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: &http.Transport{}}})
-	_, err, mutated = run(goOwn, context.Background())
-	check("a supplied Go transport with no server", err, 503, "remote windmill unavailable: ")
-	if mutated != 0 {
-		t.Errorf("a supplied Go transport with no server: Mutated called %d times", mutated)
+	// Go's own transport, supplied, may hand the request to a transport of
+	// a scheme registered with RegisterProtocol, which reports nothing: it
+	// is a supplied client too. So is one with no server at all.
+	var registered atomic.Int32
+	viaProtocol := &http.Transport{}
+	viaProtocol.RegisterProtocol("http", roundTripper(func(r *http.Request) (*http.Response, error) {
+		registered.Add(1)
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	}))
+	for _, c := range []struct {
+		name string
+		x    *Dispatcher
+	}{
+		{"a supplied Go transport with a registered protocol", New(Config{URL: u, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: viaProtocol}})},
+		{"a supplied Go transport with no server", New(Config{URL: closed, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: &http.Transport{}}})},
+	} {
+		_, err, mutated = run(c.x, context.Background())
+		check(c.name, err, 504, "remote windmill: dispatch outcome unknown: ")
+		if mutated != 1 {
+			t.Errorf("%s: Mutated called %d times, want 1", c.name, mutated)
+		}
+	}
+	if registered.Load() != 1 {
+		t.Errorf("the registered protocol's transport was called %d times, want 1", registered.Load())
+	}
+	// An answer through a supplied client calls Mutated once.
+	answering := New(Config{URL: u, Token: token, Targets: []string{"*"}, Client: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("0193c1e0-0000-7000-8000-000000000001")), Request: r}, nil
+	})}})
+	if _, err, mutated = run(answering, context.Background()); err != nil || mutated != 1 {
+		t.Errorf("an answer through a supplied client: %v, Mutated called %d times, want 1", err, mutated)
 	}
 
 	// The token in a server's error text, which a transport error could

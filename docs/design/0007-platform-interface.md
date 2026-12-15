@@ -523,10 +523,12 @@ run:
 - Each request waits 30 s by default, a host setting, and never longer
   than the dispatching step: it ends when the step's invocation ends, and
   a step that has ended sends nothing.
-- A request may have been sent from the moment the runtime has a
-  connection to the real Windmill: a write that fails part way can still
-  start the job. A transport that is not Go's reports no connection, so
-  its failures are 504s, but for a failure to connect.
+- A request may have been sent from the moment the runtime's own client
+  has a connection to the real Windmill: a write that fails part way can
+  still start the job.
+- A host may supply its own HTTP client. The runtime cannot tell when
+  that client sends, so a dispatch through it may have been sent from
+  the moment the client has it, and any failure is a 504.
 - Once a dispatch may have been sent, the run reports `MayHaveMutated`.
   No host hook approves it first: the `BeforeFirstWrite` gate
   ([host hooks](0008-host-hooks.md)) applies to the launch of
