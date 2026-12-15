@@ -182,9 +182,13 @@ func (v runView) JobRecord(j platform.Job) ([]byte, error) {
 // masked is text, the record of the job id (with at "/result") or its
 // polled result (at ""), with Config.MaskDispatched applied to the parts
 // of the job's result that are errors when a step dispatched the run
-// locally: the whole result of a job that failed, or the errors inside the
-// result of the run's own flow job (Trace.ResultErrors). The run's secrets
-// are its own, which the run that dispatched it does not know.
+// locally, as the dispatcher masks the run's own result: the whole result
+// of a job that failed, and of a flow job that succeeded with an error,
+// such as a tolerated failure of its last module; else the errors inside
+// a flow job's result. That holds for the run's own flow job
+// (Trace.ResultOrigin, Trace.ResultErrors) and for each nested flow job
+// that has ended (its flowEnd). The run's secrets are its own, which the
+// run that dispatched it does not know.
 func (v runView) masked(id string, text []byte, at string, success bool) []byte {
 	r := v.r
 	if !r.dispatched || r.e.maskDispatched == nil {
@@ -195,9 +199,20 @@ func (v runView) masked(id string, text []byte, at string, success bool) []byte 
 		errs = []string{at}
 	} else {
 		r.mu.Lock()
-		if ref, err := r.lookupJob(id); err == nil && ref.idx < 0 && ref.fr == r.root {
-			for _, p := range r.trace.ResultErrors {
-				errs = append(errs, at+p)
+		if ref, err := r.lookupJob(id); err == nil && ref.idx < 0 {
+			origin, parts := OriginNone, []string(nil)
+			switch {
+			case ref.fr == r.root:
+				origin, parts = r.trace.ResultOrigin, r.trace.ResultErrors
+			case ref.end != nil:
+				origin, parts = ref.end.origin, ref.end.nested.pointers()
+			}
+			if origin != OriginNone {
+				errs = []string{at}
+			} else {
+				for _, p := range parts {
+					errs = append(errs, at+p)
+				}
 			}
 		}
 		r.mu.Unlock()

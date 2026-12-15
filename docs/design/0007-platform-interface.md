@@ -706,9 +706,10 @@ it masks the host's secret harness entries:
   requested result stays the host's data, but for the errors in it.
 - A run that a step dispatches locally masks its own reads; its parent
   does not know them. So the dispatched run's errors are masked with its
-  secrets before its parent sees them: the error of a failed run, and the
-  errors inside a flow's result, in the result polls, the job reads and
-  a failed job's record. Its successful results stay as they are.
+  secrets before its parent sees them, in the result polls, the job reads
+  and the job records, nested flow jobs included. A failed job's result,
+  and a flow's that is an error, such as a tolerated last failure, are
+  masked whole; else the errors inside a flow's result are.
 - The result cache keeps no result that holds a secret that its run read
   there, raw or in a masked form. A later run that the cache answered
   would never read the secret, so it could not mask it. This holds for

@@ -1504,12 +1504,16 @@ services of its own when the engine's have remote reads or the run is of
 another workspace.
 
 `Config.MaskDispatched` masks the errors of such a run before the
-dispatching run sees them. It masks the result of a failed run and the
-errors inside a flow's result, in the dispatcher's result polls and in the
+dispatching run sees them, in the dispatcher's result polls and in the
 records and polls of the run's jobs. It gets the dispatched run's
-services, whose secrets the dispatching run does not know. A successful
-result stays as it is, and a run that the host starts shows its own jobs
-unmasked.
+services, whose secrets the dispatching run does not know.
+
+- **The whole result** of a failed job, and of a flow job, the run's own
+  or a nested one, that succeeded with an error, such as its last
+  module's failure that `continue_on_error` tolerated.
+- **The errors inside** any other flow job's result.
+- **Nothing** of a result that holds no error, and nothing of a run that
+  the host starts: it shows its own jobs unmasked.
 
 ## Host-provided sites
 
@@ -2431,6 +2435,7 @@ engine on the real Bun harness in `wltest check`
 | | A result poll of a running flow whose user state a host's store cannot list gives its owner the store's error, and another workspace's caller no job (`TestResultPollOfAFlowWhoseStateCannotBeListed`) |
 | `dispatch_test.go` | The dispatcher: a script root and a flow root as separate runs, a failure's value, the arguments resolved and stored. The script job's identity, alone and with a dispatch's links; the refusals (`TestDispatchRefusesUnstorableArguments`). `Close`, a scheduled start, links that outlive the parent, a script job's own timeout, the records following their root, `flow_user_state()`, and a script root's own `cache_ttl` (`TestRunScriptCache`) |
 | | `TestDispatchedErrorsMasked`: a dispatched script's and flow's failure, and a failed job's record while its flow runs, are masked; a success, and the host's run, are not |
+| | `TestDispatchedToleratedErrorsMasked`: a tracked dispatched flow that ends successfully with its last module's tolerated failure shows it masked in its record and polls once ended, and so does a nested flow job's record while its run goes on |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
 | `flowenv_test.go` | What input transforms store from `flow_env`, with the sealed values unmasked (`TestFlowEnvStoredArguments`): exact reads in both spellings, computed reads, a `$res:` entry, a chained reference, a computed key and the whole object. A subflow's input, a collapsed body, the failure module, a host-provided site and a failed secrecy lookup. A secret entry under the empty key (`TestFlowEnvEmptyKey`), and the texts that read an entry by name (`TestReadsByName`) |

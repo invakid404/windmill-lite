@@ -887,3 +887,107 @@ func TestDispatchedErrorsMasked(t *testing.T) {
 		}
 	}
 }
+
+// TestDispatchedToleratedErrorsMasked checks that a flow job that ends
+// successfully with an error, its last module's failure tolerated by
+// continue_on_error, shows that error masked in the run that a step
+// dispatched, as the dispatcher masks the run's result: in the record and
+// the polls of the run's own flow job, tracked in its parent, once it has
+// ended, and in the record of a nested flow job while the run goes on.
+func TestDispatchedToleratedErrorsMasked(t *testing.T) {
+	services := &platform.Services{}
+	s := &scripts{}
+	// held is the nested flow job of a run of f/t/outer, whose second step
+	// waits until release is closed.
+	type held struct {
+		sub     string
+		release chan struct{}
+	}
+	holding := make(chan held, 1)
+	x := execFunc(func(ctx context.Context, inv Invocation) (StepOutcome, error) {
+		if inv.Script == "f/t/value" && inv.Env["WM_FLOW_STEP_ID"] == "b" {
+			for _, prior := range s.invsOf("f/t/fail") {
+				if prior.Run == inv.Run {
+					h := held{prior.Env["WM_FLOW_JOB_ID"], make(chan struct{})}
+					holding <- h
+					<-h.release
+				}
+			}
+		}
+		return s.Execute(ctx, inv)
+	})
+	e := openWithPlatform(t, map[string]string{
+		"f/t/tolerant": flowOf(mod("a", "fail", "", `"continue_on_error":true`)),
+		"f/t/outer":    flowOf(`{"id":"s","value":{"type":"flow","path":"f/t/tolerant","input_transforms":{}}}`, mod("b", "value", inputs("v", static("1")), "")),
+	}, x, services)
+	e.maskDispatched = func(_ *platform.Services, result jsonval.Value, errs []string) jsonval.Value {
+		return jsonval.FromProducer([]byte(strings.ReplaceAll(string(result.Producer()), "boom", "[masked]")))
+	}
+	d := NewDispatcher(e, nil)
+	defer d.Close(context.Background())
+	const owner = "00000000-0000-4000-8000-0000000000ac"
+	defer services.JobRegistry().Begin(platform.Job{ID: owner, Kind: platform.JobFlow, Root: owner})()
+	dispatch := func(target string) string {
+		t.Helper()
+		id, err := d.Dispatch(context.Background(), platform.Dispatch{Kind: platform.DispatchFlow, Target: target, Args: []byte(`{}`), ParentJob: owner, RootJob: owner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// view is the registered job holder, read as the job id, as the facade
+	// reads a job of the run that holds it.
+	view := func(holder, id string) platform.Job {
+		t.Helper()
+		j, _, ok := services.JobRegistry().Job(holder)
+		if !ok {
+			t.Fatalf("no job %s", holder)
+		}
+		j.ID = id
+		return j
+	}
+	masked := func(what, text string) {
+		t.Helper()
+		if !strings.Contains(text, "[masked]") || strings.Contains(text, "boom") {
+			t.Errorf("%s: %s", what, text)
+		}
+	}
+
+	id := dispatch("f/t/tolerant")
+	r := waitResult(t, d, id)
+	if !r.Success {
+		t.Fatalf("the flow that tolerates its last failure: %+v %s", r, r.Result)
+	}
+	masked("the flow's result", string(r.Result))
+	j := view(id, id)
+	rec, err := j.View.JobRecord(j)
+	if err != nil {
+		t.Fatalf("the ended flow's record: %v", err)
+	}
+	masked("the ended flow's record", string(rec))
+	poll, err := j.View.JobPoll(j)
+	if err != nil || !poll.Success {
+		t.Fatalf("the ended flow's poll: %+v %v", poll, err)
+	}
+	masked("the ended flow's poll", string(poll.Result))
+
+	id = dispatch("f/t/outer")
+	select {
+	case h := <-holding:
+		j := view(id, h.sub)
+		rec, err := j.View.JobRecord(j)
+		close(h.release)
+		if err != nil {
+			t.Fatalf("the nested flow job's record: %v", err)
+		}
+		if !strings.Contains(string(rec), `"success":true`) {
+			t.Errorf("the nested flow job did not succeed: %s", rec)
+		}
+		masked("the nested flow job's record", string(rec))
+	case <-time.After(10 * time.Second):
+		t.Fatal("the outer flow's second step never ran")
+	}
+	if r := waitResult(t, d, id); !r.Success || string(r.Result) != "1" {
+		t.Errorf("the outer flow: %+v %s", r, r.Result)
+	}
+}
