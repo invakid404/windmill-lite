@@ -1,0 +1,21 @@
+summary: Reads resources and variables through the stock client, a worker argument and the native realm's fetch
+value:
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rd/cb/read
+        input_transforms:
+          db: {type: static, value: "$res:f/app/db"}
+    - id: b
+      value:
+        type: script
+        path: f/rd/cb/client
+        input_transforms: {}
+    - id: c
+      value:
+        type: script
+        path: f/rd/raw
+        input_transforms:
+          client: {type: javascript, expr: results.a}
+          stock: {type: javascript, expr: results.b}

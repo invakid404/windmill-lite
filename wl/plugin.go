@@ -848,6 +848,56 @@ func both(a, b func(context.Context, RunHandle, Site) error) func(context.Contex
 // then the plugin's, then the runtime's. own is the run's own store, or
 // nil.
 func (rt *Runtime) pluginServices(run *runBinding, own *platform.Store, resolvers []platform.ValueResolver, bp *plugin) *platform.Services {
+	res, vars := rt.providerChains(run, own, bp)
+	if rt.readCache {
+		// One cache per run, over the whole chain (deviation D21).
+		c := platform.NewReadCache(res, vars)
+		return rt.services.WithProviders(platform.Providers{Resources: c, Variables: c, Resolvers: resolvers})
+	}
+	return rt.services.WithProviders(platform.Providers{Resources: res, Variables: vars, Resolvers: resolvers})
+}
+
+// detachedServices are the services of a run that no run options of its
+// own reach, a root script or a run that a step dispatched locally, when
+// the host plugin answers resources or variables: the plugin's providers,
+// which reach the run through run, then the runtime's, with remote reads
+// of the run's own. Nothing of a parent's run options is among them.
+// Without such a plugin they are nil, the runtime's services, or, with
+// remote reads, services of the run's own (ownServices).
+func (rt *Runtime) detachedServices(run *runBinding) *platform.Services {
+	if !rt.answersPlatform() {
+		return rt.ownServices(nil)
+	}
+	res, vars := rt.providerChains(run, nil, nil)
+	return rt.services.WithProviders(platform.Providers{Resources: res, Variables: vars})
+}
+
+// dispatchedServices are the services of the run id that a step
+// dispatched locally, a flow's when flow is set (engine.Config.RunServices),
+// and the callback that binds it when it starts. A flow run gets a read
+// cache of its own with Options.ReadCache (deviation D21), as a flow run
+// that the host starts does: over the host plugin's providers, when it
+// answers resources or variables, then the runtime's. A script's are
+// detachedServices, without a read cache. With neither a plugin that
+// answers nor a flow's read cache, they are nil, which the engine's
+// dispatcher fills.
+func (rt *Runtime) dispatchedServices(id string, flow bool) (*platform.Services, func(context.Context, engine.Run)) {
+	cache := flow && rt.readCache
+	if !rt.answersPlatform() && !cache {
+		return nil, nil
+	}
+	bind := &runBinding{id: id}
+	if cache {
+		res, vars := rt.providerChains(bind, nil, nil)
+		c := platform.NewReadCache(res, vars)
+		return rt.services.WithProviders(platform.Providers{Resources: c, Variables: c}), bind.started
+	}
+	return rt.detachedServices(bind), bind.started
+}
+
+// providerChains are a run's resource and variable providers, in the
+// order that pluginServices gives.
+func (rt *Runtime) providerChains(run *runBinding, own *platform.Store, bp *plugin) (platform.ResourceChain, platform.VariableChain) {
 	p := rt.plugin.Load()
 	var res platform.ResourceChain
 	var vars platform.VariableChain
@@ -874,13 +924,7 @@ func (rt *Runtime) pluginServices(run *runBinding, own *platform.Store, resolver
 			vars = append(vars, pv)
 		}
 	}
-	res, vars = append(res, rt.store), append(vars, rt.store)
-	if rt.readCache {
-		// One cache per run, over the whole chain (deviation D21).
-		c := platform.NewReadCache(res, vars)
-		return rt.services.WithProviders(platform.Providers{Resources: c, Variables: c, Resolvers: resolvers})
-	}
-	return rt.services.WithProviders(platform.Providers{Resources: res, Variables: vars, Resolvers: resolvers})
+	return append(res, rt.store), append(vars, rt.store)
 }
 
 // brokerPluginKey is the context key of a run's hooks on a host's

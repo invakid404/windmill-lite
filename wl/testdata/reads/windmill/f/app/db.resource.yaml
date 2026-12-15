@@ -1,0 +1,4 @@
+resource_type: postgresql
+description: The sync folder's copy, which a runtime with remote reads never reads
+value:
+  host: db.bundle

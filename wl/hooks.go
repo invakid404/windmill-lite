@@ -445,9 +445,9 @@ type hooks struct {
 	// pin is the run's pin, nil for none, which the host plugin's
 	// onRunSettled carries (settlingPins).
 	pin *harness.Pin
-	// secrets are the runtime's secret harness entries, masked in the
-	// records and traces the hooks get (maskTrace); nil for none.
-	secrets *harness.Secrets
+	// secrets gives the run's secrets as of the call (runSecrets), masked
+	// in the records and traces the hooks get (maskTrace); nil for none.
+	secrets func() *harness.Secrets
 
 	mu    sync.Mutex
 	ended bool
@@ -538,11 +538,19 @@ func (x *hooks) OnModuleStart(ctx context.Context, r engine.Run, s engine.Site) 
 	return x.h.OnModuleStart(ctx, r, s)
 }
 
+// masking returns the run's secrets as of now, nil for none.
+func (x *hooks) masking() *harness.Secrets {
+	if x.secrets == nil {
+		return nil
+	}
+	return x.secrets()
+}
+
 func (x *hooks) OnModuleEnd(ctx context.Context, r engine.Run, s engine.Site, rec engine.StepRecord) error {
 	if !x.h.observesEnd(s) {
 		return nil
 	}
-	return x.h.OnModuleEnd(ctx, r, s, maskRecord(x.secrets, rec))
+	return x.h.OnModuleEnd(ctx, r, s, maskRecord(x.masking(), rec))
 }
 
 func (x *hooks) InvocationEnv(ctx context.Context, r engine.Run, s engine.Site, env map[string]string) error {
@@ -557,7 +565,7 @@ func (x *hooks) OnRunEnd(ctx context.Context, t *engine.Trace) []engine.Warning 
 		x.endCalls()
 		return nil
 	}
-	c := maskTrace(x.secrets, shorten(x.withCalls(t), x.h.runEndDetail))
+	c := maskTrace(x.masking(), shorten(x.withCalls(t), x.h.runEndDetail))
 	runIDs.Store(c, t.RunID)
 	defer runIDs.Delete(c)
 	return x.h.OnRunEnd(ctx, c)
@@ -565,7 +573,7 @@ func (x *hooks) OnRunEnd(ctx context.Context, t *engine.Trace) []engine.Warning 
 
 func (x *hooks) OnRunSettled(t *engine.Trace) {
 	if x.h.OnRunSettled != nil {
-		c := maskTrace(x.secrets, shorten(x.withCalls(t), x.h.runSettledDetail))
+		c := maskTrace(x.masking(), shorten(x.withCalls(t), x.h.runSettledDetail))
 		runIDs.Store(c, t.RunID)
 		defer runIDs.Delete(c)
 		if x.pin != nil {

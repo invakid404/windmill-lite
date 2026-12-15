@@ -19,6 +19,17 @@ type Error struct {
 	// StoreFailure marks an error of the resource store (Services.
 	// ResourceStore), which the facade also reports as a trace warning.
 	StoreFailure bool
+	// Unanswered marks a request to a real Windmill that got no answer
+	// that a step may get (RemoteReader): none, an answer that the
+	// request may not have reached, or one that windmill-lite refused,
+	// such as one that holds the token. Worker argument resolution fails
+	// with it as it is, not as a missing value.
+	Unanswered bool
+	// Upstream marks Windmill's own error answer, relayed from a real
+	// Windmill (RemoteReader): the facade passes it on as the API's answer,
+	// and never takes its 501 for a route that windmill-lite does not
+	// serve.
+	Upstream bool
 }
 
 // errorVariants maps each variant to its status and the format of its

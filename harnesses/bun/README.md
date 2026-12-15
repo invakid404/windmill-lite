@@ -333,7 +333,7 @@ sees them.
 | `skipArgsFile` | `boolean` | `false` | States that the host's own code, its plugin included, never reads `args.json`. For a bundle none of whose scripts can read it, the engine then writes none. |
 | `identity` | `Identity` | windmill-lite's placeholders, such as the workspace `windmill-lite` | The job identity of every job ([Job identity](#job-identity)) |
 | `foreignWindmillOrigins` | `string[]` | None | The origins of real Windmill instances that the host's steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own job ids ([wl](../../wl/README.md#job-ids-on-a-real-windmill)). `connect()` refuses a value with user information, a query or a fragment (`options`) before it starts the engine, and the engine refuses the host with `engine_refused` when a value is not an origin that `wl` accepts. Neither message repeats the value. |
-| `remoteWindmill` | `{ url, token, dispatchTargets, timeoutMs? }` | None | A real Windmill on which the host's steps' dispatches of targets outside the bundle start ([Remote dispatch](#remote-dispatch)). `url` is its base URL, `token` a Windmill token, `dispatchTargets` the target patterns, such as `["f/jobs/*"]`, and `timeoutMs` bounds each request (default 30000). |
+| `remoteWindmill` | `{ url, token, dispatchTargets?, reads?, timeoutMs? }` | None | A real Windmill on which the host's steps' dispatches of targets outside the bundle start ([Remote dispatch](#remote-dispatch)), and which answers their reads that no local source holds when `reads` is `true` ([Remote reads](#remote-reads)). `url` is its base URL, `token` a Windmill token, `dispatchTargets` the target patterns, such as `["f/jobs/*"]`, required unless `reads` is `true`, and `timeoutMs` bounds each request (default 30000). |
 | `resultPollsForAllJobs` | `boolean` | `false` | A step's result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that the host's steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). The engine gets it as `-result-polls-for-all-jobs`. |
 | `recycle` | `{ rss?: number; samples?: number; modules?: number; retired?: { max: number; count: () => number } }` | None | Recycle triggers ([Recycle a host](#recycle-a-host)) |
 | `onRecycle` | `(reason: string) => void` | None | Called once, with the first trigger that trips |
@@ -398,7 +398,8 @@ const host = await connect({
   `WL_REMOTE_WINDMILL_TOKEN`; the host's own environment never gets it
   from `connect()`. The URL and the patterns become the engine's
   `-remote-windmill`, `-remote-windmill-target` and
-  `-remote-windmill-timeout` flags.
+  `-remote-windmill-timeout` flags, and `reads` its
+  `-remote-windmill-reads`.
 - **The host's process is shared with its steps.** A step reads the
   process environment, but for the variables of its invocation
   ([the environment view](#inside-the-per-invocation-context)), so a token
@@ -410,11 +411,43 @@ const host = await connect({
   `options`:
   - a `url` that is empty or has user information, a query or a fragment;
   - an empty token;
-  - no target, or one that is not a string;
+  - no target without `reads: true`, or a target that is not a string;
+  - a `reads` that is not a boolean;
   - a `timeoutMs` that is not a whole number of 0 or more.
 
   The engine refuses the host with `engine_refused` for a value that `wl`
   refuses. Neither message repeats a value.
+
+### Remote reads
+
+With `reads: true`, the same real Windmill answers each resource and
+variable read that no local source holds, as `RemoteWindmill.Reads` does
+in [wl](../../wl/README.md#remote-reads). The bundle's copy of the sync
+folder's resources and variables is then not read. `dispatchTargets` may
+be left out:
+
+```ts
+const host = await connect({
+  engine: resolve("windmill-lite-darwin-arm64"),
+  bundle: resolve("bundle"),
+  workdir: process.cwd(),
+  identity: { workspace: "prod" },
+  remoteWindmill: { url: "https://windmill.example.com", token, reads: true },
+});
+```
+
+- The host plugin's providers and the host's values answer first, then the
+  resource store's state, in every run: a flow run, a script run and a run
+  that a step dispatches locally.
+- Each run keeps one record lookup of each path there, found or missing,
+  and lists `D26` in its deviations. A failed lookup is not kept, and the
+  listing and the exists checks go there at each call.
+- A secret variable's value read there is masked in the run's trace,
+  hooks' records, warnings and errors.
+- No write goes there: an update of a variable or a state that only the
+  real Windmill holds answers 404.
+- The token is handled as for remote dispatch: delete it from the
+  environment before `connect()`.
 
 ### Job identity
 

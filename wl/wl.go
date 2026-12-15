@@ -134,7 +134,8 @@ type Options struct {
 	// means DefaultPluginTimeout.
 	PluginTimeout time.Duration
 	// ReadCache, when true, gives each flow run a read cache (deviation D21
-	// of ADR 0001): the run reads each resource and variable from its
+	// of ADR 0001), a flow that a step dispatches locally included, but no
+	// script run: the run reads each resource and variable from its
 	// providers once, at its first use, and answers every later read of it
 	// from that answer, its steps' $res: and $var: arguments, flow_env and
 	// their reads through the job API alike. Windmill reads them again for
@@ -220,13 +221,25 @@ type Options struct {
 	// link left is a root of its own there, and the runtime never cancels
 	// it, a deviation (D25 of ADR 0001) that each flow run's trace lists.
 	//
+	// With RemoteWindmill.Reads, the runtime also reads there each
+	// resource and variable that no local source holds (ADR 0007, remote
+	// reads), and the bundle's own resources and variables are not read at
+	// all. The local sources answer first: a run's own providers, the host
+	// plugin, Options.Resources and Options.Variables, and, for a resource,
+	// the resource store's entries that steps wrote, in every run: a flow
+	// run, a script run and a run that a step dispatches locally. Each run
+	// keeps one successful record lookup of each path there, found or
+	// missing, a deviation (D26 of ADR 0001) that each flow run's trace
+	// lists. A run masks the secret values that it read there, as it masks
+	// the secret HarnessEnv entries. Writes stay local.
+	//
 	// Open refuses, naming the field and never a value: a URL that is not
 	// http or https, or that has user information, a query or a fragment;
-	// an empty token, or one with a control character; no target pattern,
-	// or one that RemoteWindmill.DispatchTargets refuses, or that names a
-	// root of the bundle as a whole path; a negative timeout. In host mode
-	// it applies to the host's steps. nil, the default, sends nothing to a
-	// real Windmill.
+	// an empty token, or one with a control character; neither a target
+	// pattern nor reads, or a pattern that RemoteWindmill.DispatchTargets
+	// refuses, or that names a root of the bundle as a whole path; a
+	// negative timeout. In host mode it applies to the host's steps. nil,
+	// the default, sends nothing to a real Windmill.
 	RemoteWindmill *RemoteWindmill
 	// HarnessEnv are environment variables, by name, that every harness
 	// process the runtime spawns starts with, beside its base environment
@@ -667,6 +680,9 @@ type Runtime struct {
 	harnessSecrets     []string
 	harnessProcessOnly []string
 	secrets            *harness.Secrets
+	// secretValues are the values that secrets masks: the secret entries'
+	// and the remote token, to which a run adds its own (runSecrets).
+	secretValues []string
 	// memoryStore says that the runtime's resource store keeps its entries
 	// in memory, which its runs' traces list as D24.
 	memoryStore bool
@@ -825,7 +841,7 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		// secret entry's value is, should any text ever hold it.
 		secrets = append(slices.Clone(secrets), remoteConfig.Token)
 	}
-	rt.secrets = harness.NewSecrets(secrets)
+	rt.secretValues, rt.secrets = secrets, harness.NewSecrets(secrets)
 	// Harness processes run in directories of their own, so every path
 	// they see is absolute.
 	if path, err = filepath.Abs(path); err != nil {
@@ -936,9 +952,13 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		}
 	}
 
-	store, err := platform.LoadData(os.DirFS(rt.dir))
-	if err != nil {
-		return nil, err
+	store := platform.NewStore()
+	if remoteConfig == nil || !remoteConfig.Reads {
+		// With remote reads, the real Windmill answers for the bundle's
+		// copy of the sync folder's resources and variables.
+		if store, err = platform.LoadData(os.DirFS(rt.dir)); err != nil {
+			return nil, err
+		}
 	}
 	for p, r := range opts.Resources {
 		if err := store.SetResource(p, platform.Resource{Type: r.Type, Value: r.Value}); err != nil {
@@ -987,7 +1007,8 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if rt.js, err = quickjs.New(quickjs.Options{Slots: opts.ExpressionSlots}); err != nil {
 		return nil, err
 	}
-	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host()}); err != nil {
+	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
+		Cacheable: cacheable, MaskDispatched: maskDispatched}); err != nil {
 		return nil, err
 	}
 	// The default dispatcher runs the bundle's roots as runs of their own
@@ -1011,6 +1032,11 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		// the host names, in the services before any run starts.
 		rt.remote = remote.New(*remoteConfig)
 		rt.services.Remote = rt.remote
+		if remoteConfig.Reads {
+			// So are the reads that no local source answers; each run
+			// reads through services of its own (ownServices).
+			rt.services.RemoteReads = rt.remote
+		}
 	}
 	if opts.Plugin != "" {
 		if err := rt.loadPlugin(opts); err != nil {

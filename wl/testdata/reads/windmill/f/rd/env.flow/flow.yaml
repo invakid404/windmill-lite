@@ -1,0 +1,13 @@
+summary: Passes the secret that flow_env reads to a step that never returns it
+value:
+  flow_env:
+    PW: $var:f/app/pw
+  modules:
+    - id: a
+      value:
+        type: script
+        path: f/rd/quiet
+        input_transforms:
+          db:
+            type: javascript
+            expr: "({ host: 'env', password: flow_env.PW })"

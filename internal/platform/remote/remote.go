@@ -1,9 +1,12 @@
-// Package remote is the remote dispatcher of ADR 0007: it starts on a real
-// Windmill the jobs that steps dispatch to targets outside the bundle,
-// when the host names those targets, and forwards the job reads and result
-// polls of the jobs that it started there. It sends each request with the
-// host's token, which no step sees, and never sends windmill-lite's own
-// job ids as a job's links.
+// Package remote is the remote dispatcher and the remote reads of ADR 0007.
+// It starts on a real Windmill the jobs that steps dispatch to targets
+// outside the bundle, when the host names those targets, and forwards the
+// job reads and result polls of the jobs that it started there. When the
+// host turns reads on, it also reads there the resources and variables that
+// no local source holds, and sends the resource listing and the exists
+// checks there. It sends each request with the host's token, which no step
+// sees, never sends windmill-lite's own job ids as a job's links, and never
+// writes a resource or a variable.
 package remote
 
 import (
@@ -65,8 +68,11 @@ type Config struct {
 	// never in an error that the dispatcher returns.
 	Token string
 	// Targets are the dispatch targets that go to the real Windmill, each
-	// one that CheckTarget accepts (Matches).
+	// one that CheckTarget accepts (Matches); none sends no dispatch there.
 	Targets []string
+	// Reads turns the remote reads on: the Dispatcher then serves as the
+	// services' RemoteReads (platform.RemoteReader).
+	Reads bool
 	// Timeout bounds each request, from its start to the end of its
 	// answer's body; zero means DefaultTimeout.
 	Timeout time.Duration
@@ -167,8 +173,9 @@ func Matches(p string, kind platform.DispatchKind, target string) bool {
 	return err == nil && ok
 }
 
-// Dispatcher is the remote dispatcher (platform.RemoteDispatcher). It is
-// safe for concurrent use.
+// Dispatcher is the remote dispatcher (platform.RemoteDispatcher), and,
+// with Config.Reads, the remote reads (platform.RemoteReader). It is safe
+// for concurrent use.
 type Dispatcher struct {
 	base    string
 	token   string
@@ -270,6 +277,10 @@ func (d *Dispatcher) Close() {
 	}
 }
 
+// Dispatches reports whether any dispatch goes to the real Windmill: whether
+// the dispatcher has a target pattern.
+func (d *Dispatcher) Dispatches() bool { return len(d.targets) > 0 }
+
 // Sends reports whether a dispatch of kind to target goes to the real
 // Windmill: whether one of the dispatcher's target patterns matches it.
 func (d *Dispatcher) Sends(kind platform.DispatchKind, target string) bool {
@@ -310,11 +321,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, dx platform.Dispatch) (*platf
 	if ws == "" {
 		ws = dx.Host.EffectiveWorkspace()
 	}
-	segs := strings.Split(dx.Target, "/")
-	for i, s := range segs {
-		segs[i] = url.PathEscape(s)
-	}
-	route := "jobs/run/" + kinds[dx.Kind] + "/" + strings.Join(segs, "/")
+	route := "jobs/run/" + kinds[dx.Kind] + "/" + escapePath(dx.Target)
 	own := func(id string) bool {
 		return sameJob(id, dx.Caller["WM_JOB_ID"]) || sameJob(id, dx.Caller["WM_ROOT_FLOW_JOB_ID"])
 	}
@@ -512,10 +519,10 @@ func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, ro
 	return &platform.Forwarded{Status: resp.StatusCode, ContentType: ctype, Body: b}, nil
 }
 
-// badAnswer is the 502 of an answer that no step may get: the text names
-// route and why, with the token masked.
+// badAnswer is the 502 of an answer that no step may get, marked
+// Unanswered: the text names route and why, with the token masked.
 func (d *Dispatcher) badAnswer(route, why string) *platform.Error {
-	return &platform.Error{Variant: "Generic", Status: 502, Message: d.mask("remote windmill: the answer to " + route + " " + why)}
+	return &platform.Error{Variant: "Generic", Status: 502, Message: d.mask("remote windmill: the answer to " + route + " " + why), Unanswered: true}
 }
 
 // holdsToken reports whether b holds the token: in its bytes, as it is or
@@ -583,7 +590,136 @@ func (d *Dispatcher) failure(status int, what string, ctx context.Context, err e
 		}
 	}
 	msg := d.mask(what + ": " + why)
-	return &platform.Error{Variant: "Generic", Status: status, Message: msg}
+	return &platform.Error{Variant: "Generic", Status: status, Message: msg, Unanswered: true}
+}
+
+// Resource reads the resource at path in workspace on the real Windmill
+// (platform.RemoteReader): a GET of /api/w/{workspace}/resources/get/{path},
+// whose record gives the resource's type and its value as stored. A 404 is
+// no resource there.
+//
+// The record is the API's Resource, whose path, resource_type and is_oauth
+// are required: an answer without them, with a path other than path, or
+// with a workspace_id other than workspace, is a 502. workspace_id may be
+// missing or null, and so may the value, which is then a null value. Only
+// the fields that windmill-lite reads are checked, so a record that lacks
+// another field, such as extra_perms, is read.
+func (d *Dispatcher) Resource(ctx context.Context, workspace, path string) (platform.Resource, bool, error) {
+	route := "resources/get/" + escapePath(path)
+	b, err := d.read(ctx, workspace, route)
+	if err != nil || b == nil {
+		return platform.Resource{}, false, err
+	}
+	rec, ok := jsonObject(b)
+	var typ string
+	if !ok || !isString(rec["path"], path) || !absentOr(rec["workspace_id"], workspace) || !decodes(rec["resource_type"], &typ) || !isBool(rec["is_oauth"]) {
+		return platform.Resource{}, false, d.badAnswer(route, "is not the API's Resource record of "+path)
+	}
+	value := rec["value"]
+	if value == nil {
+		value = json.RawMessage("null")
+	}
+	return platform.Resource{Type: typ, Value: value}, true, nil
+}
+
+// Variable reads the variable at path in workspace on the real Windmill
+// (platform.RemoteReader): a GET of /api/w/{workspace}/variables/get/{path},
+// whose record gives its value, a secret's plaintext as Windmill decrypts
+// it by default, and whether it is secret. A 404 is no variable there.
+//
+// The record is the API's ListableVariable, whose workspace_id, path and
+// is_secret are required: an answer without them, with a path other than
+// path or a workspace_id other than workspace, or without a string value,
+// which a read answers with, is a 502. Only the fields that windmill-lite
+// reads are checked, as for a resource.
+func (d *Dispatcher) Variable(ctx context.Context, workspace, path string) (platform.Variable, bool, error) {
+	route := "variables/get/" + escapePath(path)
+	b, err := d.read(ctx, workspace, route)
+	if err != nil || b == nil {
+		return platform.Variable{}, false, err
+	}
+	rec, ok := jsonObject(b)
+	var v platform.Variable
+	if !ok || !isString(rec["path"], path) || !isString(rec["workspace_id"], workspace) || !decodes(rec["is_secret"], &v.IsSecret) || !decodes(rec["value"], &v.Value) {
+		return platform.Variable{}, false, d.badAnswer(route, "is not the API's ListableVariable record of "+path)
+	}
+	return v, true, nil
+}
+
+// ForwardRead sends a GET of the step's own API path and query to the real
+// Windmill, and returns its answer whatever its status
+// (platform.RemoteReader). A path outside /api/ gets nil, with nothing
+// sent.
+func (d *Dispatcher) ForwardRead(ctx context.Context, path, query string) (*platform.Forwarded, error) {
+	if !strings.HasPrefix(path, "/api/") {
+		return nil, nil
+	}
+	u := d.base + path
+	if query != "" {
+		u += "?" + query
+	}
+	return d.send(ctx, http.MethodGet, u, nil, strings.TrimPrefix(path, "/api/"), "no answer", nil)
+}
+
+// read GETs route in workspace and returns the body of a 2xx answer, nil
+// for a 404, and Windmill's error, its status and its text, for an answer
+// of 400 or more. Any other answer is a 502.
+func (d *Dispatcher) read(ctx context.Context, workspace, route string) ([]byte, error) {
+	fw, err := d.send(ctx, http.MethodGet, d.base+"/api/w/"+url.PathEscape(workspace)+"/"+route, nil, route, "no answer", nil)
+	switch {
+	case err != nil:
+		return nil, err
+	case fw.Status == http.StatusNotFound:
+		return nil, nil
+	case fw.Status >= 400:
+		return nil, &platform.Error{Variant: "Generic", Status: fw.Status, Message: d.mask(string(fw.Body)), Upstream: true}
+	case fw.Status < 200 || fw.Status > 299:
+		return nil, d.badAnswer(route, fmt.Sprintf("has the status %d", fw.Status))
+	}
+	return fw.Body, nil
+}
+
+// jsonObject reads b, a JSON object, as its members, each as it is
+// written: a member that is missing is nil, and one that is null the text
+// null.
+func jsonObject(b []byte) (map[string]json.RawMessage, bool) {
+	var m map[string]json.RawMessage
+	if !bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("{")) || json.Unmarshal(b, &m) != nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// decodes reads m, a member present and not null, into v, reporting
+// whether it has v's type.
+func decodes(m json.RawMessage, v any) bool {
+	return m != nil && string(m) != "null" && json.Unmarshal(m, v) == nil
+}
+
+// isString reports whether m is the JSON string want.
+func isString(m json.RawMessage, want string) bool {
+	var s string
+	return decodes(m, &s) && s == want
+}
+
+// absentOr reports whether m is missing, null, or the JSON string want.
+func absentOr(m json.RawMessage, want string) bool {
+	return m == nil || string(m) == "null" || isString(m, want)
+}
+
+// isBool reports whether m is a JSON boolean.
+func isBool(m json.RawMessage) bool {
+	var b bool
+	return decodes(m, &b)
+}
+
+// escapePath escapes each segment of a path for a URL's path.
+func escapePath(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
 }
 
 // remember keeps the job k, its scope's latest: past MaxJobs in its

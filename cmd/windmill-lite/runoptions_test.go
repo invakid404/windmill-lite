@@ -162,6 +162,16 @@ export async function main(path: string) {
   return { status: r.status, body: await r.text() };
 }
 `,
+	"f/opt/variable.ts": `// Reads the variable at path through the job API, as getVariable does,
+// and returns the answer's status and text.
+export async function main(path: string) {
+  const e = process.env;
+  const r = await fetch(e.BASE_URL + "/api/w/" + e.WM_WORKSPACE + "/variables/get_value/" + path, {
+    headers: { Authorization: "Bearer " + e.WM_TOKEN },
+  });
+  return { status: r.status, body: await r.text() };
+}
+`,
 	"f/opt/data.flow/flow.yaml": `{"summary":"one step that returns its run's data","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/data","input_transforms":{}}}]}}`,
 	"f/opt/pinned.flow/flow.yaml": `{"summary":"three steps, each a script of its own","value":{"modules":[` +
 		`{"id":"a","value":{"type":"script","path":"f/opt/first","input_transforms":{}}},` +
@@ -180,6 +190,8 @@ export async function main(path: string) {
 	"f/opt/link.flow/flow.yaml": `{"summary":"one step that dispatches at a Windmill","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/link",` +
 		`"input_transforms":{"base":{"type":"javascript","expr":"flow_input.base"}}}}]}}`,
 	"f/opt/remote.flow/flow.yaml": `{"summary":"one step that dispatches through the job API","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/remote",` +
+		`"input_transforms":{"path":{"type":"javascript","expr":"flow_input.path"}}}}]}}`,
+	"f/opt/variable.flow/flow.yaml": `{"summary":"one step that reads a variable through the job API","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/opt/variable",` +
 		`"input_transforms":{"path":{"type":"javascript","expr":"flow_input.path"}}}}]}}`,
 }
 
@@ -267,6 +279,7 @@ const runOptionContract = `roots:
   - flow: f/opt/reserve
   - flow: f/opt/link
   - flow: f/opt/remote
+  - flow: f/opt/variable
 host_modules: [f/opt/ctx.ts]
 plugin: f/opt/plugin.ts
 `

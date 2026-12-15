@@ -1,23 +1,28 @@
 # internal/platform/remote
 
 **Current state:** working: `remote.Dispatcher` is the remote dispatcher
-(`platform.RemoteDispatcher`) of remote dispatch. Hybrid dispatch's step
-delegation and proxied platform are not built yet. This README covers
-`internal/platform/remote/`.
+(`platform.RemoteDispatcher`) of remote dispatch, and the reader
+(`platform.RemoteReader`) of remote reads. Hybrid dispatch's step
+delegation and the proxied platform's writes are not built yet. This
+README covers `internal/platform/remote/`.
 
 Remote dispatch starts on a real Windmill the jobs that steps dispatch to
-targets outside the bundle, when the host names those targets. The design
-is in the ADR
+targets outside the bundle, when the host names those targets. Remote
+reads read there the resources and variables that no local source holds.
+The design is in the ADR
 [Platform interface, the `wmill` shim, and hybrid dispatch](../../../docs/design/0007-platform-interface.md#remote-dispatch),
-and its deviation is
-[D25](../../../docs/design/0001-equivalence-contract.md#5-named-deviations).
+and the deviations are
+[D25 and D26](../../../docs/design/0001-equivalence-contract.md#5-named-deviations).
 
 - [wl](../../../wl/README.md) builds the dispatcher from
   `Options.RemoteWindmill`, after it has checked the settings, and sets it
-  as `platform.Services.Remote`.
+  as `platform.Services.Remote`, and, with `Reads`, as
+  `platform.Services.RemoteReads`.
 - The [platform facade](../facade/README.md#remote-dispatch) asks it once
   the bundle has refused a target, and for the job reads and result polls
-  of the jobs that it started.
+  of the jobs that it started. The platform services ask it for a record
+  that no local source holds, and the facade sends it the read routes that
+  go there as they are ([Reads](#reads)).
 
 The package uses only Go's standard library.
 
@@ -26,16 +31,17 @@ The package uses only Go's standard library.
 | File | What it holds |
 |---|---|
 | `remote.go` | `Config`, `Dispatcher`, `New`, `CheckURL`, `CheckTarget`, `Matches`, `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` |
-| `remote_test.go` | The tests ([Tests](#tests)) |
+| `remote_test.go`, `reads_test.go` | The tests ([Tests](#tests)) |
 
 ## Public surface
 
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
-| `Config` | struct | The base URL, the token, the target patterns, the timeout of each request, an optional `*http.Client` and an optional bound on an answer's body | `wl`; tests |
+| `Config` | struct | The base URL, the token, the target patterns, whether it reads (`Reads`), the timeout of each request, an optional `*http.Client` and an optional bound on an answer's body | `wl`; tests |
 | `New`, `Dispatcher` | function, struct | The dispatcher of a checked `Config`, safe for concurrent use | `wl` |
 | `Dispatcher.Dispatch`, `Dispatcher.Forward` | methods | `platform.RemoteDispatcher`: start a dispatch, forward a job read or poll | the facade |
-| `Dispatcher.Sends` | method | Whether a pattern matches a dispatch's target | `Dispatch`; tests |
+| `Dispatcher.Resource`, `Dispatcher.Variable`, `Dispatcher.ForwardRead` | methods | `platform.RemoteReader`: read a resource's or a variable's record, send a read route as it is | the platform services; the facade |
+| `Dispatcher.Sends`, `Dispatcher.Dispatches` | methods | Whether a pattern matches a dispatch's target; whether it has any pattern | `Dispatch`, `wl`; tests |
 | `Dispatcher.Close` | method | Releases the idle connections of its own client | `wl` (`Runtime.Close`) |
 | `CheckURL` | function | Checks a base URL and returns it without a trailing slash, or why it refuses it | `wl` |
 | `CheckTarget`, `Matches` | functions | Check a target pattern, and match one against a target | `wl`, `Dispatcher` |
@@ -155,6 +161,15 @@ answers as text with their status.
 | A forwarded read may have been sent and no whole answer came | 504 | `remote windmill: no answer: <route>: <reason>` |
 | The answer is larger than a step's reply carries | 502 | `remote windmill: the answer to <route> exceeds <n> bytes, the most that a step's reply carries` |
 | The answer holds the token | 502 | `remote windmill: the answer to <route> holds the token, which no step may see` |
+| A record read got a status that is neither a success nor an error, such as a redirect | 502 | `remote windmill: the answer to <route> has the status <n>` |
+| A record read got a success that is not the API's record of the path in the workspace asked ([Reads](#reads)) | 502 | `remote windmill: the answer to <route> is not the API's Resource record of <path>`, or `… ListableVariable record of <path>` |
+
+Each of these errors is marked `Unanswered`: no answer of the real Windmill
+reaches the step, so a worker's argument keeps it rather than reading it as
+a missing path. A record read that Windmill answers with a status of 400
+or more is not one of them: it returns Windmill's status and text, the
+token masked, marked `Upstream`, so that the facade passes a 501 on as
+Windmill's answer. A 404 is no record there.
 
 - The route is the request's path after its workspace, such as
   `jobs/run/p/f/jobs/a`.
@@ -185,6 +200,45 @@ answers as text with their status.
 body, has `Config.Timeout`, 30 s by default, and the facade ends it with
 the step's invocation as well.
 
+## Reads
+
+With `Config.Reads`, the dispatcher reads for the platform services
+(`platform.Services.RemoteReads`):
+
+| Method | Request | Returns |
+|---|---|---|
+| `Resource` | `GET {url}/api/w/{workspace}/resources/get/{path}` | The record's `resource_type` and `value`, as stored; `false` for a 404 |
+| `Variable` | `GET {url}/api/w/{workspace}/variables/get/{path}` | The record's `value`, a secret's plaintext as Windmill decrypts it by default, and `is_secret`; `false` for a 404 |
+| `ForwardRead` | `GET {url}` + the step's own path and raw query, under `/api/` | Windmill's answer, whatever its status, as a dispatch's |
+
+The record must be the API's, as the vendored schema gives it, for the
+path and the workspace asked. Each field that windmill-lite reads is
+checked for its presence and its type, so a missing field never reads as
+its zero value:
+
+| Record | Required | Optional |
+|---|---|---|
+| `Resource` | `path`, equal to the path asked; `resource_type`, a string; `is_oauth`, a boolean | `workspace_id`, equal to the workspace asked; `value`, any JSON value. Missing or null, the value is null |
+| `ListableVariable` | `workspace_id`, equal to the workspace asked; `path`, equal to the path asked; `is_secret`, a boolean; `value`, a string | every other field |
+
+- The schema leaves a variable's `value` optional, but a read answers
+  with it, so a record without a string value is refused too.
+- A field that windmill-lite does not read is not checked, though the
+  schema may require it, such as `extra_perms`. A record that lacks it is
+  read, so a Windmill version whose records differ there still answers.
+
+- Each segment of the path is escaped. The workspace is the one that the
+  platform services give: the call's, or the run's.
+- A read is sent once, as a dispatch is, and follows no redirect. It
+  never calls `Mutated`: a read changes nothing.
+- The token, the answer limit, the timeout and the failures are those of
+  a dispatch. A 504 reads `remote windmill: no answer: …`.
+- The token check reads every string of the record once decoded, and
+  JSON text inside one, before any field is read, so a record holds the
+  token in no form that the walker could decode.
+- The dispatcher keeps no answer. A run's one record lookup of each path
+  is the platform's ([internal/platform](../README.md#remote-reads)).
+
 ## Decisions
 
 | Question | Decision | Why |
@@ -198,6 +252,9 @@ the step's invocation as well.
 | Is a redirect followed? | Never; the step gets it | The token would go to the redirect's location |
 | Are the polls answered from a `JobResult`? | No: they are forwarded, and Windmill's answer reaches the step unchanged | It keeps Windmill's own shapes, bytes and errors, the ones a step written for Windmill expects |
 | Is a remembered id scoped? | To the workspace of its request and the workspace scope of the run that dispatched it | A step of another workspace finds no such job, as with the local dispatcher |
+| Does a read return the value or the record? | The record, `resources/get` and `variables/get`, which windmill-lite interpolates itself | Windmill's interpolated read and a worker's argument resolve differently; one raw record serves the raw read, the interpolated read and the worker's argument, each by its own rules |
+| Is a read that got no answer a missing path? | No: it is an error marked `Unanswered` | A step must not take an outage for a resource that does not exist |
+| Is a record checked against the schema? | Yes: each required field's presence and type, and the path | An error object that a gateway sends with status 200 would otherwise read as an empty, kept value |
 
 ## Tests
 
@@ -217,6 +274,9 @@ server stands in for the real Windmill.
 | `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
 | `TestNoRedirect` | A redirect is the answer, and its location sees no request |
 | `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
+| `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value or workspace, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |
+| `TestForwardRead` | The step's path and raw query as sent, with the token; the answer whatever its status, its content type kept; a path outside `/api/` sends nothing |
+| `TestReadFailures` | A read with no server is an `Unanswered` 503, and one whose connection drops an `Unanswered` 504; neither holds the token |
 | `TestRetention` | Each scope keeps its latest `MaxJobs`, and a busy scope does not push out another's jobs. The same id in two scopes is two jobs, and `MaxJobsTotal` drops the oldest of all. Dispatches and forwards from many scopes at once (run it with `-race`) |
 
 The end-to-end tests are wl's `TestRemoteDispatch` and cmd/windmill-lite's

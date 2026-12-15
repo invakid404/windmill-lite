@@ -117,15 +117,24 @@ func (s *remoteStandIn) take() []remoteRequest {
 // is a root script.
 func buildRemoteBundle(t *testing.T, bun, client string) (out, runtimeDir string) {
 	t.Helper()
+	return buildClientBundle(t, bun, client, "remote", "f/rt/cb")
+}
+
+// buildClientBundle builds testdata/<fixture>/windmill for this engine
+// version, with WL_WINDMILL_CLIENT's node_modules copied into the codebase
+// at the slash-separated path codebase, from which the build inlines the
+// stock client.
+func buildClientBundle(t *testing.T, bun, client, fixture, codebase string) (out, runtimeDir string) {
+	t.Helper()
 	repo, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	folder := filepath.Join(t.TempDir(), "windmill")
-	if err := os.CopyFS(folder, os.DirFS(filepath.Join("testdata", "remote", "windmill"))); err != nil {
+	if err := os.CopyFS(folder, os.DirFS(filepath.Join("testdata", fixture, "windmill"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(filepath.Join(folder, "f", "rt", "cb", "node_modules"), os.DirFS(filepath.Join(client, "node_modules"))); err != nil {
+	if err := os.CopyFS(filepath.Join(folder, filepath.FromSlash(codebase), "node_modules"), os.DirFS(filepath.Join(client, "node_modules"))); err != nil {
 		t.Fatal(err)
 	}
 	runtimeDir = filepath.Join(repo, "harnesses", "bun", "runtime")

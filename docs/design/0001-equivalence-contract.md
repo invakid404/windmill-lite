@@ -173,8 +173,8 @@ remotely.
 
 Each deviation has an id and a conformance case that shows the difference.
 A deviation fixed at build time is listed in the bundle manifest. One that
-depends on a runtime setting the host chooses (D15, D21, D24, D25, and
-D2's watchdog), or on what a run meets (D20), is recorded in each run's
+depends on a runtime setting the host chooses (D15, D21, D24, D25, D26,
+and D2's watchdog), or on what a run meets (D20), is recorded in each run's
 trace that leaves the engine.
 
 - A run's trace leaves the engine as the trace that the runtime returns
@@ -209,6 +209,7 @@ trace that leaves the engine.
 | D23 | Bun scripts run on Bun `1.4.3`, the version windmill-lite pins, where Windmill CE `v1.862.0`'s image runs `1.4.4` ([WR-3](../semantics/languages.md#wr-3)). A script sees it wherever Bun names its version (`Bun.version`, `process.versions.bun`): run `bun_version` of `conformance/flows/oracle/probes` records `"1.4.4"` on the oracle and is not required by the flow suite, while the step case WR-3/a (`conformance/steps/bun/wr-3.yaml`) holds windmill-lite to `"1.4.3"`. Bun 1.4.4's other changes that a script can observe differ as well (**D23, Bun 1.4.3 against 1.4.4**, below); no recorded case meets them | one Bun for every build, harness and host keeps a bundle's build and its run on the same runtime ([0010](0010-packaging.md)); the image's Bun moves with each Windmill release, and the pin moves only on purpose | [0010](0010-packaging.md) |
 | D24 | Steps write resources through the job API, such as the state of the stock client's `setState` ([WA-13](../semantics/client-api.md#wa-13)), into the runtime's resource store. The default memory store loses its entries when the runtime closes, and no other runtime or process sees them; Windmill keeps them in its database. A `windmill-lite run` keeps them for its one run, a host process for its connection (**D24, the memory resource store**, below) | a store is the host's choice, and the memory store needs nothing beyond the runtime; other stores implement the interface | [0007](0007-platform-interface.md) |
 | D25 | Opt-in: with remote dispatch, a dispatch that the host sends to a real Windmill goes without the step's own job ids as `parent_job` and `root_job`. It starts there as a root job of its own, unless the step named another parent or root. On Windmill, a job dispatched with those links joins the dispatching flow's job tree ([WA-V1](../semantics/client-api.md#wa-v1)): its flow variables, root lookup, flow user state, state path and queue priority differ. windmill-lite never cancels such a job, not even with the run that dispatched it (**D25, remote dispatch**, below) | windmill-lite's job ids name no job of the real Windmill, and windmill-lite has no way to cancel there a job whose outcome it does not follow | [0007](0007-platform-interface.md) |
+| D26 | Opt-in: with remote reads, a run keeps one successful lookup, found or missing, of each resource and variable path that no local source holds on a real Windmill, and answers its later reads of that path from it. Windmill reads them for each job and each call, so a change during a run reaches its later steps there, and here the next run. Writes stay local (**D26, remote reads**, below) | one record lookup per path bounds a run's requests to the real Windmill. Writing there from a run that may be repeated is a decision of its own | [0007](0007-platform-interface.md) |
 
 **Result polls of an ended run's jobs.** The deviation above for a job
 read of a job of a run that has ended also holds for the result polls,
@@ -277,10 +278,15 @@ them, and when the pin moves.
 
 **D21, the read cache.** A host turns it on with `wl.Options.ReadCache`,
 the host SDK's `readCache` or `windmill-lite host -read-cache`; it is off
-by default. It covers a step's `$res:` and `$var:` arguments, `flow_env`,
-and the step's reads through the job API. The value is kept as stored, so
-`$WM_*` strings and nested references still resolve for each job, and a
-variable a step updates is read again.
+by default.
+
+- **Which runs.** Each flow run has its own, a flow that a step
+  dispatches locally included; a script run has none.
+- **What it covers.** A step's `$res:` and `$var:` arguments, `flow_env`,
+  and the step's reads through the job API.
+- **What it keeps.** The value as stored, so `$WM_*` strings and nested
+  references still resolve for each job. A variable that a step updates
+  is read again.
 
 The run's trace lists D21. `TestReadCacheHostCalls` (cmd/windmill-lite)
 shows the difference: with the cache, three steps that read a resource
@@ -312,9 +318,10 @@ its runs do not list D24. `TestRunCommand` shows a state that one
 **D25, remote dispatch.** A host turns it on with
 `wl.Options.RemoteWindmill`, the host SDK's `remoteWindmill`, the
 `-remote-windmill` flags of `windmill-lite run` and `windmill-lite host`,
-or the plugin configuration's `remote_windmill`
+or the plugin configuration's `remote_windmill`, with dispatch targets
 ([platform interface](0007-platform-interface.md)). Each flow run of such a
-runtime lists D25 in its trace, whether or not a step dispatches there.
+runtime lists D25 in its trace, whether or not a step dispatches there. A
+runtime that only reads there (D26) does not list it.
 
 - The step's own job ids name no job there, so the dispatch goes without
   them as links. A job dispatched with no link left, as the stock
@@ -330,6 +337,34 @@ runtime lists D25 in its trace, whether or not a step dispatches there.
 - `TestRemoteDispatch` (wl) and `TestHostRemoteDispatch`
   (cmd/windmill-lite) show the requests that a stand-in for the real
   Windmill receives: without the step's own job ids as links.
+
+**D26, remote reads.** A host turns it on with the `reads` setting of the
+same real Windmill: `wl.RemoteWindmill.Reads`, the host SDK's
+`remoteWindmill.reads`, `-remote-windmill-reads`, or the plugin
+configuration's `remote_windmill.reads`
+([platform interface](0007-platform-interface.md#remote-reads)). Each flow
+run of such a runtime lists D26 in its trace, whether or not a step reads
+there.
+
+- The local sources answer first. The real Windmill answers only a path
+  that none of them holds, and the bundle's copy of the sync folder's
+  resources and variables is not read.
+- A run keeps the record of its first successful lookup of each
+  resource or variable path there, found or missing, and answers its later
+  reads of that path, of every kind, from it. A lookup that fails is not
+  kept. The listing and the exists checks go there at each call. A run
+  that a step dispatches locally looks the path up again.
+- No write goes there. A variable update of a path that only the real
+  Windmill holds answers 404. The stock client's `setState` on a state
+  that only the real Windmill holds finds that it exists, and its update
+  answers 404, which fails the step. A state that a step creates goes to
+  the resource store, and later reads find it first.
+- `TestRemoteReads` (wl) and `TestHostRemoteReads` (cmd/windmill-lite)
+  show the requests that a stand-in for the real Windmill receives: one
+  lookup of each path in each run, none for the bundle's copies, and none
+  for a write. `TestRemoteReadsScope` (wl) shows a locally dispatched run
+  looking the path up again while its parent keeps its record, and a
+  result cache that keeps no result holding a secret read there.
 
 **D5, the native boundary mode.** A native invocation runs
 in a `node:vm` context of the harness process, made for it and released

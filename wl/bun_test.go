@@ -170,16 +170,19 @@ func TestRunOnBun(t *testing.T) {
 	}
 }
 
-// countingCache is a host's result cache that counts what it stores.
+// countingCache is a host's result cache that counts what it stores, and
+// keeps a copy of it.
 type countingCache struct {
 	ResultCache
-	mu   sync.Mutex
-	puts int
+	mu     sync.Mutex
+	puts   int
+	values []byte // each stored value, one after another
 }
 
 func (c *countingCache) Put(ctx context.Context, key string, value []byte, expires time.Time) error {
 	c.mu.Lock()
 	c.puts++
+	c.values = append(c.values, value...)
 	c.mu.Unlock()
 	return c.ResultCache.Put(ctx, key, value, expires)
 }

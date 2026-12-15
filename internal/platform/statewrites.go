@@ -48,10 +48,14 @@ func (e storeFailure) Error() string {
 func (e storeFailure) Unwrap() error { return e.err }
 
 // readError is the API's error for a failed read of a resource: 500, with
-// the failure's text, marked as a store failure when the store failed.
+// the failure's text, marked as a store failure, when the store failed;
+// else a provider's own *Error as it is, or a 500 (providerError).
 func readError(err error) *Error {
 	var sf storeFailure
-	return &Error{Variant: "InternalErr", Message: err.Error(), StoreFailure: errors.As(err, &sf)}
+	if errors.As(err, &sf) {
+		return &Error{Variant: "InternalErr", Message: err.Error(), StoreFailure: true}
+	}
+	return providerError(err)
 }
 
 // storeWorkspace is the workspace the store keys the services' entries

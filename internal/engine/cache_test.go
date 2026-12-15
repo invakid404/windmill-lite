@@ -607,7 +607,7 @@ func TestCacheZeroTTL(t *testing.T) {
 	if !ok {
 		t.Fatal("no key")
 	}
-	if err := e.cachePut(ctx, key, time.Now(), time.Minute, jsonval.FromProducer([]byte(`"stored"`)), OriginNone, nil); err != nil {
+	if err := e.cachePut(ctx, nil, key, time.Now(), time.Minute, jsonval.FromProducer([]byte(`"stored"`)), OriginNone, nil); err != nil {
 		t.Fatal(err)
 	}
 	tr := runIt(t, e, `{}`, nil)

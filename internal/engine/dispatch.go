@@ -69,7 +69,27 @@ type ScriptRequest struct {
 	// which the facade answers its resource and variable reads from (as
 	// Invocation.Platform); nil means Config.Platform.
 	Platform *platform.Services
+	// Started, when not nil, is called once the job exists, before its
+	// arguments are resolved, with the job's context and a handle whose
+	// Latch latches the job (ScriptResult.Latched), as RunRequest.Started
+	// is called for a flow run.
+	Started func(ctx context.Context, r Run)
+
+	// dispatched says that a step dispatched the job locally (Dispatcher):
+	// its failure's error is masked by Config.MaskDispatched in its result
+	// and its job's record.
+	dispatched bool
 }
+
+// scriptRun is a script job as RunRequest.Started's handle is a flow run:
+// its Latch latches the job.
+type scriptRun struct {
+	id  string
+	rep *scriptReporter
+}
+
+func (s scriptRun) ID() string      { return s.id }
+func (s scriptRun) Latch(err error) { s.rep.latch.Set(err) }
 
 // ScriptResult is how a script job ended: its stored result, or its
 // failure value (Stored), in its stored form.
@@ -153,7 +173,15 @@ func (e *Engine) RunScript(ctx context.Context, req ScriptRequest) (res ScriptRe
 		return ScriptResult{}, heldElsewhere(id)
 	}
 	defer endJob()
-	defer func() { view.complete(res, err, rep.latch.Err() != nil) }()
+	defer func() {
+		if req.dispatched && err == nil && res.Failed {
+			res.Result = e.masked(req.Platform, res.Result, []string{""})
+		}
+		view.complete(res, err, rep.latch.Err() != nil)
+	}()
+	if req.Started != nil {
+		req.Started(ctx, scriptRun{id: id, rep: rep})
+	}
 	if req.MaxHeldBytes > 0 {
 		// The job's stored arguments alone may pass its limit, which then
 		// latches it before anything runs; its stored result counts
@@ -274,7 +302,7 @@ func (e *Engine) RunScript(ctx context.Context, req ScriptRequest) (res ScriptRe
 	if key != "" && ttl.stores() && !st.Failed && rep.latch.Err() == nil {
 		// A store that fails leaves the job's result as it is: the
 		// cache never fails a job.
-		_ = e.cachePut(ctx, key, time.Now(), ttl.duration(), st.Value, st.Origin, nil)
+		_ = e.cachePut(ctx, services, key, time.Now(), ttl.duration(), st.Value, st.Origin, nil)
 	}
 	return ScriptResult{ID: id, Failed: st.Failed, Result: st.Value}, nil
 }
@@ -606,7 +634,8 @@ func (x *Dispatcher) run(id string, d platform.Dispatch, args jsonval.Value, lin
 // dispatching run's identity.
 func (x *Dispatcher) runFlow(id, path string, args jsonval.Value, l parentLinks, host platform.Host, prep preparedRun) platform.JobResult {
 	ctx, limits, ended, settled := prep.ctx, prep.limits, prep.ended, prep.settled
-	req := RunRequest{ID: id, Path: path, Args: args, Exec: x.exec, ParentJob: l.job, RootJob: l.root, ParentPath: l.path, Host: host, Platform: x.services(host), Limits: limits}
+	services, started := x.services(id, host, true)
+	req := RunRequest{ID: id, Path: path, Args: args, Exec: x.exec, ParentJob: l.job, RootJob: l.root, ParentPath: l.path, Host: host, Platform: services, Started: started, Limits: limits, dispatched: true}
 	if settled != nil {
 		req.Hooks = onSettled{f: settled}
 	}
@@ -620,15 +649,20 @@ func (x *Dispatcher) runFlow(id, path string, args jsonval.Value, l parentLinks,
 		}
 		return platform.JobResult{Result: storedText(engineError("InternalErr", err.Error()))}
 	}
-	return platform.JobResult{Success: t.Status == conformance.RunSuccess, Result: storedText(t.Result)}
+	errs := t.ResultErrors
+	if t.ResultOrigin != OriginNone {
+		errs = []string{""}
+	}
+	return platform.JobResult{Success: t.Status == conformance.RunSuccess, Result: storedText(x.e.masked(services, t.Result, errs))}
 }
 
 // runScript runs a dispatched script, with the links its dispatch sent and
 // its dispatching run's identity.
 func (x *Dispatcher) runScript(id, path string, args jsonval.Value, l parentLinks, host platform.Host, prep preparedRun) platform.JobResult {
 	ctx, limits, ended, settled := prep.ctx, prep.limits, prep.ended, prep.settled
-	req := ScriptRequest{ID: id, Path: path, Args: args, Exec: x.exec, ParentJob: l.job, RootJob: l.root, ParentPath: l.path, Host: host, Platform: x.services(host),
-		MaxHeldBytes: limits.MaxHeldBytes, Bytes: limits.Bytes, ByteTotal: limits.ByteTotal}
+	services, started := x.services(id, host, false)
+	req := ScriptRequest{ID: id, Path: path, Args: args, Exec: x.exec, ParentJob: l.job, RootJob: l.root, ParentPath: l.path, Host: host, Platform: services, Started: started,
+		MaxHeldBytes: limits.MaxHeldBytes, Bytes: limits.Bytes, ByteTotal: limits.ByteTotal, dispatched: true}
 	var s *RunSettlement
 	exec := req.Exec
 	if exec == nil {
@@ -655,19 +689,41 @@ func (x *Dispatcher) runScript(id, path string, args jsonval.Value, l parentLink
 	if err != nil {
 		return platform.JobResult{Result: storedText(engineError("InternalErr", err.Error()))}
 	}
+	// RunScript masked a failure's error.
 	return platform.JobResult{Success: !r.Failed, Result: storedText(r.Result)}
 }
 
-// services is the platform services of a dispatched run of host's
-// identity: nil, the engine's, unless host sets a workspace other than
-// theirs, whose resource store entries are then keyed under it.
-func (x *Dispatcher) services(host platform.Host) *platform.Services {
-	if host.Workspace == "" || x.e.platform != nil && host.Workspace == x.e.platform.Workspace {
-		return nil
+// masked is result, the result of a run or a job that a step dispatched
+// locally, whose services are p, with Config.MaskDispatched applied to its
+// errors, the parts of it that errs points at.
+func (e *Engine) masked(p *platform.Services, result jsonval.Value, errs []string) jsonval.Value {
+	if e.maskDispatched == nil || len(errs) == 0 || result.IsZero() {
+		return result
 	}
-	s := x.e.platform.WithProviders(platform.Providers{})
-	s.Workspace = host.Workspace
-	return s
+	return e.maskDispatched(p, result, errs)
+}
+
+// services is the platform services of the dispatched run id of host's
+// identity, a flow's when flow is set, and the callback its request calls
+// when it starts: those of Config.RunServices, else nil, the engine's,
+// unless host sets a workspace other than theirs or the engine's have
+// remote reads, which each run reads through its own services
+// (platform.Services.WithProviders). A workspace other than the engine's
+// keys the services' resource store entries under it.
+func (x *Dispatcher) services(id string, host platform.Host, flow bool) (*platform.Services, func(context.Context, Run)) {
+	var s *platform.Services
+	var started func(context.Context, Run)
+	if x.e.runServices != nil {
+		s, started = x.e.runServices(id, flow)
+	}
+	other := host.Workspace != "" && (x.e.platform == nil || host.Workspace != x.e.platform.Workspace)
+	if s == nil && (other || x.e.platform != nil && x.e.platform.RemoteReads != nil) {
+		s = x.e.platform.WithProviders(platform.Providers{})
+	}
+	if other && s != nil {
+		s.Workspace = host.Workspace
+	}
+	return s, started
 }
 
 // parentLinks are the links a dispatch tracked in its parent gives its
