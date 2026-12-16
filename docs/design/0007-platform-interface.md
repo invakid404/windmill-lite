@@ -1228,6 +1228,12 @@ real Windmill, `internal/platform/remote`, serves remote dispatch
   never cached. A failing store answers 500 `Internal: windmill-lite: the
   resource store failed: <err>`, which the run's trace keeps as a
   warning, so `getState` throws rather than reading a missing state.
+- A remote read checks a record's path, its workspace and the fields that
+  windmill-lite reads, and no other field, even one that the API's schema
+  requires ([Remote reads](#remote-reads)). A real Windmill's records
+  differ from the schema: Windmill CE 1.862.0 answers a null `is_oauth`,
+  which a check of the schema would refuse, failing each run that reads
+  such a resource.
 
 ## Spec IDs relied on
 

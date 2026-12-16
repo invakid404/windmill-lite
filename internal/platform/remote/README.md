@@ -217,9 +217,9 @@ The dispatcher checks the record's path and workspace, and the presence
 and type of each field that windmill-lite reads, so a missing field never
 reads as its zero value. It checks no other field:
 
-| Record | Required | Optional, checked when present and not null | Not checked |
+| Record | Required | Optional | Not checked |
 |---|---|---|---|
-| `Resource` | `path`, equal to the path asked; `resource_type`, a string | `workspace_id`, equal to the workspace asked. `value`, any JSON value: missing or null, the value is null | every other field, `is_oauth` included |
+| `Resource` | `path`, equal to the path asked; `resource_type`, a string | `workspace_id`, equal to the workspace asked when present and not null. `value`, any JSON value: missing or null, the value is null | every other field, `is_oauth` included |
 | `ListableVariable` | `workspace_id`, equal to the workspace asked; `path`, equal to the path asked; `is_secret`, a boolean; `value`, a string | none | every other field |
 
 - A field that windmill-lite does not read is not checked, though the
