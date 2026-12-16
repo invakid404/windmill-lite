@@ -32,7 +32,7 @@ The package uses only Go's standard library.
 |---|---|
 | `remote.go` | `Config`, `Dispatcher`, `New`, `CheckURL`, `CheckTarget`, `Matches`, `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` |
 | `remote_test.go`, `reads_test.go` | The tests ([Tests](#tests)) |
-| `testdata/windmill-ce-1.862.0.json` | The answers of a Windmill CE 1.862.0 to record reads, every value redacted, which `TestRealRecords` reads |
+| `testdata/windmill-ce-1.862.0.json` | The answers of a Windmill CE 1.862.0 to record reads, which `TestRealRecords` reads. Each record's metadata is as recorded, its strings redacted. Each resource's `value` is invented test data of the recorded value's JSON structure |
 
 ## Public surface
 
@@ -279,7 +279,7 @@ server stands in for the real Windmill.
 | `TestNoRedirect` | A redirect is the answer, and its location sees no request |
 | `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
 | `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value, workspace or `is_oauth`, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |
-| `TestRealRecords` | The answers of a Windmill CE 1.862.0, every value redacted: a resource whose `is_oauth` is null and one whose `is_oauth` is false, a secret and a plain variable, and one at a resource's path, each read as its record. Each 404 is no record |
+| `TestRealRecords` | The recorded answers of a Windmill CE 1.862.0, with invented resource values, each read as its record: resources whose `is_oauth` is null and false, a secret and a plain variable, and a variable at a resource's path. Each 404 is no record |
 | `TestForwardRead` | The step's path and raw query as sent, with the token; the answer whatever its status, its content type kept; a path outside `/api/` sends nothing |
 | `TestReadFailures` | A read with no server is an `Unanswered` 503, and one whose connection drops an `Unanswered` 504; neither holds the token |
 | `TestRetention` | Each scope keeps its latest `MaxJobs`, and a busy scope does not push out another's jobs. The same id in two scopes is two jobs, and `MaxJobsTotal` drops the oldest of all. Dispatches and forwards from many scopes at once (run it with `-race`) |

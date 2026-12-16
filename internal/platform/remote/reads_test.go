@@ -219,11 +219,13 @@ func TestReads(t *testing.T) {
 	}
 }
 
-// The answers of a real Windmill, its values redacted
+// The recorded answers of a real Windmill
 // (testdata/windmill-ce-1.862.0.json), read as records: a resource that
 // has no variable at its path, whose is_oauth is null, as well as one that
 // has; a secret and a plain variable, and one at a resource's path. Each
-// 404 is no record. Every recorded answer is read.
+// 404 is no record. Every recorded answer is read. Each record's metadata
+// is as recorded, its strings redacted; each resource's value is invented
+// test data of the recorded value's JSON structure.
 func TestRealRecords(t *testing.T) {
 	type answer struct {
 		About       string          `json:"about"`
@@ -280,8 +282,9 @@ func TestRealRecords(t *testing.T) {
 	ctx := context.Background()
 
 	for _, c := range []struct{ path, typ, value string }{
-		{"f/app/api", "c_api", `{"key":"redacted","url":"redacted"}`},
-		{"f/app/queue", "c_queue", `{"auth":{"label":"redacted"},"servers":["redacted"],"require_tls":false}`},
+		// The invented values, byte for byte.
+		{"f/app/api", "c_api", `{"key":"test","url":"http://api.test"}`},
+		{"f/app/queue", "c_queue", `{"auth":{"label":"basic"},"servers":["queue.test"],"require_tls":true}`},
 	} {
 		r, ok, err := d.Resource(ctx, "ws", c.path)
 		if err != nil || !ok || r.Type != c.typ || string(r.Value) != c.value {

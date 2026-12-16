@@ -1,20 +1,20 @@
 {
   "windmill": "CE v1.862.0",
-  "taken": "The answers of a Windmill CE v1.862.0 server to GET requests made with a user's token, each record's members in the order the server sent them. Every string is redacted: the workspace is renamed ws, the paths are renamed under f/app/, the resource types are renamed, and each other string is a placeholder. A resource's value keeps its JSON structure. Booleans and nulls are as the server sent them.",
+  "taken": "The answers of a Windmill CE v1.862.0 server to GET requests made with a user's token. Recorded as sent: the status, the content type, each record's members in the order the server sent them, and every boolean and null outside a resource's value. Redacted: every string outside a resource's value; the workspace is renamed ws, the paths are renamed under f/app/, the resource types are renamed, and each other string is a placeholder. Invented: each resource's value, which is test data of the recorded value's JSON structure, not the server's.",
   "answers": [
     {
       "about": "a resource with no variable at its path: is_oauth is null",
       "route": "resources/get/f/app/api",
       "status": 200,
       "content_type": "application/json",
-      "body": {"workspace_id":"ws","path":"f/app/api","value":{"key":"redacted","url":"redacted"},"description":"redacted","resource_type":"c_api","extra_perms":{},"created_by":"redacted","edited_at":"2026-01-01T00:00:00.000000Z","is_linked":false,"is_refreshed":null,"is_oauth":null,"is_expired":null,"refresh_error":null,"account":null,"ws_specific":false,"is_draft":false}
+      "body": {"workspace_id":"ws","path":"f/app/api","value":{"key":"test","url":"http://api.test"},"description":"redacted","resource_type":"c_api","extra_perms":{},"created_by":"redacted","edited_at":"2026-01-01T00:00:00.000000Z","is_linked":false,"is_refreshed":null,"is_oauth":null,"is_expired":null,"refresh_error":null,"account":null,"ws_specific":false,"is_draft":false}
     },
     {
       "about": "a resource with a variable at its path: is_oauth is false",
       "route": "resources/get/f/app/queue",
       "status": 200,
       "content_type": "application/json",
-      "body": {"workspace_id":"ws","path":"f/app/queue","value":{"auth":{"label":"redacted"},"servers":["redacted"],"require_tls":false},"description":"redacted","resource_type":"c_queue","extra_perms":{},"created_by":"redacted","edited_at":"2026-01-01T00:00:00.000000Z","is_linked":true,"is_refreshed":null,"is_oauth":false,"is_expired":null,"refresh_error":null,"account":null,"ws_specific":false,"is_draft":false}
+      "body": {"workspace_id":"ws","path":"f/app/queue","value":{"auth":{"label":"basic"},"servers":["queue.test"],"require_tls":true},"description":"redacted","resource_type":"c_queue","extra_perms":{},"created_by":"redacted","edited_at":"2026-01-01T00:00:00.000000Z","is_linked":true,"is_refreshed":null,"is_oauth":false,"is_expired":null,"refresh_error":null,"account":null,"ws_specific":false,"is_draft":false}
     },
     {
       "about": "a secret variable, its value decrypted",
