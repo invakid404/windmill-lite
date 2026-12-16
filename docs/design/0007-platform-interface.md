@@ -631,7 +631,8 @@ A field that windmill-lite does not read is not checked, although the
 schema may require it, because the records that a real Windmill sends can
 differ from the schema there. Windmill CE 1.862.0 answers `is_oauth` null
 for a resource that has no variable at its path, where the schema requires
-a boolean: a check of `is_oauth` would refuse every such resource.
+a boolean. Requiring a boolean would reject each such resource read with a
+502.
 
 - A 404 means that the real Windmill holds no such path, and the read is
   answered as a missing path is answered locally.
@@ -1231,9 +1232,9 @@ real Windmill, `internal/platform/remote`, serves remote dispatch
 - A remote read checks a record's path, its workspace and the fields that
   windmill-lite reads, and no other field, even one that the API's schema
   requires ([Remote reads](#remote-reads)). A real Windmill's records
-  differ from the schema: Windmill CE 1.862.0 answers a null `is_oauth`,
-  which a check of the schema would refuse, failing each run that reads
-  such a resource.
+  differ from the schema: Windmill CE 1.862.0 answers a null `is_oauth`
+  for a resource that has no variable at its path. Requiring a boolean
+  would reject each such resource read with a 502.
 
 ## Spec IDs relied on
 
