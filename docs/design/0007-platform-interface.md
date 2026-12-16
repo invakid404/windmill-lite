@@ -614,20 +614,24 @@ the record as Windmill stores it: a resource's type and raw value, a
 variable's value, a secret's plaintext as Windmill decrypts it by default,
 and whether it is secret.
 
-The record must be the one that the API's schema describes, for the path
-and the workspace asked. Only the fields that windmill-lite reads are
+The record must be the API's record of the path and the workspace asked.
+Only its path, its workspace and the fields that windmill-lite reads are
 checked:
 
 | Record | Must hold | May leave out |
 |---|---|---|
-| `Resource` | `path`, the path asked; `resource_type`, a string; `is_oauth`, a boolean | `workspace_id`, which must be the workspace asked when present; `value`, which is then null, as is a null `value`; the other fields |
+| `Resource` | `path`, the path asked; `resource_type`, a string | `workspace_id`, which must be the workspace asked when present and not null; `value`, which is then null, as is a null `value`; the other fields, `is_oauth` included |
 | `ListableVariable` | `workspace_id`, the workspace asked; `path`, the path asked; `is_secret`, a boolean; `value`, a string, which a read answers with | the other fields |
 
 Any other answer with a success status, such as an error object that a
 gateway sends with status 200, or the record of another workspace, is a
-502 and is not kept. A field that windmill-lite does not read, such as
-`extra_perms`, is not checked, although the schema requires it: requiring
-it would refuse the records of a Windmill version that differs there.
+502 and is not kept.
+
+A field that windmill-lite does not read is not checked, although the
+schema may require it, because the records that a real Windmill sends can
+differ from the schema there. Windmill CE 1.862.0 answers `is_oauth` null
+for a resource that has no variable at its path, where the schema requires
+a boolean: a check of `is_oauth` would refuse every such resource.
 
 - A 404 means that the real Windmill holds no such path, and the read is
   answered as a missing path is answered locally.

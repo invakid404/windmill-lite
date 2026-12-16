@@ -32,6 +32,7 @@ The package uses only Go's standard library.
 |---|---|
 | `remote.go` | `Config`, `Dispatcher`, `New`, `CheckURL`, `CheckTarget`, `Matches`, `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` |
 | `remote_test.go`, `reads_test.go` | The tests ([Tests](#tests)) |
+| `testdata/windmill-ce-1.862.0.json` | The answers of a Windmill CE 1.862.0 to record reads, every value redacted, which `TestRealRecords` reads |
 
 ## Public surface
 
@@ -211,21 +212,24 @@ With `Config.Reads`, the dispatcher reads for the platform services
 | `Variable` | `GET {url}/api/w/{workspace}/variables/get/{path}` | The record's `value`, a secret's plaintext as Windmill decrypts it by default, and `is_secret`; `false` for a 404 |
 | `ForwardRead` | `GET {url}` + the step's own path and raw query, under `/api/` | Windmill's answer, whatever its status, as a dispatch's |
 
-The record must be the API's, as the vendored schema gives it, for the
-path and the workspace asked. Each field that windmill-lite reads is
-checked for its presence and its type, so a missing field never reads as
-its zero value:
+The record must be the API's record of the path and the workspace asked.
+The dispatcher checks the record's path and workspace, and the presence
+and type of each field that windmill-lite reads, so a missing field never
+reads as its zero value. It checks no other field:
 
-| Record | Required | Optional |
-|---|---|---|
-| `Resource` | `path`, equal to the path asked; `resource_type`, a string; `is_oauth`, a boolean | `workspace_id`, equal to the workspace asked; `value`, any JSON value. Missing or null, the value is null |
-| `ListableVariable` | `workspace_id`, equal to the workspace asked; `path`, equal to the path asked; `is_secret`, a boolean; `value`, a string | every other field |
+| Record | Required | Optional, checked when present and not null | Not checked |
+|---|---|---|---|
+| `Resource` | `path`, equal to the path asked; `resource_type`, a string | `workspace_id`, equal to the workspace asked. `value`, any JSON value: missing or null, the value is null | every other field, `is_oauth` included |
+| `ListableVariable` | `workspace_id`, equal to the workspace asked; `path`, equal to the path asked; `is_secret`, a boolean; `value`, a string | none | every other field |
 
+- A field that windmill-lite does not read is not checked, though the
+  schema may require it. Windmill CE 1.862.0 answers `is_oauth` null for
+  a resource that has no variable at its path, where the schema requires
+  a boolean, and a record without `extra_perms` is read too.
 - The schema leaves a variable's `value` optional, but a read answers
   with it, so a record without a string value is refused too.
-- A field that windmill-lite does not read is not checked, though the
-  schema may require it, such as `extra_perms`. A record that lacks it is
-  read, so a Windmill version whose records differ there still answers.
+- A missing or null `is_secret` is refused rather than read as `false`:
+  it decides whether the host masks the value.
 
 - Each segment of the path is escaped. The workspace is the one that the
   platform services give: the call's, or the run's.
@@ -254,7 +258,7 @@ its zero value:
 | Is a remembered id scoped? | To the workspace of its request and the workspace scope of the run that dispatched it | A step of another workspace finds no such job, as with the local dispatcher |
 | Does a read return the value or the record? | The record, `resources/get` and `variables/get`, which windmill-lite interpolates itself | Windmill's interpolated read and a worker's argument resolve differently; one raw record serves the raw read, the interpolated read and the worker's argument, each by its own rules |
 | Is a read that got no answer a missing path? | No: it is an error marked `Unanswered` | A step must not take an outage for a resource that does not exist |
-| Is a record checked against the schema? | Yes: each required field's presence and type, and the path | An error object that a gateway sends with status 200 would otherwise read as an empty, kept value |
+| Which fields of a record are checked? | Its path and workspace, and the presence and type of each field that windmill-lite reads; no other field, even one that the schema requires | An error object that a gateway sends with status 200 would otherwise read as an empty, kept value. A check of a field that windmill-lite never reads refuses real records: Windmill CE sends a null `is_oauth`, which the schema requires as a boolean |
 
 ## Tests
 
@@ -274,7 +278,8 @@ server stands in for the real Windmill.
 | `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
 | `TestNoRedirect` | A redirect is the answer, and its location sees no request |
 | `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
-| `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value or workspace, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |
+| `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value, workspace or `is_oauth`, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |
+| `TestRealRecords` | The answers of a Windmill CE 1.862.0, every value redacted: a resource whose `is_oauth` is null and one whose `is_oauth` is false, a secret and a plain variable, and one at a resource's path, each read as its record. Each 404 is no record |
 | `TestForwardRead` | The step's path and raw query as sent, with the token; the answer whatever its status, its content type kept; a path outside `/api/` sends nothing |
 | `TestReadFailures` | A read with no server is an `Unanswered` 503, and one whose connection drops an `Unanswered` 504; neither holds the token |
 | `TestRetention` | Each scope keeps its latest `MaxJobs`, and a busy scope does not push out another's jobs. The same id in two scopes is two jobs, and `MaxJobsTotal` drops the oldest of all. Dispatches and forwards from many scopes at once (run it with `-race`) |
