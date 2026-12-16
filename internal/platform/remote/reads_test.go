@@ -1,13 +1,17 @@
 package remote
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -24,33 +28,47 @@ import (
 //
 //   - another answer that is not a 2xx;
 //   - a 2xx that is not the API's record of the path: not an object, a
-//     required field missing or null or of another type, another path,
-//     another workspace, or a variable without a string value;
+//     path missing, null or another, another workspace, a resource_type
+//     that is not a string, or a variable whose is_secret is not a boolean
+//     or whose value is not a string;
 //   - a record that holds the token in any of its strings once decoded,
 //     or in JSON text inside one.
 //
-// A resource's value and workspace_id may be null or missing, and a field
-// that windmill-lite does not read, such as extra_perms, may be missing.
-// The path's segments are escaped.
+// A resource's value and workspace_id may be null or missing. A field that
+// windmill-lite does not read is not checked: a resource's is_oauth may be
+// null, as Windmill CE sends it, or missing, and so may extra_perms. The
+// path's segments are escaped.
 func TestReads(t *testing.T) {
 	s := newStandIn(t)
 	// esc is the token with its first character as a JSON \u escape.
 	esc := fmt.Sprintf(`\u%04x`, token[0]) + token[1:]
 	records := map[string]string{
-		"resources/get/f/app/db":      `{"workspace_id":"ws","path":"f/app/db","resource_type":"postgresql","value":{"password":"$var:f/app/pw","port":5432},"is_oauth":false}`,
-		"resources/get/f/app/null":    `{"workspace_id":null,"path":"f/app/null","resource_type":"any","value":null,"is_oauth":false}`,
-		"resources/get/f/app/novalue": `{"path":"f/app/novalue","resource_type":"any","is_oauth":true}`,
-		"variables/get/f/app/pw":      `{"workspace_id":"ws","path":"f/app/pw","value":"hunter2","is_secret":true}`,
-		"variables/get/f/app/plain":   `{"workspace_id":"ws","path":"f/app/plain","value":"v","is_secret":false,"description":""}`,
-		"variables/get/f/app/empty":   `{"workspace_id":"ws","path":"f/app/empty","value":"","is_secret":false}`,
+		"resources/get/f/app/db":         `{"workspace_id":"ws","path":"f/app/db","resource_type":"postgresql","value":{"password":"$var:f/app/pw","port":5432},"is_oauth":false}`,
+		"resources/get/f/app/null":       `{"workspace_id":null,"path":"f/app/null","resource_type":"any","value":null,"is_oauth":false}`,
+		"resources/get/f/app/novalue":    `{"path":"f/app/novalue","resource_type":"any","is_oauth":true}`,
+		"resources/get/f/app/no-oauth":   `{"path":"f/app/no-oauth","resource_type":"any","value":1}`,
+		"resources/get/f/app/null-oauth": `{"workspace_id":"ws","path":"f/app/null-oauth","resource_type":"any","value":{"a":1},"is_oauth":null,"is_linked":false}`,
+		"variables/get/f/app/pw":         `{"workspace_id":"ws","path":"f/app/pw","value":"hunter2","is_secret":true}`,
+		"variables/get/f/app/plain":      `{"workspace_id":"ws","path":"f/app/plain","value":"v","is_secret":false,"description":""}`,
+		"variables/get/f/app/empty":      `{"workspace_id":"ws","path":"f/app/empty","value":"","is_secret":false}`,
 		// Not the record of the path.
 		"resources/get/f/app/text":     `"not a record"`,
 		"resources/get/f/app/error":    `{"error":"an intermediary's own answer"}`,
-		"resources/get/f/app/no-oauth": `{"path":"f/app/no-oauth","resource_type":"any","value":1}`,
 		"resources/get/f/app/no-type":  `{"path":"f/app/no-type","resource_type":null,"value":1,"is_oauth":false}`,
+		"resources/get/f/app/untyped":  `{"path":"f/app/untyped","value":1,"is_oauth":false}`,
+		"resources/get/f/app/numtype":  `{"path":"f/app/numtype","resource_type":7,"value":1,"is_oauth":null}`,
 		"resources/get/f/app/moved2":   `{"path":"f/app/other","resource_type":"any","value":1,"is_oauth":false}`,
+		"resources/get/f/app/nopath":   `{"workspace_id":"ws","resource_type":"any","value":1,"is_oauth":null}`,
+		"resources/get/f/app/nullpath": `{"path":null,"resource_type":"any","value":1,"is_oauth":null}`,
 		"variables/get/f/app/error":    `{"error":"an intermediary's own answer"}`,
 		"variables/get/f/app/no-ws":    `{"path":"f/app/no-ws","value":"v","is_secret":false}`,
+		"variables/get/f/app/nullws":   `{"workspace_id":null,"path":"f/app/nullws","value":"v","is_secret":false}`,
+		"variables/get/f/app/moved2":   `{"workspace_id":"ws","path":"f/app/other","value":"v","is_secret":false}`,
+		"variables/get/f/app/nopath":   `{"workspace_id":"ws","value":"v","is_secret":false}`,
+		"variables/get/f/app/nullpath": `{"workspace_id":"ws","path":null,"value":"v","is_secret":false}`,
+		"variables/get/f/app/noflag":   `{"workspace_id":"ws","path":"f/app/noflag","value":"v"}`,
+		"variables/get/f/app/nullflag": `{"workspace_id":"ws","path":"f/app/nullflag","value":"v","is_secret":null}`,
+		"variables/get/f/app/numv":     `{"workspace_id":"ws","path":"f/app/numv","value":5,"is_secret":false}`,
 		"variables/get/f/app/flag":     `{"workspace_id":"ws","path":"f/app/flag","value":"v","is_secret":"true"}`,
 		"variables/get/f/app/novalue":  `{"workspace_id":"ws","path":"f/app/novalue","is_secret":true}`,
 		"variables/get/f/app/nullv":    `{"workspace_id":"ws","path":"f/app/nullv","value":null,"is_secret":false}`,
@@ -89,6 +107,8 @@ func TestReads(t *testing.T) {
 		{"f/app/db", "postgresql", `{"password":"$var:f/app/pw","port":5432}`},
 		{"f/app/null", "any", "null"},
 		{"f/app/novalue", "any", "null"},
+		{"f/app/no-oauth", "any", "1"},
+		{"f/app/null-oauth", "any", `{"a":1}`},
 	} {
 		r, ok, err := d.Resource(ctx, "ws", c.path)
 		if err != nil || !ok || r.Type != c.typ || string(r.Value) != c.value {
@@ -136,11 +156,21 @@ func TestReads(t *testing.T) {
 		{"a redirect", resource("f/app/moved"), 502, "remote windmill: the answer to resources/get/f/app/moved has the status 302"},
 		{"an answer that is not an object", resource("f/app/text"), 502, notResource("f/app/text")},
 		{"an error object for a resource", resource("f/app/error"), 502, notResource("f/app/error")},
-		{"a resource without is_oauth", resource("f/app/no-oauth"), 502, notResource("f/app/no-oauth")},
 		{"a null resource_type", resource("f/app/no-type"), 502, notResource("f/app/no-type")},
+		{"a resource without resource_type", resource("f/app/untyped"), 502, notResource("f/app/untyped")},
+		{"a resource_type that is a number", resource("f/app/numtype"), 502, notResource("f/app/numtype")},
 		{"the record of another path", resource("f/app/moved2"), 502, notResource("f/app/moved2")},
+		{"a resource without path", resource("f/app/nopath"), 502, notResource("f/app/nopath")},
+		{"a resource whose path is null", resource("f/app/nullpath"), 502, notResource("f/app/nullpath")},
 		{"an error object for a variable", variable("f/app/error"), 502, notVariable("f/app/error")},
 		{"a variable without workspace_id", variable("f/app/no-ws"), 502, notVariable("f/app/no-ws")},
+		{"a variable whose workspace_id is null", variable("f/app/nullws"), 502, notVariable("f/app/nullws")},
+		{"the variable of another path", variable("f/app/moved2"), 502, notVariable("f/app/moved2")},
+		{"a variable without path", variable("f/app/nopath"), 502, notVariable("f/app/nopath")},
+		{"a variable whose path is null", variable("f/app/nullpath"), 502, notVariable("f/app/nullpath")},
+		{"a variable without is_secret", variable("f/app/noflag"), 502, notVariable("f/app/noflag")},
+		{"a null is_secret", variable("f/app/nullflag"), 502, notVariable("f/app/nullflag")},
+		{"a variable whose value is a number", variable("f/app/numv"), 502, notVariable("f/app/numv")},
 		{"a resource of another workspace", resource("f/app/otherws"), 502, notResource("f/app/otherws")},
 		{"a resource whose workspace_id is a number", resource("f/app/numws"), 502, notResource("f/app/numws")},
 		{"a variable of another workspace", variable("f/app/otherws"), 502, notVariable("f/app/otherws")},
@@ -188,6 +218,111 @@ func TestReads(t *testing.T) {
 	}
 	if n := len(s.take()); n != 6 {
 		t.Errorf("the run read %d times, want 6: each refused answer and each record once", n)
+	}
+}
+
+// The recorded answers of a real Windmill
+// (testdata/windmill-ce-1.862.0.json), read as records: a resource that
+// has no variable at its path, whose is_oauth is null, as well as one that
+// has; a secret and a plain variable, and one at a resource's path. Each
+// 404 is no record. Every recorded answer is read. Each record's metadata
+// is as recorded, its strings redacted; each resource's value is invented
+// test data of the recorded value's JSON structure.
+func TestRealRecords(t *testing.T) {
+	type answer struct {
+		About       string          `json:"about"`
+		Route       string          `json:"route"`
+		Status      int             `json:"status"`
+		ContentType string          `json:"content_type"`
+		Body        json.RawMessage `json:"body"`
+		Text        string          `json:"text"`
+	}
+	var fixture struct {
+		Windmill string   `json:"windmill"`
+		Answers  []answer `json:"answers"`
+	}
+	b, err := os.ReadFile(filepath.Join("testdata", "windmill-ce-1.862.0.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &fixture); err != nil || fixture.Windmill == "" {
+		t.Fatalf("the fixture: %v, Windmill %q", err, fixture.Windmill)
+	}
+	answers := map[string]answer{}
+	bodies := map[string][]byte{}
+	for _, a := range fixture.Answers {
+		body := []byte(a.Text)
+		if a.Body != nil {
+			var c bytes.Buffer
+			if err := json.Compact(&c, a.Body); err != nil {
+				t.Fatalf("%s: %v", a.About, err)
+			}
+			body = c.Bytes()
+		}
+		answers[a.Route], bodies[a.Route] = a, body
+	}
+	// The fixture keeps both forms of is_oauth that Windmill CE sends.
+	for route, want := range map[string]string{"resources/get/f/app/api": "null", "resources/get/f/app/queue": "false"} {
+		if rec, ok := jsonObject(bodies[route]); !ok || string(rec["is_oauth"]) != want {
+			t.Errorf("the fixture's %s: is_oauth %s, want %s", route, rec["is_oauth"], want)
+		}
+	}
+
+	s := newStandIn(t)
+	s.setAnswer(func(w http.ResponseWriter, r *http.Request) {
+		route := strings.TrimPrefix(r.URL.Path, "/api/w/ws/")
+		a, ok := answers[route]
+		if !ok {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Content-Type", a.ContentType)
+		w.WriteHeader(a.Status)
+		w.Write(bodies[route])
+	})
+	d := dispatcher(t, s.URL)
+	ctx := context.Background()
+
+	for _, c := range []struct{ path, typ, value string }{
+		// The invented values, byte for byte.
+		{"f/app/api", "c_api", `{"key":"test","url":"http://api.test"}`},
+		{"f/app/queue", "c_queue", `{"auth":{"label":"basic"},"servers":["queue.test"],"require_tls":true}`},
+	} {
+		r, ok, err := d.Resource(ctx, "ws", c.path)
+		if err != nil || !ok || r.Type != c.typ || string(r.Value) != c.value {
+			t.Errorf("the resource %s: %+v %t %v", c.path, r, ok, err)
+		}
+	}
+	for _, c := range []struct {
+		path string
+		want platform.Variable
+	}{
+		{"f/app/password", platform.Variable{Value: "redacted password", IsSecret: true}},
+		{"f/app/host", platform.Variable{Value: "redacted host"}},
+		{"f/app/queue", platform.Variable{Value: "redacted link"}},
+	} {
+		if v, ok, err := d.Variable(ctx, "ws", c.path); err != nil || !ok || v != c.want {
+			t.Errorf("the variable %s: %+v %t %v", c.path, v, ok, err)
+		}
+	}
+	if _, ok, err := d.Resource(ctx, "ws", "f/app/missing"); ok || err != nil {
+		t.Errorf("a missing resource: %t %v, want no resource and no error", ok, err)
+	}
+	if _, ok, err := d.Variable(ctx, "ws", "f/app/missing"); ok || err != nil {
+		t.Errorf("a missing variable: %t %v, want no variable and no error", ok, err)
+	}
+
+	read := map[string]bool{}
+	for _, r := range s.take() {
+		read[strings.TrimPrefix(r.Path, "/api/w/ws/")] = true
+	}
+	for route, a := range answers {
+		if !read[route] {
+			t.Errorf("the recorded answer %s (%s) was never read", route, a.About)
+		}
+	}
+	if len(read) != len(answers) {
+		t.Errorf("read %d routes, want the %d recorded: %v", len(read), len(answers), read)
 	}
 }
 

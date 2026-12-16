@@ -598,12 +598,13 @@ func (d *Dispatcher) failure(status int, what string, ctx context.Context, err e
 // whose record gives the resource's type and its value as stored. A 404 is
 // no resource there.
 //
-// The record is the API's Resource, whose path, resource_type and is_oauth
-// are required: an answer without them, with a path other than path, or
-// with a workspace_id other than workspace, is a 502. workspace_id may be
-// missing or null, and so may the value, which is then a null value. Only
-// the fields that windmill-lite reads are checked, so a record that lacks
-// another field, such as extra_perms, is read.
+// The record is the API's Resource of path in workspace: its path must be
+// path, its workspace_id missing, null or workspace, and its resource_type
+// a string. Any other answer is a 502. The value may be missing or null,
+// which is then a null value. No other field is checked, since
+// windmill-lite reads none: Windmill CE answers is_oauth null for a
+// resource that has no variable at its path, although the API's schema
+// marks is_oauth as a required boolean.
 func (d *Dispatcher) Resource(ctx context.Context, workspace, path string) (platform.Resource, bool, error) {
 	route := "resources/get/" + escapePath(path)
 	b, err := d.read(ctx, workspace, route)
@@ -612,7 +613,7 @@ func (d *Dispatcher) Resource(ctx context.Context, workspace, path string) (plat
 	}
 	rec, ok := jsonObject(b)
 	var typ string
-	if !ok || !isString(rec["path"], path) || !absentOr(rec["workspace_id"], workspace) || !decodes(rec["resource_type"], &typ) || !isBool(rec["is_oauth"]) {
+	if !ok || !isString(rec["path"], path) || !absentOr(rec["workspace_id"], workspace) || !decodes(rec["resource_type"], &typ) {
 		return platform.Resource{}, false, d.badAnswer(route, "is not the API's Resource record of "+path)
 	}
 	value := rec["value"]
@@ -627,11 +628,12 @@ func (d *Dispatcher) Resource(ctx context.Context, workspace, path string) (plat
 // whose record gives its value, a secret's plaintext as Windmill decrypts
 // it by default, and whether it is secret. A 404 is no variable there.
 //
-// The record is the API's ListableVariable, whose workspace_id, path and
-// is_secret are required: an answer without them, with a path other than
-// path or a workspace_id other than workspace, or without a string value,
-// which a read answers with, is a 502. Only the fields that windmill-lite
-// reads are checked, as for a resource.
+// The record is the API's ListableVariable of path in workspace: its path
+// must be path, its workspace_id workspace, its is_secret a boolean and its
+// value a string, which a read answers with. Any other answer is a 502. A
+// missing or null is_secret is refused rather than read as false, since it
+// decides whether the host masks the value. No other field is checked, as
+// for a resource.
 func (d *Dispatcher) Variable(ctx context.Context, workspace, path string) (platform.Variable, bool, error) {
 	route := "variables/get/" + escapePath(path)
 	b, err := d.read(ctx, workspace, route)
@@ -705,12 +707,6 @@ func isString(m json.RawMessage, want string) bool {
 // absentOr reports whether m is missing, null, or the JSON string want.
 func absentOr(m json.RawMessage, want string) bool {
 	return m == nil || string(m) == "null" || isString(m, want)
-}
-
-// isBool reports whether m is a JSON boolean.
-func isBool(m json.RawMessage) bool {
-	var b bool
-	return decodes(m, &b)
 }
 
 // escapePath escapes each segment of a path for a URL's path.
