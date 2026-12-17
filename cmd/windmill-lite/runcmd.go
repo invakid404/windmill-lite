@@ -34,6 +34,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	hello := fs.Duration("harness-hello-timeout", 0, "how long the engine waits for each harness process's hello, which comes once the bundle's host-provided modules and host plugin have loaded (default 10s)")
 	data := fs.String("data", "", "the data `directory` the runtime writes into (default: a temporary one, removed afterwards)")
 	digest := fs.String("digest", "", "the bundle `digest` the bundle must have")
+	part := fs.String("part", "", "the `part` of a bundle with parts to open, which a bundle with parts needs (ADR 0014)")
 	variables := fs.String("variables", "", "a JSON `file` of host variables, keyed by path, as in a bundle's data/variables.json; secrets go here")
 	resources := fs.String("resources", "", "a JSON `file` of host resources, keyed by path, as in a bundle's data/resources.json")
 	trace := fs.Bool("trace", false, "print the run's steps and platform calls with the outcome")
@@ -78,6 +79,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		DataDir:        *data,
 		ModuleState:    *mode,
 		Digest:         *digest,
+		Part:           *part,
 		EngineVersion:  resolveVersion(),
 		Diagnostics:    stderr,
 		QuickJSOnly:    *quickJSOnly,

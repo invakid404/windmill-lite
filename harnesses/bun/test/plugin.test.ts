@@ -4,9 +4,12 @@
 // (host mode) run conformance/plugins/hooks.yaml through the real harness.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { decodeAll, encode, FrameReader, frame, Raw } from "../runtime/frame.ts";
-import { declaration, dispatch, HostCallFailure, type Plugin, replyText, type SpawnedPlugin } from "../runtime/plugin.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { declaration, dispatch, HostCallFailure, loadPlugin, type Plugin, replyText, type SpawnedPlugin } from "../runtime/plugin.ts";
 import { Runtime } from "../runtime/runtime.ts";
 
 const site = { path: "m:a", flow: "f/x", module: "a", script: "f/x/a" };
@@ -626,5 +629,60 @@ describe("the runtime", () => {
     expect(reply?.error?.code).toBe("plugin_error");
     expect(reply?.error?.message).toContain("observer down");
     failing.runtime.onClose();
+  });
+});
+
+describe("loadPlugin", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wl-plugin-parts-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const g = globalThis as Record<string, unknown>;
+  // A module of the parts a and b: its top level, and each part's function,
+  // count their runs in globalThis.
+  const partsModule = (name: string) => {
+    const path = join(dir, name);
+    writeFileSync(
+      path,
+      `const g = globalThis;\ng.wlTop = (g.wlTop ?? 0) + 1;\n` +
+        `export default { parts: {\n` +
+        `  a: async () => { g.wlA = (g.wlA ?? 0) + 1; return { providers: { p: () => ({ result: 1 }) } }; },\n` +
+        `  b: () => { g.wlB = (g.wlB ?? 0) + 1; return { onRunEnd: () => [] }; },\n` +
+        `  c: 1,\n` +
+        `  d: () => null,\n` +
+        `} };\n`,
+    );
+    return path;
+  };
+
+  test("of a plugin of parts, runs the selected part's function alone, once, and returns its plugin", async () => {
+    const path = partsModule("parts.ts");
+    try {
+      const first = await loadPlugin(path, "a");
+      expect(declaration(first)).toEqual({ providers: ["p"] });
+      // A second load, as a host's second connect(), makes no new plugin.
+      expect(await loadPlugin(path, "a")).toBe(first);
+      expect([g.wlTop, g.wlA, g.wlB]).toEqual([1, 1, undefined]);
+    } finally {
+      delete g.wlTop;
+      delete g.wlA;
+    }
+  });
+
+  test("refuses a part that the plugin does not define, none for a plugin of parts, and a part for a plugin without parts, naming the parts", async () => {
+    const path = partsModule("refusals.ts");
+    const plain = join(dir, "plain.ts");
+    writeFileSync(plain, `export default { onRunEnd: () => [], parts: { a: () => ({}) } };\n`);
+    try {
+      await expect(loadPlugin(path)).rejects.toThrow(`${path} defines the parts a, b, c, d, and none is selected`);
+      await expect(loadPlugin(path, "x")).rejects.toThrow(`${path} defines no part "x"; its parts are a, b, c, d`);
+      await expect(loadPlugin(path, "c")).rejects.toThrow(`${path}: parts.c is not a function`);
+      await expect(loadPlugin(path, "d")).rejects.toThrow(`${path}: the part d returned no plugin`);
+      expect([g.wlA, g.wlB]).toEqual([undefined, undefined]);
+      // A plugin with hooks beside a member named parts is a plugin
+      // without parts, as before.
+      expect(declaration(await loadPlugin(plain))).toEqual({ on_run_end: true });
+      await expect(loadPlugin(plain, "a")).rejects.toThrow(`${plain} defines no parts, and the part "a" is selected`);
+    } finally {
+      delete g.wlTop;
+    }
   });
 });

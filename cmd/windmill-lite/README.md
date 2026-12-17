@@ -188,6 +188,7 @@ starts. SIGINT and SIGTERM cancel the run.
 | `-harness-hello-timeout` | A duration, such as `30s` | `10s` | How long the engine waits for each harness process's hello, which comes once the process has loaded the bundle's host-provided modules and host plugin (`HarnessHelloTimeout` in [wl](../../wl/README.md#the-hello-bound)). A process that misses it fails the open of a bundle with a host plugin, or else the run before its step starts, with an error that names `Options.HarnessHelloTimeout`. A negative value is a usage error. |
 | `-data` | A directory | A temporary directory, removed afterwards | The data directory that the run writes into |
 | `-digest` | A digest | None | The digest that the bundle must have |
+| `-part` | A part's name | None | The [part](../../docs/glossary.md#part) of a bundle with parts to open, whose roots, providers, host-provided modules and plugin part alone it runs (`Options.Part` in [wl](../../wl/README.md#parts)). A bundle with parts needs it, and a bundle without parts refuses it. |
 | `-variables` | A file | None | The host's variables, keyed by path (below). Secrets go here: a bundle never holds a secret's value. |
 | `-resources` | A file | None | The host's resources, keyed by path (below) |
 | `-resource-store` | `memory` or `redis` | `memory` | The store of the resources that steps write, such as the stock client's state. `memory` keeps them for the run only, a named [deviation](../../docs/design/0001-equivalence-contract.md#5-named-deviations) of the equivalence contract. `redis` keeps them on the Redis that the environment variable `WL_REDIS_URL` names ([Choosing a resource store](../../docs/resource-stores.md)). |
@@ -256,8 +257,11 @@ A resources file maps each path to the resource's `resource_type` and
   is not the one that `-digest` gives.
 - The bundle has steps, and `-harness-runtime` is not set, or names a
   runtime with another digest than the bundle's.
+- The bundle has parts, and `-part` names none of them, or the bundle has
+  no parts, and `-part` is set. The error names the bundle's parts.
 - `--args`, `-variables` or `-resources` does not read as JSON, or `<path>`
-  names no flow or root script of the bundle.
+  names no flow or root script of the bundle, or of the part that `-part`
+  names.
 - `-resource-store` names a store other than `memory` or `redis`.
 - `-resource-store redis`, and `WL_REDIS_URL` is not set or does not parse,
   Redis cannot be reached, or its `maxmemory-policy` is `allkeys-*` without
@@ -392,6 +396,7 @@ The host that starts it passes:
 | `--kill-after` | A duration, such as `30s` | `30s` | The watchdog's limit of silence from the host. After it, the engine kills the host. `0` turns the watchdog off. |
 | `-data` | A directory | A temporary directory, removed afterwards | The data directory that the runtime writes into |
 | `-digest` | A digest | None | The digest that the bundle must have |
+| `-part` | A part's name | None | The part of a bundle with parts that the host serves, as for `run`. The Bun host SDK passes its `part` option. |
 | `-variables`, `-resources` | A file | None | The host's variables and resources, as for [`run`](#variables-and-resources-files) |
 | `-plugin-timeout` | A duration | `1m` | How long a call to the host's [host plugin](../../docs/glossary.md#host-plugin) waits for its reply |
 | `-resource-store` | `memory` or `redis` | `memory` | The store of the resources that steps write, as for `run`. `memory` keeps them while the host's connection lasts, for every run of the host. `redis` keeps them on the Redis that `WL_REDIS_URL` names. |
@@ -403,7 +408,7 @@ The host that starts it passes:
 | `-remote-windmill`, `-remote-windmill-target`, `-remote-windmill-reads`, `-remote-windmill-timeout`, `-remote-windmill-token-env` | As for `run` | As for `run` | A real Windmill on which the host's steps' dispatches of targets outside the bundle start, and which answers their reads that no local source holds, as for `run` ([Remote dispatch](#remote-dispatch), [Remote reads](#remote-reads)). The Bun host SDK's `remoteWindmill` sets them, and passes the token in `WL_REMOTE_WINDMILL_TOKEN`. |
 | `-result-polls-for-all-jobs` | None | Off | The host's steps' result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). |
 | `-quickjs-only` | None | Off | As for `run`: the Go evaluator of expressions is off |
-| `-check-bundle` | A digest | None | Checks the bundle directory as host mode opens it, before the handshake: a directory, not an archive, against its manifest, `-digest`, this digest and this engine's version. Then it exits, 0 or 1, without connecting. The Bun host SDK runs it, with its other flags, before it loads a bundle's own plugin. |
+| `-check-bundle` | A digest | None | Checks the bundle directory as host mode opens it, before the handshake: a directory, not an archive, against its manifest, `-digest`, this digest, this engine's version and `-part`. Then it exits, 0 or 1, without connecting. The Bun host SDK runs it, with its other flags, before it loads a bundle's own plugin. |
 | `-cpuprofile` | A file | None | Writes a CPU profile of the engine to the file ([Profiling](#profiling)) |
 
 The engine refuses the host in the handshake, with one of these codes:
@@ -518,6 +523,7 @@ whose digest passed.
 |---|---|---|---|
 | `bundle` | A directory or a `.wlb` file | None: required | The bundle |
 | `digest` | A digest | None | The digest that the bundle must have |
+| `part` | A part's name | None | The part of a bundle with parts to open (`Options.Part` in [wl](../../wl/README.md#parts)). A bundle with parts needs it, and a bundle without parts refuses it. |
 | `bun` | A path | `bun` on the engine's `PATH` | The Bun 1.4.3 executable of the harness processes |
 | `harness_runtime` | A directory | None | The [harness runtime](../../docs/glossary.md#harness-runtime) that the bundle was built for, needed by a bundle with steps |
 | `data_dir` | A directory | A temporary directory, which the runtime's close removes after go-plugin's shutdown call or a drain. A kill leaves it behind, as does a shutdown call that comes over a second before the runtime's open completes, or a drain while the open outlasts `drain_timeout_ms` | The data directory that the runtime writes into |
@@ -746,6 +752,7 @@ gives the setup.
 | `plugin_test.go`, `runoptions_test.go`, `drain_test.go`, `broker_test.go`, `harnessenv_test.go`, `processonly_test.go`, `lifetime_test.go` | `plugin` end to end, through `wl/plugin` ([Plugin tests](#plugin-tests)) |
 | `runendanswer_test.go` | The run-end answer of a host plugin's `onRunEnd`: through `plugin` and `wl/plugin` ([Plugin tests](#plugin-tests)), and in host mode on `testdata/pluginhost/host.ts` ([Host-mode tests](#host-mode-tests)) |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. `run` of its flow returns the value that the plugin's wrapper put into the host-provided module, made with the entry's path alias, `define` and asset (`TestRunCodebasePlugin`). Host mode on `testdata/pluginhost/host.ts`: `TestHostBundledCodebasePlugin` ([Host-mode tests](#host-mode-tests)) |
+| `parts_test.go` | A bundle of three [parts](../../docs/glossary.md#part): host mode on `testdata/pluginhost/host.ts` and `host -check-bundle -part` ([Host-mode tests](#host-mode-tests)), `run -part` (`TestRunCommandParts`: a part's root runs, and a missing or unknown part and another part's root do not start), and the configuration's `part` (`TestPluginConfigPart`) |
 | `memory_test.go` | What `warm` step modules cost a host process ([Memory tests](#memory-tests)) |
 | `realm_test.go` | What native invocations leave in a long-lived Bun process ([Native realm tests](#native-realm-tests)) |
 | `retain_test.go` | `TestSettledRunLetsGoOfItsValuesOnHosts`: on the plain host and on the plugin host, a run's step results are unreachable once the run has settled, while the runtime and its host go on |
@@ -759,7 +766,7 @@ gives the setup.
 | `testdata/hostlib/` | `tenant.ts`, a host-provided module outside the sync folder. It is the `relative_path` of a codebases entry, whose script `f/hostout/read.ts` imports it. |
 | `testdata/host/` | `host.ts`, a Bun host that embeds the SDK and registers its instances of the folder's host-provided modules. It serves its callers over HTTP on a Unix socket, and submits each run inside the caller's tenant scope. With `WL_SKIP_ARGS_FILE=1`, it connects with `skipArgsFile`, with origins in `WL_FOREIGN_WINDMILL`, with `foreignWindmillOrigins`, and with `WL_IDENTITY` set to a JSON object, with that `identity`. |
 | `testdata/haltfolder/`, `testdata/halthost/` | A two-step flow `f/repro/prefix`, and a Bun host that `bun run` starts, for `TestHostRunHalts` |
-| `testdata/pluginhost/` | A Bun host that `bun run` starts, for the bundled-plugin host tests: a reconnect, one connect, two releases at one path, runs with data, runs whose plugin answers their end, and runs with the host's own instance of a host-provided module |
+| `testdata/pluginhost/` | A Bun host that `bun run` starts, for the bundled-plugin host tests: a reconnect, one connect, two releases at one path, runs with data, runs whose plugin answers their end, and runs with the host's own instance of a host-provided module. It also serves a part of a bundle with parts, and tries the refusals of the `part` option |
 | `testdata/memhost/` | A Bun host for the memory tests: it answers its resident set and peak (`/rss`) and the outcome of runs that it submits (`/run`) |
 | `testdata/memory/` | `closure.package.json` and `closure.bun.lock`, which pin the packages of `TestModuleMemoryClosure`'s closure |
 | `testdata/benchhost/` | `host.ts`, the benchmarks' warm host; `inproc.ts`, the in-process side of `BenchmarkEmbedder`; `threadcpu_darwin.c`, which reads CPU time by thread on macOS |
@@ -814,6 +821,9 @@ How these tests run:
 | `TestHostReconnectKeepsHostFetch` | A host with no bundled plugin that wraps `fetch` itself between two connections: the second connection's native and ordinary steps both go through its wrapper. |
 | `TestHostVerifiesBundleBeforePlugin` | The bundle's plugin runs on the bundle as built, with no `-digest` pin, a matching one, or an empty `-digest=`. With a pin that the bundle does not match, also after `-data --`, or once another file of the bundle changes, `connect()` rejects with `bundle` and the plugin never runs. |
 | `TestHostCheckBundle` | `host -check-bundle` exits 0 or 1 for a matching digest, a pin, an empty pin, a pin after `-data --`, another digest, an archive and another engine version. |
+| `TestHostCheckBundleParts` | `host -check-bundle` with `-part` exits 0 for a part of the bundle, and 1 for no part, an unknown part, and a part of a bundle without parts, naming the bundle's parts. |
+| `TestHostParts` | Each part of a bundle of three, in a host process of its own, loads its own plugin part and none of another part's: provider, `around` wrapper, `onRunEnd`, `fetch` wrapper and imported module. A part without a plugin part never loads the plugin module, and takes the host's `plugin` option. A run of another part's root is refused as an unknown path's is. A second `connect()` may take the same part, not another. |
+| `TestHostPartRefusals` | `connect()` refuses with `options` before the plugin loads. It refuses no part for a bundle with parts, an unknown part, a part that is not a string, a `plugin` option beside the part's plugin part, and a part of a bundle without parts. |
 | `TestHostOverlappingPluginStarts` | Of two overlapping connects on one bundle path with different plugin bytes, the later is refused before it changes anything in the process, and the earlier still serves a platform call. |
 | `TestHostRefusesStalePluginRelease` | After a second release, with another plugin file, replaces the bundle at the same path, a reconnect in the same process rejects with `bundle`, asking for a restart. |
 | `TestHostSurvivesADetachedRejection` | One detached promise rejection does not end the host. Health counts it. |

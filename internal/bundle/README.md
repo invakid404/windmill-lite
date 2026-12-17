@@ -39,6 +39,10 @@ and checks a bundle against a manifest.
 - **Shared code** is a build option (`Config.SharedCode`), which the
   [shared module code](../../docs/design/0013-shared-module-code.md) design
   record defines ([Shared code](#shared-code)).
+- **Parts** come from a host contract with parts, which the
+  [one package, several parts](../../docs/design/0014-parts.md) design
+  record defines: one bundle holds a program for each part
+  ([Parts](#parts)).
 
 ## Files
 
@@ -46,6 +50,7 @@ and checks a bundle against a manifest.
 |---|---|
 | `build.go` | `Build` and `Config`: the whole build, its refusals, `data/` |
 | `manifest.go` | `Manifest`, `Canonicalize`, `Digest`, `ParseManifest`, the deviations that a bundle lists, `ModeDeviations` |
+| `parts.go` | A bundle's parts: compiling each part, the manifest's `parts`, their checks, `Manifest.Program`, `ErrPart`, and the `part_host_module` refusal ([Parts](#parts)) |
 | `sources.go` | The recording file system behind the source inventory; `TreeDigest` |
 | `archive.go` | `WriteArchive`, `WriteArchiveFile`, `Verify` and `Extract` |
 | `argsfile.go` | The search behind the manifest's `no_args_file_reader` |
@@ -87,7 +92,8 @@ bundle's. `wl`'s tests build manifests of their own, and those of
 
 | Name | Kind | What it does |
 |---|---|---|
-| `Manifest`, `Engine`, `Bundlers`, `HostModuleEntry`, `PluginEntry` | structs | `manifest.json` and its parts ([The manifest and the bundle digest](#the-manifest-and-the-bundle-digest)) |
+| `Manifest`, `Engine`, `Bundlers`, `HostModuleEntry`, `PluginEntry` | structs | `manifest.json` and its fields ([The manifest and the bundle digest](#the-manifest-and-the-bundle-digest)) |
+| `PartEntry`, `Manifest.Program`, `Manifest.PartNames`, `ErrPart`, `ProgramFile`, `PartProgramFile` | struct, methods, var, const, func | A part of a bundle with parts, and the selection of the program that a runtime opens ([Parts](#parts)) |
 | `ParseManifest`, `Manifest.Canonical` | func, method | Read a manifest, refusing any that is not canonical; write one |
 | `Canonicalize`, `Digest` | funcs | The canonical form of JSON text; `sha256:` and 64 hex digits |
 | `ModeDeviations`, `SharedCodeDeviation` | func, const | The deviations of another module-state mode; `"D18"` |
@@ -128,7 +134,7 @@ cases and reads a codebase entry's `Asset` list; the tests of `wltest` and
 | `HostModuleMeta` | struct | A host-provided module's exports, the listed modules that it imports (and which at load time), its packages and its imports |
 | `Asset` | struct | A codebase entry's asset |
 | `Warning` | struct | A build warning |
-| `ProblemMissingLock`, `ProblemUnsupportedFeature`, `ProblemBundleFailed`, `ProblemParseFailed`, `ProblemInvalidLock`, `ProblemInstallFailed`, `ProblemUnsupported`, `ProblemLiveBinding`, `ProblemExportsDiffer`, `ProblemAssetCollision`, `ProblemInvalidAsset`, `ProblemUnknownHostModule`, `ProblemHostModuleCycle`, `ProblemHostModuleCommonJS` | const | The problem codes ([Build](#build)) |
+| `ProblemMissingLock`, `ProblemUnsupportedFeature`, `ProblemBundleFailed`, `ProblemParseFailed`, `ProblemInvalidLock`, `ProblemInstallFailed`, `ProblemUnsupported`, `ProblemLiveBinding`, `ProblemExportsDiffer`, `ProblemAssetCollision`, `ProblemInvalidAsset`, `ProblemUnknownHostModule`, `ProblemHostModuleCycle`, `ProblemHostModuleCommonJS`, `ProblemPartHostModule` | const | The problem codes ([Build](#build)) |
 | `WarningEsbuild`, `WarningNativeImport`, `WarningSharedCodeFallback`, `WarningSharedDependency` | const | The warning codes |
 | `FallbackBanner`, `FallbackDefineObject`, `FallbackTopLevelAwait`, `FallbackExternalImport`, `FallbackDynamicImport`, `FallbackEntryCycle`, `FallbackNamespaceImport`, `FallbackExportNames` | const | Why a script keeps its per-script bundle ([Fallbacks](#fallbacks)) |
 
@@ -139,7 +145,8 @@ A bundle is a directory, or the same tree as one `.wlb` archive:
 | Path | Content |
 |---|---|
 | `manifest.json` | The manifest (below), in canonical form |
-| `ir.json` | The compiled program, `(*ir.Program).MarshalIndent` ([internal/ir](../ir/README.md)) |
+| `ir.json` | The compiled program, `(*ir.Program).MarshalIndent` ([internal/ir](../ir/README.md)); a bundle with parts has none |
+| `parts/<name>/ir.json` | Of a bundle with parts, each part's program ([Parts](#parts)) |
 | `scripts/bun/<id>.mjs`, `<id>.meta.json` | Each Bun script's module and metadata (`BuildBun`), named by its inventory id, as the harness runtime resolves an id: `scripts/bun/f/app/report.mjs` for the path script `f/app/report`, `scripts/bun/inline-<16 hex>.mjs` for an inline step |
 | `scripts/bun/<id>.native.js` | A native-boundary script's module, in place of its `.mjs` |
 | `scripts/bun/<id>.cjs`, `<id>.meta.json` | A codebase script built as CommonJS (`BuildCodebase`); one built as an ES module is `<id>.mjs` |
@@ -173,9 +180,10 @@ A bundle is a directory, or the same tree as one `.wlb` archive:
 | `module_state` | `warm` or `fresh` ([module state](../../docs/design/0006-module-state.md)) |
 | `shared_code`, `closures` | Set for a bundle built with shared code, and the ids of its closures |
 | `deviations` | The deviations in effect (below) |
-| `contract` | The host contract compiled against; with none, every flow and script of the folder is a root |
+| `contract` | The host contract compiled against; with none, every flow and script of the folder is a root. A contract with parts is kept whole, with its parts |
 | `host_modules` | The host-provided modules, `key` and `id`, in registration order: a module after the modules that it imports |
 | `plugin` | The host plugin, when the contract names one: `key`, its path in the contract, and `file`, its bundle's path, whose digest `files` holds. `ParseManifest` refuses an entry whose `file` is not a module of `plugins/` that `files` lists |
+| `parts` | Of a bundle with parts alone, by name, each part's `host_modules` (the keys of its modules, in registration order), `plugin_part` and `deviations` ([Parts](#parts)) |
 | `harness_runtimes` | By harness class, the `TreeDigest` of the harness runtime that the bundle was built for |
 | `sources` | The digest of every file of the sync folder that the build read, by its path from the sync root ([Sources](#sources)) |
 | `files` | The digest of every other file of the bundle |
@@ -269,7 +277,9 @@ These are not inputs:
 1. **Compile.** It finds the sync root from `Config.Folder`, reads the
    folder, parses the contract, and compiles the program (`ir.Compile`,
    with `Config.Strict`, which `windmill-lite build -strict` sets). The
-   compiler's errors come back as they are.
+   compiler's errors come back as they are. A contract with parts compiles
+   each part as a program of its own, and each error starts with
+   `part <name>: ` ([Parts](#parts)).
 2. **Data.** It reads the folder's resources, resource types and
    variables, and sets secrets aside, for `data/`.
 3. **Host-provided modules.** It resolves the contract's `host_modules`.
@@ -306,7 +316,8 @@ These are not inputs:
    ([Modules that esbuild builds](#modules-that-esbuild-builds), step 7).
 7. **Metadata checks.** It checks each script's metadata (the refusals
    below).
-8. **Writing.** It writes `ir.json` and `data/`, then the manifest, last.
+8. **Writing.** It writes `ir.json`, or each part's program, and `data/`,
+   then the manifest, last.
 
 The build refuses these, each a problem of its script or module:
 
@@ -318,6 +329,7 @@ The build refuses these, each a problem of its script or module:
 | `unsupported_feature` | A Bun script, or a module of the Bun build, that imports a listed codebase script: the Bun build has no shim for it, so it would inline a second instance |
 | `unsupported_feature` | A host plugin that is in none of its places or of another language than `bun`, or one that esbuild builds of CommonJS source ([The host plugin](#the-host-plugin)) |
 | `unsupported_feature`, `unsupported: workflow_as_code` | Workflow-as-code, by any detection path ([WA-33](../../docs/semantics/client-api.md#wa-33), [WR-32](../../docs/semantics/languages.md#wr-32)), which the [equivalence contract](../../docs/design/0001-equivalence-contract.md#3-out-of-scope) puts out of scope |
+| `part_host_module` | Of a bundle with parts, a script that a part reaches, or a module that it lists, that imports a host-provided module that the part does not list ([Parts](#parts)) |
 | `missing_lock` | A script that is not a codebase script, has no lock (nil or blank), and whose build reports a package import (`ScriptMeta.Packages`, the packages that its own source imports; a `nativets` script reports none). A lock is the only thing that the build installs from ([IR and loader](../../docs/design/0002-ir-and-loader.md)). An empty lock with no such imports builds |
 | The bundlers' problems | [BuildBun](#buildbun), [Output and refusals](#output-and-refusals), [Modules that esbuild builds](#modules-that-esbuild-builds), [The host plugin](#the-host-plugin) |
 
@@ -376,6 +388,45 @@ must not exist or must be empty:
 2. It writes every regular entry with mode `0644`, without following or
    replacing anything.
 3. It verifies the written directory again, against the archive's digest.
+
+## Parts
+
+A host contract with parts ([internal/ir](../ir/README.md#parts)) builds
+one bundle of several [parts](../../docs/glossary.md#part), each of which a
+host opens alone ([parts](../../docs/design/0014-parts.md)).
+
+- **One program per part.** Each part compiles from `Contract.Part`, with
+  its own roots, provided sites and host-provided modules, into
+  `parts/<name>/ir.json`. The bundle has no `ir.json`.
+- **Everything else once.** The build bundles the scripts of every part,
+  the host-provided modules of every part and the plugin once. Two parts
+  that compile one script two ways are refused.
+- **The manifest.** `host_modules` lists every part's modules in one
+  registration order, and `parts` gives each part's keys among them, its
+  `plugin_part` and its own deviations. The top-level `deviations` cover
+  every part.
+- **`part_host_module`.** A part's processes register the part's modules
+  alone. So the build refuses a part that reaches a script, or lists a
+  module, that imports a host-provided module that the part does not list.
+
+`ParseManifest` checks a bundle's parts:
+
+- their names are those of the contract's parts, and each is a valid part
+  name with its program in `files`;
+- each part's modules are in `host_modules`, in their order;
+- a part's `plugin_part` is the contract's, and needs a `plugin`;
+- a bundle with parts lists no `ir.json`.
+
+`Manifest.Program(part)` gives the file of the program that a runtime
+opens, and the part's entry:
+
+| Bundle | `part` | Result |
+|---|---|---|
+| Without parts | empty | `ir.json` |
+| Without parts | a name | `ErrPart`: the part is selected, and the bundle has no parts |
+| With parts | empty | `ErrPart`: the bundle has the parts …, and none is selected |
+| With parts | a part's name | `parts/<name>/ir.json` and its `PartEntry` |
+| With parts | another name | `ErrPart`: the bundle has no part …, naming its parts |
 
 ## Codebase scripts
 
@@ -1342,6 +1393,8 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `codebaseplugin_test.go` | `TestBuildCodebasePlugin` | `testdata/codebaseplugin` built with each plugin that esbuild builds, for a flow with no codebase step. The manifest's `plugin`, `files`, `sources` (a codebase script's lock included) and `bundlers`, the entry's assets and their sources in the folder, and `Verify`. Run with the listed module's copy registered and the assets as its working directory, the plugin's wrapper puts a value made with the alias, the define and the asset into the registered instance. Rebuilt, the same digest; with another plugin source, another | `WL_BUN` |
 | `codebaseplugin_test.go` | `TestBuildCodebasePluginExternalListed` | An `external` rule of the plugin's entry that catches its import of the listed module (the alias, a wildcard, the file's path): the import still resolves to the shim, so the plugin's wrapper fills the registered instance | `WL_BUN` |
 | `codebaseplugin_test.go` | `TestBuildCodebasePluginAssetCollision` | The plugin's asset and a codebase script's asset at one path: different content collides, as the plugin's problem. The same content is shared, and both entries' files are sources | `WL_BUN` |
+| `parts_test.go` | `TestManifestProgram`, `TestParseManifestParts` | `Manifest.Program` for each selection. Each refusal of a manifest's parts: none, others than the contract's, and a part without its program. A module that is not listed or out of order, a plugin part without a plugin or that the contract does not name, `ir.json` beside parts, and a name that is not a part name | |
+| `parts_test.go` | `TestBuildParts`, `TestBuildPartsRefusesUnlistedModules`, `TestBuildPartsCompileErrors` | A contract of two parts that share a script: each part's program and roots, the shared script, the host-provided module and the plugin stored once, the manifest's `parts` and deviations, and `Verify`. The `part_host_module` refusal, for a listed module and for a script. A part's compile errors named by its part, before any bundling | `WL_BUN` for the first two |
 | `verify_test.go` | `TestVerify`, `TestVerifyArchiveEntries`, `TestWriteArchive`, `TestExtract`, `TestParseManifest`, `TestTreeDigest`, `TestCanonicalize`, `TestManifestDeviations`, `TestFoldKey` | A changed, extra or missing file; a symbolic link; a forgery whose own manifest matches. Archive entries that repeat or escape; directory entries that collide with a file, lie below one, or that the bundle does not have. Links below a harness runtime's directory, the canonical form, `ModeDeviations` both ways, and the case-folding key against `strings.EqualFold`. An extracted archive verifies with the archive's digest, and a non-empty directory is refused | |
 | `env_test.go`, `shim_test.go` | `TestEnvRewriteGolden`, `TestShimGolden`, `TestLateShimGolden`, `TestShimBehaviour`, `TestEnvRewriteFormats`, `TestShimRefusals` | The define tables, the support module, generated shims and late shims, pinned in `testdata/`; shims run on Bun; the rewrite per format; the shim's refusals | `WL_BUN` for `TestShimBehaviour` |
 | `loadorder_test.go` | `TestLoadTimeHostModules`, `TestHostModuleOrder`, `TestHostModuleOrderWithoutLazyCycles`, `TestLazyImports` | Which imports of listed modules are lazy; the order, with its late imports and cycle errors. 6,000 random lists of up to 8 modules: each without lazy cycles gets the order that counting every import gives. The helper's `lazy` request on `import()` calls in functions, at top level and in class bodies, with literal and folded specifiers | `WL_BUN` for the last |

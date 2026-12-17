@@ -1,6 +1,7 @@
 // Entry point of the Bun harness runtime:
 //
 //   bun harnesses/bun/runtime/main.ts --bundle <dir> [--plugin <module>] [--umask <octal>] [--process-only]
+//     [--part <name>] [--plugin-part <name>]
 //
 // The engine spawns it with one end of a socketpair as file descriptor 3,
 // which carries every protocol frame (ADR 0004); stdout and stderr stay
@@ -9,6 +10,10 @@
 // create get it; without, it keeps the umask that it inherits. With
 // --process-only, which the engine passes to a process that has
 // process-only variables, the hello offers the process_only capability.
+// --part names the part of a bundle with parts (ADR 0014) that the process
+// serves: it registers that part's host-provided modules alone. With
+// --plugin-part, the plugin is a module of parts, and the process calls
+// that part's function alone.
 
 import { writeSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +45,14 @@ const bundleDir = args[at + 1];
 const pluginAt = args.indexOf("--plugin");
 if (pluginAt >= 0 && pluginAt + 1 >= args.length) fail(USAGE);
 const pluginPath = pluginAt >= 0 ? args[pluginAt + 1] : undefined;
+function named(flag: string): string | undefined {
+  const i = args.indexOf(flag);
+  if (i < 0) return undefined;
+  if (i + 1 >= args.length) fail(USAGE);
+  return args[i + 1];
+}
+const part = named("--part");
+const pluginPart = named("--plugin-part");
 
 // The bundle digest is the SHA-256 of the bundle's manifest.json
 // (ADR 0010); the engine rejects a harness that loaded another bundle.
@@ -111,7 +124,7 @@ try {
 // harness greets the engine: a harness whose modules fail to load never
 // says hello.
 try {
-  await registerHostModules(bundleDir, JSON.parse(new TextDecoder().decode(manifest)));
+  await registerHostModules(bundleDir, JSON.parse(new TextDecoder().decode(manifest)), part);
 } catch (e) {
   fail(`cannot register the bundle's host-provided modules: ${(e as Error).message}`);
 }
@@ -121,7 +134,7 @@ try {
 // the engine: the harness's hello carries the plugin's declaration.
 if (pluginPath !== undefined) {
   try {
-    runtime.usePlugin(await loadPlugin(pathToFileURL(pluginPath).href));
+    runtime.usePlugin(await loadPlugin(pathToFileURL(pluginPath).href, pluginPart));
   } catch (e) {
     fail(`cannot load the host plugin ${pluginPath}: ${(e as Error).message}`);
   }

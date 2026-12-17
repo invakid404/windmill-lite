@@ -1928,9 +1928,27 @@ export const COPY_EXPORTS = "windmill-lite.exports";
  * scripts/bun/provided/<id>.mjs. The registry holds a copy's namespace, or
  * the view it exports under COPY_EXPORTS when that is its one export. They load
  * before any step does, outside every invocation. In host mode the host
- * registers its own instances instead (the host SDK). */
-export async function registerHostModules(bundleDir: string, manifest: unknown) {
-  const list = (manifest as { host_modules?: unknown } | null)?.host_modules;
+ * registers its own instances instead (the host SDK). Of a bundle with
+ * parts (ADR 0014), the process registers the modules of its part alone,
+ * which the manifest's entry for the part lists; a bundle with parts
+ * needs part, and one without refuses it. */
+export async function registerHostModules(bundleDir: string, manifest: unknown, part?: string) {
+  const m = manifest as { host_modules?: unknown; parts?: Record<string, { host_modules?: unknown }> | null } | null;
+  let list = m?.host_modules;
+  const parts = m?.parts;
+  if (parts !== undefined && parts !== null) {
+    const names = Object.keys(parts).sort().join(", ");
+    if (part === undefined) throw new Error(`the bundle has the parts ${names}, and --part names none`);
+    if (!Object.hasOwn(parts, part)) throw new Error(`the bundle has no part ${JSON.stringify(part)}; its parts are ${names}`);
+    const keys = parts[part]?.host_modules;
+    if (!Array.isArray(keys)) throw new Error(`manifest parts.${part}.host_modules is not an array`);
+    if (list === undefined || list === null) return;
+    if (!Array.isArray(list)) throw new Error("manifest host_modules is not an array");
+    const own = new Set(keys);
+    list = list.filter((h: { key?: unknown }) => own.has(h?.key));
+  } else if (part !== undefined) {
+    throw new Error(`the part ${JSON.stringify(part)} is selected, and the bundle has no parts`);
+  }
   if (list === undefined || list === null) return;
   if (!Array.isArray(list)) throw new Error("manifest host_modules is not an array");
   const g = globalThis as Record<symbol, unknown>;

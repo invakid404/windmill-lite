@@ -26,6 +26,7 @@ func runHost(args []string, stderr io.Writer) int {
 	killAfter := fs.Duration("kill-after", harness.DefaultKillAfter, "the watchdog's threshold of silence from the host; 0 disables it")
 	data := fs.String("data", "", "the data `directory` the runtime writes into (default: a temporary one, removed afterwards)")
 	digest := fs.String("digest", "", "the bundle `digest` the bundle must have")
+	part := fs.String("part", "", "the `part` of a bundle with parts that the host serves, which a bundle with parts needs (ADR 0014)")
 	variables := fs.String("variables", "", "a JSON `file` of host variables, keyed by path, as in a bundle's data/variables.json; secrets go here")
 	resources := fs.String("resources", "", "a JSON `file` of host resources, keyed by path, as in a bundle's data/resources.json")
 	pluginTimeout := fs.Duration("plugin-timeout", 0, "how long a host_call to the host's plugin waits for its reply (default 1m)")
@@ -56,7 +57,7 @@ func runHost(args []string, stderr io.Writer) int {
 		return 1
 	}
 	if *checkBundle != "" {
-		return checkHostBundle(*bundlePath, *digest, *checkBundle, fail)
+		return checkHostBundle(*bundlePath, *digest, *checkBundle, *part, fail)
 	}
 	// The host passes the side channel of its steps' child groups as
 	// file descriptor 4 (WR-55); a host that passes none announces them on
@@ -75,7 +76,7 @@ func runHost(args []string, stderr io.Writer) int {
 		defer children.Close()
 		host.Children = children
 	}
-	opts := wl.Options{DataDir: *data, Digest: *digest, EngineVersion: resolveVersion(), Diagnostics: stderr, Host: host, PluginTimeout: *pluginTimeout, ReadCache: *readCache, QuickJSOnly: *quickJSOnly, ForeignWindmillOrigins: foreign, ResultPollsForAllJobs: *resultPolls}
+	opts := wl.Options{DataDir: *data, Digest: *digest, Part: *part, EngineVersion: resolveVersion(), Diagnostics: stderr, Host: host, PluginTimeout: *pluginTimeout, ReadCache: *readCache, QuickJSOnly: *quickJSOnly, ForeignWindmillOrigins: foreign, ResultPollsForAllJobs: *resultPolls}
 	// The token is read first, and unset, whatever fails after.
 	opts.RemoteWindmill, err = remote.options()
 	if err == nil {
@@ -127,9 +128,10 @@ func runHost(args []string, stderr io.Writer) int {
 // command reads them. The bundle must be a directory, and verify against
 // its manifest and the -digest pin, if any; its digest must be want, the
 // digest of the manifest that the host read; and this engine version must
-// have built it. The host SDK runs it before it loads a bundle's own
-// plugin, which runs before the handshake could report a refusal.
-func checkHostBundle(dir, pin, want string, fail func(error) int) int {
+// have built it; and part must select a part of it, as Options.Part does
+// (ADR 0014). The host SDK runs it before it loads a bundle's own plugin,
+// which runs before the handshake could report a refusal.
+func checkHostBundle(dir, pin, want, part string, fail func(error) int) int {
 	// Host mode opens a bundle directory, which the host loads too, and
 	// never an archive.
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -144,6 +146,9 @@ func checkHostBundle(dir, pin, want string, fail func(error) int) int {
 	}
 	if engine := resolveVersion(); v.Manifest.Engine.Version != engine {
 		return fail(fmt.Errorf("engine %s built the bundle; this engine is %s", v.Manifest.Engine.Version, engine))
+	}
+	if _, _, err := v.Manifest.Program(part); err != nil {
+		return fail(fmt.Errorf("-part: %w", err))
 	}
 	return 0
 }

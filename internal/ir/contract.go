@@ -13,11 +13,13 @@ import (
 
 // Contract is the host contract, the build's second input beside the sync
 // folder (0002): the bundle's roots, its mandatory host-provided call sites,
-// its host-provided modules and its host plugin.
+// its host-provided modules and its host plugin. A contract with Parts
+// declares them in its parts instead (0014), and keeps only Plugin.
 type Contract struct {
 	// Roots are the flows and scripts the host runs, and every by-path
 	// target that steps dispatch locally with runScript* or runFlow*.
-	Roots []Root `json:"roots"`
+	// A contract with Parts has none: each part lists its own.
+	Roots []Root `json:"roots,omitempty"`
 	// Provided are the mandatory host-provided call sites. Each site's
 	// target is opaque to the compiler: it is not loaded, validated or
 	// bundled unless another path reaches it.
@@ -32,8 +34,77 @@ type Contract struct {
 	// the folder, a codebase script included, or a file of a codebase
 	// entry outside the folder, by its path from the sync root. A warm
 	// runtime loads it as it loads the plugin that wl.Options.Plugin names
-	// (0004, host plugins). The compiler only records it.
+	// (0004, host plugins). The compiler only records it. In a contract
+	// with Parts it is the one plugin module that defines the plugin's
+	// parts, which each part names in its PluginPart.
 	Plugin string `json:"plugin,omitempty"`
+	// Parts, when set, split the bundle into named parts (0014): each part
+	// has its own roots, provided sites and host-provided modules, and
+	// uses one part of the plugin, or none. A host opens one part of the
+	// bundle. Without Parts, the contract is the bundle's one implicit
+	// part.
+	Parts map[string]Part `json:"parts,omitempty"`
+}
+
+// Part is one part of a contract with parts (0014): the fields of a
+// contract without parts, and the part of the plugin that it uses.
+type Part struct {
+	Roots       []Root         `json:"roots"`
+	Provided    []ProvidedSite `json:"provided,omitempty"`
+	HostModules []string       `json:"host_modules,omitempty"`
+	// PluginPart names the part of the contract's plugin that the part's
+	// processes load; empty means none, and they load no plugin.
+	PluginPart string `json:"plugin_part,omitempty"`
+}
+
+// MaxPartName is the longest part name, in bytes.
+const MaxPartName = 64
+
+// ValidPartName reports whether name can name a part, of a contract or of
+// a plugin: 1 to MaxPartName lower-case ASCII letters, digits, '-' and
+// '_', starting with a letter or a digit. A part's program is a file of
+// the bundle named by its part, so the name is a path segment that no
+// file system folds.
+func ValidPartName(name string) bool {
+	if name == "" || len(name) > MaxPartName || name[0] == '-' || name[0] == '_' {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// PartNames returns the names of the contract's parts, sorted; nil for a
+// contract without parts.
+func (c *Contract) PartNames() []string {
+	if len(c.Parts) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(c.Parts))
+	for n := range c.Parts {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Part returns the contract that the part name compiles against: its
+// roots, provided sites and host-provided modules, and the contract's
+// plugin when the part uses a part of it. It returns nil when the
+// contract has no such part.
+func (c *Contract) Part(name string) *Contract {
+	p, ok := c.Parts[name]
+	if !ok {
+		return nil
+	}
+	pc := &Contract{Roots: p.Roots, Provided: p.Provided, HostModules: p.HostModules}
+	if p.PluginPart != "" {
+		pc.Plugin = c.Plugin
+	}
+	return pc
 }
 
 // Root is one root of the bundle: exactly one of Flow and Script is set.
@@ -106,46 +177,21 @@ func ParseContract(src []byte) (*Contract, error) {
 		return nil, contractError("%v", err)
 	}
 	var c Contract
-	top, err := object(text, "contract", "roots", "provided", "host_modules", "plugin")
+	top, err := object(text, "contract", "roots", "provided", "host_modules", "plugin", "parts")
 	if err != nil {
 		return nil, err
 	}
-	roots, err := array(top["roots"], "roots")
-	if err != nil {
+	if raw, ok := top["parts"]; ok {
+		for _, k := range []string{"roots", "provided", "host_modules"} {
+			if _, ok := top[k]; ok {
+				return nil, contractError("%s: a contract with parts lists its %s in each part", k, k)
+			}
+		}
+		if c.Parts, err = parseParts(raw); err != nil {
+			return nil, err
+		}
+	} else if c.Roots, c.Provided, c.HostModules, err = parseBody(top, ""); err != nil {
 		return nil, err
-	}
-	for i, r := range roots {
-		root, err := parseRoot(r, fmt.Sprintf("roots[%d]", i))
-		if err != nil {
-			return nil, err
-		}
-		c.Roots = append(c.Roots, root)
-	}
-	if raw, ok := top["provided"]; ok {
-		items, err := array(raw, "provided")
-		if err != nil {
-			return nil, err
-		}
-		for i, item := range items {
-			p, err := parseProvided(item, fmt.Sprintf("provided[%d]", i))
-			if err != nil {
-				return nil, err
-			}
-			c.Provided = append(c.Provided, p)
-		}
-	}
-	if raw, ok := top["host_modules"]; ok {
-		items, err := array(raw, "host_modules")
-		if err != nil {
-			return nil, err
-		}
-		for i, item := range items {
-			s, err := str(item, fmt.Sprintf("host_modules[%d]", i))
-			if err != nil {
-				return nil, err
-			}
-			c.HostModules = append(c.HostModules, s)
-		}
 	}
 	if raw, ok := top["plugin"]; ok {
 		s, err := str(raw, "plugin")
@@ -163,18 +209,157 @@ func ParseContract(src []byte) (*Contract, error) {
 	return &c, nil
 }
 
+// parseBody reads the roots, the provided sites and the host-provided
+// modules of a contract, or of one of its parts, from its object m. at
+// prefixes each field's name in errors: "" for a contract, "parts.<name>."
+// for a part.
+func parseBody(m map[string]json.RawMessage, at string) (roots []Root, provided []ProvidedSite, hostModules []string, err error) {
+	items, err := array(m["roots"], at+"roots")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for i, r := range items {
+		root, err := parseRoot(r, fmt.Sprintf("%sroots[%d]", at, i))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		roots = append(roots, root)
+	}
+	if raw, ok := m["provided"]; ok {
+		items, err := array(raw, at+"provided")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for i, item := range items {
+			p, err := parseProvided(item, fmt.Sprintf("%sprovided[%d]", at, i))
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			provided = append(provided, p)
+		}
+	}
+	if raw, ok := m["host_modules"]; ok {
+		items, err := array(raw, at+"host_modules")
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for i, item := range items {
+			s, err := str(item, fmt.Sprintf("%shost_modules[%d]", at, i))
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			hostModules = append(hostModules, s)
+		}
+	}
+	return roots, provided, hostModules, nil
+}
+
+// parseParts reads the parts field: an object from each part's name to
+// the part.
+func parseParts(raw json.RawMessage) (map[string]Part, error) {
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		return nil, contractError("parts: expected an object of parts by name")
+	}
+	var byName map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &byName); err != nil {
+		return nil, contractError("parts: %v", err)
+	}
+	names := make([]string, 0, len(byName))
+	for n := range byName {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	parts := make(map[string]Part, len(byName))
+	for _, n := range names {
+		at := "parts." + n + "."
+		if !ValidPartName(n) {
+			return nil, partNameError(n)
+		}
+		m, err := object(byName[n], "parts."+n, "roots", "provided", "host_modules", "plugin_part")
+		if err != nil {
+			return nil, err
+		}
+		var p Part
+		if p.Roots, p.Provided, p.HostModules, err = parseBody(m, at); err != nil {
+			return nil, err
+		}
+		if v, ok := m["plugin_part"]; ok {
+			if p.PluginPart, err = str(v, at+"plugin_part"); err != nil {
+				return nil, err
+			}
+			if p.PluginPart == "" {
+				return nil, contractError("%splugin_part: empty name; leave plugin_part out for a part that uses no plugin", at)
+			}
+		}
+		parts[n] = p
+	}
+	return parts, nil
+}
+
+func partNameError(name string) *Error {
+	return contractError("parts: %q is not a part name: 1 to %d lower-case letters, digits, '-' and '_', starting with a letter or a digit", name, MaxPartName)
+}
+
 // Validate checks a contract built in Go as ParseContract checks a file:
 // at least one root, each root naming exactly one flow or script, once;
 // each provided site with a valid selector, exactly one provider form and
 // `mandatory: true`; host modules non-empty and listed once; the plugin,
-// when set, none of them.
+// when set, none of them. A contract with parts (0014) has no roots,
+// provided sites or host modules of its own, and at least one part; each
+// part has a valid name and passes those checks, and names a part of the
+// plugin only when the contract has a plugin, which at least one part then
+// uses.
 func (c *Contract) Validate() error {
-	if len(c.Roots) == 0 {
-		return contractError("roots: at least one root is required")
+	if c.Parts == nil {
+		return validateBody(c.Roots, c.Provided, c.HostModules, c.Plugin, "")
+	}
+	for _, f := range []struct {
+		name string
+		n    int
+	}{{"roots", len(c.Roots)}, {"provided", len(c.Provided)}, {"host_modules", len(c.HostModules)}} {
+		if f.n > 0 {
+			return contractError("%s: a contract with parts lists its %s in each part", f.name, f.name)
+		}
+	}
+	if len(c.Parts) == 0 {
+		return contractError("parts: at least one part is required")
+	}
+	used := false
+	for _, n := range c.PartNames() {
+		at := "parts." + n + "."
+		if !ValidPartName(n) {
+			return partNameError(n)
+		}
+		p := c.Parts[n]
+		if p.PluginPart != "" {
+			if c.Plugin == "" {
+				return contractError("%splugin_part: the contract names no plugin", at)
+			}
+			if !ValidPartName(p.PluginPart) {
+				return contractError("%splugin_part: %q is not a part name: 1 to %d lower-case letters, digits, '-' and '_', starting with a letter or a digit", at, p.PluginPart, MaxPartName)
+			}
+			used = true
+		}
+		if err := validateBody(p.Roots, p.Provided, p.HostModules, c.Plugin, at); err != nil {
+			return err
+		}
+	}
+	if c.Plugin != "" && !used {
+		return contractError("plugin: no part uses it: a part names the plugin's part that it uses in plugin_part")
+	}
+	return nil
+}
+
+// validateBody checks the roots, provided sites and host-provided modules
+// of a contract, or of one of its parts, against the contract's plugin.
+// at prefixes each field's name in errors, as in parseBody.
+func validateBody(roots []Root, provided []ProvidedSite, hostModules []string, plugin, at string) error {
+	if len(roots) == 0 {
+		return contractError("%sroots: at least one root is required", at)
 	}
 	seen := map[Root]bool{}
-	for i, r := range c.Roots {
-		where := fmt.Sprintf("roots[%d]", i)
+	for i, r := range roots {
+		where := fmt.Sprintf("%sroots[%d]", at, i)
 		if (r.Flow == "") == (r.Script == "") {
 			return contractError("%s: give exactly one of flow and script", where)
 		}
@@ -183,8 +368,8 @@ func (c *Contract) Validate() error {
 		}
 		seen[r] = true
 	}
-	for i, p := range c.Provided {
-		where := fmt.Sprintf("provided[%d]", i)
+	for i, p := range provided {
+		where := fmt.Sprintf("%sprovided[%d]", at, i)
 		if err := p.Selector.validate(where + ".selector"); err != nil {
 			return err
 		}
@@ -202,17 +387,20 @@ func (c *Contract) Validate() error {
 		}
 	}
 	mods := map[string]bool{}
-	for i, m := range c.HostModules {
+	for i, m := range hostModules {
 		if m == "" {
-			return contractError("host_modules[%d]: empty path", i)
+			return contractError("%shost_modules[%d]: empty path", at, i)
 		}
 		if mods[m] {
-			return contractError("host_modules[%d]: %s is listed twice", i, m)
+			return contractError("%shost_modules[%d]: %s is listed twice", at, i, m)
 		}
 		mods[m] = true
 	}
-	if mods[c.Plugin] {
-		return contractError("plugin: %s is a host-provided module too; a plugin shares host-provided modules with the steps, and is not one", c.Plugin)
+	if mods[plugin] {
+		if at != "" {
+			return contractError("%shost_modules: %s is the plugin too; a plugin shares host-provided modules with the steps, and is not one", at, plugin)
+		}
+		return contractError("plugin: %s is a host-provided module too; a plugin shares host-provided modules with the steps, and is not one", plugin)
 	}
 	return nil
 }

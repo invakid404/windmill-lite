@@ -61,3 +61,39 @@ test("a copy's namespace is registered, or the view that it exports under COPY_E
     delete (globalThis as Record<symbol, unknown>)[HOST_MODULES];
   }
 });
+
+test("of a bundle with parts, the process registers its part's modules alone, and refuses a missing, unknown or superfluous part", async () => {
+  file("scripts/bun/provided/f/p/a.mjs", `globalThis.wlPartA = (globalThis.wlPartA ?? 0) + 1;\nexport const tag = "a";\n`);
+  file("scripts/bun/provided/f/p/b.mjs", `globalThis.wlPartB = (globalThis.wlPartB ?? 0) + 1;\nexport const tag = "b";\n`);
+  const manifest = {
+    host_modules: [
+      { key: "f/p/a.ts", id: "f/p/a" },
+      { key: "f/p/b.ts", id: "f/p/b" },
+    ],
+    parts: { ingest: { host_modules: ["f/p/b.ts"] }, notify: { host_modules: [] } },
+  };
+  const g = globalThis as Record<symbol | string, unknown>;
+  const registry = new Map<string, Record<string, unknown>>();
+  g[HOST_MODULES] = registry;
+  try {
+    await registerHostModules(dir, manifest, "ingest");
+    expect([...registry.keys()]).toEqual(["f/p/b.ts"]);
+    expect(g.wlPartB).toBe(1);
+    // The other part's module never loads in this process.
+    expect(g.wlPartA).toBeUndefined();
+    registry.clear();
+    await registerHostModules(dir, manifest, "notify");
+    expect(registry.size).toBe(0);
+    // A bundle with parts and no host-provided modules at all.
+    await registerHostModules(dir, { host_modules: null, parts: { notify: { host_modules: [] } } }, "notify");
+    expect(registry.size).toBe(0);
+    await expect(registerHostModules(dir, manifest)).rejects.toThrow("the bundle has the parts ingest, notify, and --part names none");
+    await expect(registerHostModules(dir, manifest, "other")).rejects.toThrow('the bundle has no part "other"; its parts are ingest, notify');
+    await expect(registerHostModules(dir, { host_modules: manifest.host_modules }, "ingest")).rejects.toThrow('the part "ingest" is selected, and the bundle has no parts');
+    expect(g.wlPartA).toBeUndefined();
+  } finally {
+    delete g[HOST_MODULES];
+    delete g.wlPartA;
+    delete g.wlPartB;
+  }
+});

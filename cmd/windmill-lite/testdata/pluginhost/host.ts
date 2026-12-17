@@ -42,6 +42,19 @@
 //     plugin option. It runs f/app/flow 16 times at once, with the tags
 //     run-0 to run-15, and reports each run's status and result, and the
 //     value that the host's instance holds for the run.
+//   - parts: connects on WL_BUNDLE, a bundle with parts, with the part
+//     WL_PART. It gives the host's instance of the host-provided module
+//     f/app/ctx.ts, which the part ingest lists, and, for the part report,
+//     which uses no plugin of the bundle's, a plugin option that provides
+//     countRecords. It runs WL_FLOW, then WL_OTHER, a root of another part,
+//     and f/app/none, which names no root, and connects again, in the same
+//     process, with the part WL_PART2. It reports the flow's result, the
+//     two refusals and the second connect()'s outcome.
+//   - part-refusals: connects on WL_BUNDLE, a bundle with parts, with no
+//     part, with an unknown part, with a part that is not a string, and
+//     with the part ingest and a plugin option, and on WL_PLAIN, a bundle
+//     without parts, with a part. It reports each HostError's code and
+//     message, and whether the plugin module loaded.
 //
 // Environment: WL_ENGINE (the engine binary) and the scenario's variables.
 
@@ -202,6 +215,56 @@ switch (env.WL_SCENARIO) {
     const runs = await Promise.all(Array.from({ length: 16 }, (_, i) => host.run("f/app/flow", { tag: `run-${i}` })));
     report = runs.map((r) => ({ status: r.status, result: r.result, host: scope.byRun.get(r.id) ?? null }));
     await host.close();
+    break;
+  }
+  case "parts": {
+    const part = env.WL_PART!;
+    const partOpen = (p: string) =>
+      connect({
+        engine: env.WL_ENGINE!,
+        bundle: env.WL_BUNDLE!,
+        workdir: process.cwd(),
+        part: p,
+        hostModules: p === "ingest" ? { "f/app/ctx.ts": { ctx: { part: "host" } } } : undefined,
+        plugin: p === "report" ? { providers: { countRecords: () => ({ result: { n: 7 } }) } } : undefined,
+      });
+    const refusal = async (p: Promise<unknown>) => {
+      try {
+        await p;
+        return null;
+      } catch (e) {
+        if (!(e instanceof HostError)) throw e;
+        return { code: e.code, message: e.message };
+      }
+    };
+    const host = await partOpen(part);
+    const r = await host.run(env.WL_FLOW!, {});
+    const other = await refusal(host.run(env.WL_OTHER!, {}));
+    const none = await refusal(host.run("f/app/none", {}));
+    await host.close();
+    const second = await refusal(partOpen(env.WL_PART2!).then((h) => h.close()));
+    report = { status: r.status, result: r.result, warnings: r.warnings.map((w) => w.code), other, none, second };
+    break;
+  }
+  case "part-refusals": {
+    const attemptWith = async (bundle: string, extra: Record<string, unknown>) => {
+      try {
+        const h = await connect({ engine: env.WL_ENGINE!, bundle, workdir: process.cwd(), ...extra } as Parameters<typeof connect>[0]);
+        await h.close();
+        return { connected: true };
+      } catch (e) {
+        if (!(e instanceof HostError)) throw e;
+        return { code: e.code, message: e.message };
+      }
+    };
+    report = {
+      none: await attemptWith(env.WL_BUNDLE!, {}),
+      unknown: await attemptWith(env.WL_BUNDLE!, { part: "other" }),
+      number: await attemptWith(env.WL_BUNDLE!, { part: 5 }),
+      plugin: await attemptWith(env.WL_BUNDLE!, { part: "ingest", plugin: {} }),
+      plain: await attemptWith(env.WL_PLAIN!, { part: "ingest" }),
+      loads: (globalThis as any).wlPluginLoads ?? [],
+    };
     break;
   }
   default:

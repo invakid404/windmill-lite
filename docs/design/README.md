@@ -1,6 +1,6 @@
 # windmill-lite design
 
-**Current state:** thirteen design records, each `Accepted`: the code
+**Current state:** fourteen design records, each `Accepted`: the code
 implements their decisions. Eleven of them name the parts that have no code
 yet in a **Not built yet:** line, such as the gRPC and HTTP adapters, the
 single executable and the OCI image. One request to the
@@ -77,6 +77,7 @@ adapters are planned ([host adapters](0009-host-adapters.md)).
 | [Differential testing](0011-differential-testing.md) | The oracle harness as the reference designs it, in public CI only; a typed, injective site-path encoding that also separates repeated module ids; `record`, `check` and `diff` in three configurations; only context-free cases lifted into one-step flows; a stub mode on the oracle and then on windmill-lite; benchmarks, a bounded-pool benchmark and run spans. |
 | [Layout and milestones](0012-layout-and-milestones.md) | `wl/` and its packages `wl/plugin`, `wl/storetest` and `wl/redisstore` as the only public Go packages, components under `internal/`, and the npm package `windmill-lite` rooted at `harnesses/`. 56 milestones, each one pull request, whose "needs merged" covers everything their exit gates need. A contracts milestone comes first, then a walking skeleton on the pinned Bun, and oracle recordings in batches, each before the milestone it gates, with a manifest that can name each run's gate. |
 | [Shared module code](0013-shared-module-code.md) | A bundle built with shared code compiles each build group's dependency modules once per process and gives each step module its own instance of them (D18), when one closure would make a `warm` or host-mode process outgrow its memory. Module state stays per script, so shared chunks, host-provided packages and one instance per package, which share it, are rejected. `fresh` runs the CLI's per-script bundles. The target is a peak of 768 MiB with 34 modules loaded. |
+| [One package, several parts](0014-parts.md) | A host contract can split a bundle into named parts, each with its own roots, provided sites and host-provided modules, and one part of the bundle's host plugin or none. Each part compiles as its own program, and shared code is stored once. Every host adapter selects one part, and a bundle with parts needs a selection. A process calls its own part's plugin function alone, so no other part's setup runs in it. |
 
 ## Measurements behind the decisions
 

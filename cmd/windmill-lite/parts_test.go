@@ -1,0 +1,382 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/invakid404/windmill-lite/internal/bundle"
+)
+
+// partsFolder is a sync folder for partsContract, a host contract of three
+// parts with one host plugin of two parts:
+//
+//   - ingest runs f/app/ingest, whose site fetch the plugin part ingest's
+//     provider answers and whose step b reads the host-provided module
+//     f/app/ctx.ts. The plugin part ingest, when its function runs,
+//     records itself, wraps globalThis.fetch and imports
+//     f/app/ingest_setup.ts, which marks the process.
+//   - notify runs f/app/notify, with the plugin part notify, which records
+//     itself and nothing else.
+//   - report runs f/app/report, whose site total the provider countRecords
+//     answers, and uses no plugin.
+//
+// The plugin module's top level records "module" in every process that
+// loads it, and each part's around wrapper of f/app/probe records its
+// part. The probe, the last step of each flow, returns what its process
+// holds.
+var partsFolder = map[string]string{
+	"wmill.yaml":            "defaultTs: bun\n",
+	"f/app/ctx.ts":          "(globalThis as any).wlCtxLoaded = true;\nexport const ctx = { part: \"ingest\" };\n",
+	"f/app/read.ts":         "import { ctx } from \"./ctx.ts\";\nexport async function main() {\n  return ctx.part;\n}\n",
+	"f/app/ingest_setup.ts": "(globalThis as any).wlIngestSetup = true;\nexport const ready = true;\n",
+	"f/app/probe.ts": `export async function main(records: any = null, read: any = null) {
+  const g = globalThis as any;
+  return {
+    loads: g.wlPluginLoads ?? [],
+    setup: g.wlIngestSetup ?? null,
+    fetch: (globalThis.fetch as any).wlPart ?? null,
+    around: g.wlAround ?? null,
+    records,
+    read,
+  };
+}
+`,
+	"f/app/plugin.ts": `const g = globalThis as any;
+(g.wlPluginLoads ??= []).push("module");
+function around(part: string) {
+  return [{ selector: { script: "f/app/probe" }, fn: async (_c: unknown, next: () => Promise<unknown>) => {
+    g.wlAround = part;
+    await next();
+  } }];
+}
+export default {
+  parts: {
+    ingest: async () => {
+      g.wlPluginLoads.push("ingest");
+      const inner = globalThis.fetch;
+      globalThis.fetch = Object.assign((...a: Parameters<typeof fetch>) => inner(...a), { wlPart: "ingest" }) as typeof fetch;
+      await import("./ingest_setup.ts");
+      return {
+        around: around("ingest"),
+        providers: { fetchRecords: () => ({ result: { records: 3 } }) },
+        onRunEnd: () => [{ code: "ingest_end", message: "the part ingest's hook" }],
+      };
+    },
+    notify: () => {
+      g.wlPluginLoads.push("notify");
+      return {
+        around: around("notify"),
+        onRunEnd: () => [{ code: "notify_end", message: "the part notify's hook" }],
+      };
+    },
+  },
+};
+`,
+	"f/app/ingest.flow/flow.yaml": `{"summary":"i","value":{"modules":[` +
+		`{"id":"fetch","value":{"type":"script","path":"f/app/remote"}},` +
+		`{"id":"b","value":{"type":"script","path":"f/app/read"}},` +
+		`{"id":"a","value":{"type":"script","path":"f/app/probe","input_transforms":{` +
+		`"records":{"type":"javascript","expr":"results.fetch"},"read":{"type":"javascript","expr":"results.b"}}}}]}}`,
+	"f/app/notify.flow/flow.yaml": `{"summary":"n","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/app/probe"}}]}}`,
+	"f/app/report.flow/flow.yaml": `{"summary":"r","value":{"modules":[` +
+		`{"id":"total","value":{"type":"script","path":"f/app/count"}},` +
+		`{"id":"a","value":{"type":"script","path":"f/app/probe","input_transforms":{"records":{"type":"javascript","expr":"results.total"}}}}]}}`,
+}
+
+const partsContract = `plugin: f/app/plugin.ts
+parts:
+  ingest:
+    roots: [{flow: f/app/ingest}]
+    provided:
+      - selector: {flow: f/app/ingest, module: fetch}
+        provider: fetchRecords
+        mandatory: true
+    host_modules: [f/app/ctx.ts]
+    plugin_part: ingest
+  notify:
+    roots: [{flow: f/app/notify}]
+    plugin_part: notify
+  report:
+    roots: [{flow: f/app/report}]
+    provided:
+      - selector: {flow: f/app/report, module: total}
+        provider: countRecords
+        mandatory: true
+`
+
+// writeTestFolder writes files into a new sync folder and returns it.
+func writeTestFolder(t *testing.T, files map[string]string) string {
+	t.Helper()
+	folder := t.TempDir()
+	for p, src := range files {
+		full := filepath.Join(folder, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return folder
+}
+
+// partsBundle builds partsFolder with contract into a bundle directory for
+// this binary's engine version.
+func partsBundle(t *testing.T, bun, contract string) string {
+	t.Helper()
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "bundle")
+	if _, err := bundle.Build(context.Background(), bundle.Config{
+		Folder: writeTestFolder(t, partsFolder), Contract: []byte(contract), EngineVersion: resolveVersion(), Bun: bun,
+		Helper:         filepath.Join(repo, "harnesses", "bun", "build", "main.ts"),
+		HarnessRuntime: filepath.Join(repo, "harnesses", "bun", "runtime"),
+		Out:            out, Work: filepath.Join(t.TempDir(), "work"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// hostRefusal is a HostError as testdata/pluginhost/host.ts reports it.
+type hostRefusal struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// TestHostParts runs each part of one bundle in a host process of its own
+// (testdata/pluginhost/host.ts, parts). The process loads the part's own
+// plugin part, with its provider, around wrapper, fetch wrapper and the
+// module it imports, and nothing of another part's; a part that uses no
+// plugin never loads the plugin module, and takes the host's plugin
+// option. A run of another part's root is refused as one of a path that
+// names no root, and a second connect() in the process takes the same part
+// and no other.
+func TestHostParts(t *testing.T) {
+	bun := bunForTest(t)
+	dir := partsBundle(t, bun, partsContract)
+	type probe struct {
+		Loads   []string        `json:"loads"`
+		Setup   *bool           `json:"setup"`
+		Fetch   *string         `json:"fetch"`
+		Around  *string         `json:"around"`
+		Records json.RawMessage `json:"records"`
+		Read    *string         `json:"read"`
+	}
+	str := func(s string) *string { return &s }
+	yes := true
+	served := func(part, other string) *hostRefusal {
+		return &hostRefusal{"options", "windmill-lite: options: this process serves the part " + part + ", so it cannot serve the part " + other +
+			": a process serves one part, so connect it from another process"}
+	}
+	for _, c := range []struct {
+		part, flow, other, part2 string
+		want                     probe
+		warnings                 []string
+		second                   *hostRefusal
+	}{
+		{"ingest", "f/app/ingest", "f/app/notify", "notify",
+			probe{Loads: []string{"module", "ingest"}, Setup: &yes, Fetch: str("ingest"), Around: str("ingest"), Records: json.RawMessage(`{"records":3}`), Read: str("host")},
+			[]string{"ingest_end"}, served("ingest", "notify")},
+		{"notify", "f/app/notify", "f/app/report", "notify",
+			probe{Loads: []string{"module", "notify"}, Around: str("notify"), Records: json.RawMessage(`null`)},
+			[]string{"notify_end"}, nil},
+		{"report", "f/app/report", "f/app/ingest", "ingest",
+			probe{Loads: []string{}, Records: json.RawMessage(`{"n":7}`)},
+			[]string{}, served("report", "ingest")},
+	} {
+		t.Run(c.part, func(t *testing.T) {
+			var report struct {
+				Status   string          `json:"status"`
+				Result   json.RawMessage `json:"result"`
+				Warnings []string        `json:"warnings"`
+				Other    *hostRefusal    `json:"other"`
+				None     *hostRefusal    `json:"none"`
+				Second   *hostRefusal    `json:"second"`
+			}
+			runPluginHost(t, bun, &report, "WL_SCENARIO=parts", "WL_BUNDLE="+dir, "WL_PART="+c.part, "WL_FLOW="+c.flow,
+				"WL_OTHER="+c.other, "WL_PART2="+c.part2)
+			if report.Status != "success" {
+				t.Fatalf("%s: %s %s", c.flow, report.Status, report.Result)
+			}
+			var got probe
+			if err := json.Unmarshal(report.Result, &got); err != nil {
+				t.Fatalf("%v: %s", err, report.Result)
+			}
+			got.Records, c.want.Records = compactJSON(t, got.Records), compactJSON(t, c.want.Records)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("the probe = %s\nwant %+v", report.Result, c.want)
+			}
+			if !slices.Equal(report.Warnings, c.warnings) {
+				t.Errorf("warnings = %v, want %v", report.Warnings, c.warnings)
+			}
+			if report.Other == nil || report.None == nil || report.Other.Code != "refused" || report.Other.Code != report.None.Code ||
+				strings.ReplaceAll(report.Other.Message, c.other, "f/app/none") != report.None.Message {
+				t.Errorf("a run of %s: %+v; a run of f/app/none: %+v", c.other, report.Other, report.None)
+			}
+			if !reflect.DeepEqual(report.Second, c.second) {
+				t.Errorf("a second connect() with the part %s: %+v, want %+v", c.part2, report.Second, c.second)
+			}
+		})
+	}
+}
+
+// compactJSON is a JSON text without insignificant space.
+func compactJSON(t *testing.T, raw json.RawMessage) json.RawMessage {
+	t.Helper()
+	var b bytes.Buffer
+	if err := json.Compact(&b, raw); err != nil {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	return b.Bytes()
+}
+
+// TestHostPartRefusals checks each refusal of connect()'s part option
+// (testdata/pluginhost/host.ts, part-refusals), all before the bundle's
+// plugin loads: none for a bundle with parts, an unknown part, a part that
+// is not a string, a plugin option beside the part's own plugin part, and
+// a part of a bundle without parts.
+func TestHostPartRefusals(t *testing.T) {
+	bun := bunForTest(t)
+	dir := partsBundle(t, bun, partsContract)
+	plain := partsBundle(t, bun, "roots: [{flow: f/app/notify}]\n")
+	var report struct {
+		None, Unknown, Number, Plugin, Plain hostRefusal
+		Loads                                []string
+	}
+	runPluginHost(t, bun, &report, "WL_SCENARIO=part-refusals", "WL_BUNDLE="+dir, "WL_PLAIN="+plain)
+	for name, c := range map[string]struct {
+		got  hostRefusal
+		want string
+	}{
+		"no part":         {report.None, "the bundle has the parts ingest, notify, report; the part option must name one"},
+		"an unknown part": {report.Unknown, `the bundle has no part "other"; its parts are ingest, notify, report`},
+		"a number":        {report.Number, "part is the name of a part of the bundle"},
+		"a plugin option": {report.Plugin, "the part ingest uses the bundle's own host plugin, f/app/plugin.ts, and the plugin option gives another; give one of them"},
+		"no parts":        {report.Plain, `the part option is "ingest", and the bundle has no parts`},
+	} {
+		if c.got.Code != "options" || c.got.Message != "windmill-lite: options: "+c.want {
+			t.Errorf("%s: %+v, want options %q", name, c.got, c.want)
+		}
+	}
+	if len(report.Loads) != 0 {
+		t.Errorf("the plugin loaded: %v", report.Loads)
+	}
+}
+
+// TestHostCheckBundleParts: host -check-bundle checks -part as wl.Open
+// checks Options.Part, so the host SDK learns of a part that the engine
+// refuses before it loads the bundle's plugin.
+func TestHostCheckBundleParts(t *testing.T) {
+	bun := bunForTest(t)
+	dir := partsBundle(t, bun, partsContract)
+	plain := partsBundle(t, bun, "roots: [{flow: f/app/notify}]\n")
+	digest := func(dir string) string {
+		manifest, err := os.ReadFile(filepath.Join(dir, bundle.ManifestFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bundle.Digest(manifest)
+	}
+	for _, c := range []struct {
+		dir   string
+		flags []string
+		code  int
+		says  string
+	}{
+		{dir, []string{"-part", "ingest"}, 0, ""},
+		{dir, []string{"-part", "report"}, 0, ""},
+		{dir, nil, 1, "-part: bundle: the bundle has the parts ingest, notify, report, and none is selected"},
+		{dir, []string{"-part", "other"}, 1, `-part: bundle: the bundle has no part "other"; its parts are ingest, notify, report`},
+		{plain, []string{"-part", "ingest"}, 1, `-part: bundle: the part "ingest" is selected, and the bundle has no parts`},
+		{plain, nil, 0, ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"host", "--bundle", c.dir, "--workdir", t.TempDir(), "-check-bundle", digest(c.dir)}, c.flags...)
+		if code := run(args, &stdout, &stderr); code != c.code || !strings.Contains(stderr.String(), c.says) {
+			t.Errorf("%v: exit %d, stderr %q; want %d, saying %q", c.flags, code, stderr.String(), c.code, c.says)
+		}
+	}
+}
+
+// TestRunCommandParts: the run command opens the part that -part names,
+// and refuses a bundle with parts without one, an unknown part, and a root
+// of another part, as it refuses a path that names no root.
+func TestRunCommandParts(t *testing.T) {
+	bun := bunForTest(t)
+	dir := t.TempDir()
+	folder := writeTestFolder(t, partsFolder)
+	contract := filepath.Join(dir, "contract.yaml")
+	if err := os.WriteFile(contract, []byte(partsContract), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	helper := filepath.Join("..", "..", "harnesses", "bun", "build", "main.ts")
+	runtime := filepath.Join("..", "..", "harnesses", "bun", "runtime")
+	b := filepath.Join(dir, "b.wlb")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"build", folder, "-contract", contract, "-o", b, "-bun", bun, "-helper", helper}, &stdout, &stderr); code != 0 {
+		t.Fatalf("build exit code %d: %s", code, stderr.String())
+	}
+	runIt := func(flags ...string) (int, string, string) {
+		stdout.Reset()
+		stderr.Reset()
+		code := run(append([]string{"run"}, append(flags, "--bundle", b, "-bun", bun, "-harness-runtime", runtime)...), &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+	code, out, errOut := runIt("f/app/notify", "-part", "notify")
+	var res runOutput
+	if err := json.Unmarshal([]byte(out), &res); err != nil || code != 0 || res.Status != "success" ||
+		!strings.Contains(string(compactJSON(t, res.Result)), `"loads":["module","notify"]`) {
+		t.Fatalf("-part notify: exit code %d, stdout %s, stderr %s", code, out, errOut)
+	}
+	for _, c := range []struct {
+		flags []string
+		says  string
+	}{
+		{[]string{"f/app/notify"}, "the bundle has the parts ingest, notify, report, and none is selected"},
+		{[]string{"f/app/notify", "-part", "other"}, `the bundle has no part "other"; its parts are ingest, notify, report`},
+		{[]string{"f/app/ingest", "-part", "notify"}, `no flow "f/app/ingest" in the program`},
+	} {
+		code, out, errOut := runIt(c.flags...)
+		if code == 0 || !strings.Contains(errOut, c.says) {
+			t.Errorf("%v: exit code %d, stdout %s, stderr %q; want it to say %q", c.flags, code, out, errOut, c.says)
+		}
+	}
+}
+
+// TestPluginConfigPart: the plugin command's configuration field part is
+// the runtime's Options.Part.
+func TestPluginConfigPart(t *testing.T) {
+	for _, part := range []string{"", "ingest"} {
+		raw := pluginConfigOf(t, "bun", "bundle")
+		if part != "" {
+			raw["part"] = part
+		}
+		data, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := decodePluginConfig(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts, closeStore, err := cfg.options(io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeStore()
+		if opts.Part != part {
+			t.Errorf("part %q: Options.Part %q", part, opts.Part)
+		}
+	}
+}

@@ -23,7 +23,7 @@ import { exitProcess, invocations, noteBundledPlugin, realStderr, realTimers } f
 import { loadPlugin, type Plugin, type Selector } from "../runtime/plugin.ts";
 import { extractAssets, type HostHealth, RunError, Runtime } from "../runtime/runtime.ts";
 
-export type { AroundCall, Call, Outcome, PlatformCall, Plugin, RunEnd, Selector, Site, SpawnedPlugin, StepOutcome, StepRecord, Trace, TraceDetail, TraceNone, TraceSummary, Warning } from "../runtime/plugin.ts";
+export type { AroundCall, Call, Outcome, PlatformCall, Plugin, PluginParts, RunEnd, Selector, Site, SpawnedPlugin, StepOutcome, StepRecord, Trace, TraceDetail, TraceNone, TraceSummary, Warning } from "../runtime/plugin.ts";
 
 /** The process-wide registry of host-provided modules: module path to the
  * module's namespace (ADR 0010). */
@@ -48,6 +48,16 @@ export type ConnectOptions = {
   engineFlags?: string[];
   /** The bundle directory, which the engine and this process both load. */
   bundle: string;
+  /** The part of a bundle with parts that this host serves (ADR 0014): the
+   * engine runs the part's roots alone, this process registers the
+   * part's host-provided modules (hostModules), and it loads the part of
+   * the bundle's plugin that the part uses, or none. A bundle with parts
+   * needs it, and a bundle without parts refuses it. connect() refuses
+   * (options) a part that the bundle does not have, naming its parts, and
+   * a part other than the one that this process served first: a process
+   * serves one part, so that no other part's setup runs in it. The engine
+   * gets it as -part. */
+  part?: string;
   /** A writable directory that must already be this process's working
    * directory (ADR 0004, the shared-process failure model, item 5). The
    * bundle's codebase assets are extracted into it, and the engine writes
@@ -74,7 +84,10 @@ export type ConnectOptions = {
    * built with a plugin of its own (its host contract's plugin field)
    * gives the host that plugin when this option is absent: connect()
    * loads it once the host's modules are registered, and refuses with a
-   * HostError options when the option is given too. */
+   * HostError options when the option is given too. Of a bundle with
+   * parts, it gives the part of its plugin that the part uses, and only
+   * that part; a part that uses none gives no plugin, and may take this
+   * option. */
   plugin?: Plugin;
   /** The engine's watchdog: it kills this process when no frame has come
    * from it for killAfter milliseconds (default 30000; 0 disables it). */
@@ -485,6 +498,11 @@ function thrownText(e: unknown): string {
   }
 }
 
+/** The part of a bundle with parts that this process served first (ADR
+ * 0014): a later connect() that names another part is refused, since the
+ * first part's plugin and modules stay loaded in the process. */
+let servedPart: string | undefined;
+
 /** Each bundle plugin this process has taken, by the URL of its file in the
  * bundle: its digest, the connect() calls in progress that hold it, and the
  * URL of the private copy of the checked bytes once one of them has made
@@ -759,20 +777,47 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   let listed: string[];
   let bundled: { key?: unknown; file?: unknown } | undefined;
   let files: Record<string, unknown>;
+  let parts: Record<string, { host_modules?: unknown; plugin_part?: unknown }> | undefined;
   try {
     manifest = await Bun.file(join(o.bundle, "manifest.json")).bytes();
     const m = JSON.parse(new TextDecoder().decode(manifest)) as {
       host_modules?: { key?: unknown }[] | null;
       plugin?: { key?: unknown; file?: unknown } | null;
       files?: Record<string, unknown> | null;
+      parts?: Record<string, { host_modules?: unknown; plugin_part?: unknown }> | null;
     };
     listed = (m.host_modules ?? []).map((h) => String(h?.key));
     bundled = m.plugin ?? undefined;
     files = m.files ?? {};
+    parts = m.parts ?? undefined;
   } catch (e) {
     throw new HostError("bundle", `cannot read the bundle manifest: ${(e as Error).message}`);
   }
+  // The part this host serves (ADR 0014): its modules and its part of the
+  // bundle's plugin, before anything loads.
+  let pluginPart: string | undefined;
+  if (o.part !== undefined && typeof o.part !== "string") throw new HostError("options", "part is the name of a part of the bundle");
+  if (parts === undefined) {
+    if (o.part !== undefined) throw new HostError("options", `the part option is ${JSON.stringify(o.part)}, and the bundle has no parts`);
+  } else {
+    const names = Object.keys(parts).sort().join(", ");
+    if (o.part === undefined) throw new HostError("options", `the bundle has the parts ${names}; the part option must name one`);
+    if (!Object.hasOwn(parts, o.part)) throw new HostError("options", `the bundle has no part ${JSON.stringify(o.part)}; its parts are ${names}`);
+    if (servedPart !== undefined && servedPart !== o.part) {
+      throw new HostError("options", `this process serves the part ${servedPart}, so it cannot serve the part ${o.part}: a process serves one part, so connect it from another process`);
+    }
+    const entry = parts[o.part];
+    const keys = entry?.host_modules;
+    const own = new Set<unknown>(Array.isArray(keys) ? keys : []);
+    listed = listed.filter((key) => own.has(key));
+    const named = entry?.plugin_part;
+    if (typeof named === "string" && named !== "") pluginPart = named;
+    else bundled = undefined;
+  }
   if (bundled !== undefined && o.plugin !== undefined) {
+    if (pluginPart !== undefined) {
+      throw new HostError("options", `the part ${o.part} uses the bundle's own host plugin, ${String(bundled.key)}, and the plugin option gives another; give one of them`);
+    }
     throw new HostError("options", `the bundle has its own host plugin, ${String(bundled.key)}, and the plugin option gives another; give one of them`);
   }
   // This process evaluates the bundle's own plugin before the engine's
@@ -783,6 +828,8 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // the module is imported (below).
   const plugin = bundled === undefined ? undefined : verifiedPlugin(o.bundle, bundled, files);
   held.release = plugin?.release;
+  // From here on the part's modules and plugin are this process's.
+  if (o.part !== undefined) servedPart = o.part;
   // Before any step module loads: a step that imports a host-provided
   // module takes it from the registry when it loads.
   register(o.hostModules, listed, diag);
@@ -827,6 +874,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // runs gets the same flags.
   const hostFlags = [
     ...["--bundle", o.bundle, "--workdir", workdir, "--kill-after", `${killAfter}ms`],
+    ...(o.part !== undefined ? ["-part", o.part] : []),
     ...(o.readCache ? ["-read-cache"] : []),
     ...(o.skipArgsFile ? ["-skip-args-file"] : []),
     ...(o.resultPollsForAllJobs ? ["-result-polls-for-all-jobs"] : []),
@@ -1137,7 +1185,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     try {
       const copy = pluginCopy(plugin);
       noteBundledPlugin();
-      load = loadPlugin(copy).then(
+      load = loadPlugin(copy, pluginPart).then(
         (p) => ({ plugin: p }),
         (failed: unknown) => ({ failed }),
       );

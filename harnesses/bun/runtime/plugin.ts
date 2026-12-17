@@ -11,7 +11,9 @@
 //
 // In host mode the plugin is an object the host passes to the host SDK's
 // connect; in a warm harness the engine spawned, it is the default export
-// of a module the engine names (wl.Options.Plugin, `--plugin`).
+// of a module the engine names (wl.Options.Plugin, `--plugin`). A bundle's
+// own plugin module may define parts (ADR 0014, PluginParts): a process
+// then calls the function of its runtime's part alone (`--plugin-part`).
 
 /** A selector (ADR 0008): a flow's module, with an optional occurrence,
  * iterations or branches, or a script. The form of the host contract's
@@ -219,6 +221,18 @@ export type SpawnedPlugin = Plugin & {
    * replaces the process once the age reaches its bound. It answers no
    * host_call, so the declaration does not name it. */
   heldAge?: () => number | undefined;
+};
+
+/** A plugin module of several parts (ADR 0014): its default export, or
+ * its export named plugin, is an object whose one key is parts, which maps
+ * each part's name to a function that returns the part's plugin. A
+ * process of a bundle with parts calls the function of its runtime's part
+ * alone, once, when it loads the plugin, and never another part's: a
+ * part's setup, such as a fetch wrapper that it installs or a module that
+ * it imports with import(), belongs in its function. The module's top
+ * level runs in every process that loads the plugin. */
+export type PluginParts = {
+  parts: Record<string, () => MaybePromise<SpawnedPlugin>>;
 };
 
 /** A plugin's failure to answer a host_call: code is plugin_error or
@@ -467,12 +481,50 @@ export async function dispatch(p: Plugin, hook: string, run: string, payload: Re
   }
 }
 
+/** Whether a plugin module's export is a PluginParts: an object whose
+ * one own key is parts. A plugin with hooks beside a parts member is a
+ * plugin without parts, as it always was. */
+function isPluginParts(p: object): p is PluginParts {
+  const keys = Object.keys(p);
+  return keys.length === 1 && keys[0] === "parts";
+}
+
+/** Each plugin part a process has made, by its module's parts object and
+ * the part's name: a module that loads again, as for a host's second
+ * connect(), gives back the same plugin, and its function runs once. */
+const partPlugins = new WeakMap<object, Map<string, Promise<SpawnedPlugin>>>();
+
 /** Loads a warm harness's plugin: the default export of the module at
- * path, or its export named plugin. */
-export async function loadPlugin(path: string): Promise<SpawnedPlugin> {
-  const mod = (await import(path)) as { default?: SpawnedPlugin; plugin?: SpawnedPlugin };
+ * path, or its export named plugin. With part, the export must be a
+ * PluginParts (ADR 0014): the plugin is what the function of that part
+ * returns, and no other part's function runs. Without part, a PluginParts
+ * is refused, and so is a part for a plugin without parts; each refusal
+ * names the plugin's parts. */
+export async function loadPlugin(path: string, part?: string): Promise<SpawnedPlugin> {
+  const mod = (await import(path)) as { default?: SpawnedPlugin | PluginParts; plugin?: SpawnedPlugin | PluginParts };
   const p = mod.default ?? mod.plugin;
   if (!p || typeof p !== "object") throw new Error(`${path} exports no plugin (a default export, or one named plugin)`);
-  declaration(p);
-  return p;
+  if (!isPluginParts(p)) {
+    if (part !== undefined) throw new Error(`${path} defines no parts, and the part ${JSON.stringify(part)} is selected`);
+    declaration(p);
+    return p;
+  }
+  const parts = p.parts;
+  if (!parts || typeof parts !== "object" || Array.isArray(parts)) throw new Error(`${path}: parts is an object of parts by name`);
+  const names = Object.keys(parts).sort();
+  if (part === undefined) throw new Error(`${path} defines the parts ${names.join(", ")}, and none is selected`);
+  if (!Object.hasOwn(parts, part)) throw new Error(`${path} defines no part ${JSON.stringify(part)}; its parts are ${names.join(", ")}`);
+  const make = parts[part];
+  if (typeof make !== "function") throw new Error(`${path}: parts.${part} is not a function`);
+  let made = partPlugins.get(parts);
+  if (made === undefined) partPlugins.set(parts, (made = new Map()));
+  let plugin = made.get(part);
+  if (plugin === undefined) {
+    plugin = Promise.resolve().then(() => make());
+    made.set(part, plugin);
+  }
+  const out = await plugin;
+  if (!out || typeof out !== "object") throw new Error(`${path}: the part ${part} returned no plugin`);
+  declaration(out);
+  return out;
 }
