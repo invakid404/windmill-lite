@@ -87,8 +87,9 @@ and checks a bundle against a manifest.
 `Build` writes the manifest and `Verify` reads it with `ParseManifest`.
 Outside the package, `wl` reads a verified bundle's `Manifest` and applies
 `ModeDeviations` for the runtime's mode, which can differ from the
-bundle's. `wl`'s tests build manifests of their own, and those of
-`cmd/windmill-lite` read a built bundle's manifest.
+bundle's. `wl` and `windmill-lite host -check-bundle` select a part's
+program with `Manifest.Program`. `wl`'s tests build manifests of their
+own, and those of `cmd/windmill-lite` read a built bundle's manifest.
 
 | Name | Kind | What it does |
 |---|---|---|
@@ -278,8 +279,8 @@ These are not inputs:
    folder, parses the contract, and compiles the program (`ir.Compile`,
    with `Config.Strict`, which `windmill-lite build -strict` sets). The
    compiler's errors come back as they are. A contract with parts compiles
-   each part as a program of its own, and each error starts with
-   `part <name>: ` ([Parts](#parts)).
+   each part as a program of its own, and each of a part's compile errors
+   starts with `part <name>: ` ([Parts](#parts)).
 2. **Data.** It reads the folder's resources, resource types and
    variables, and sets secrets aside, for `data/`.
 3. **Host-provided modules.** It resolves the contract's `host_modules`.

@@ -971,10 +971,10 @@ plugin part in `plugin_part`
   host-provided modules and loads its plugin part. A later `connect()` in
   the process that names another part is refused (`options`): connect it
   from another process.
-- **Refusals.** A plugin of parts with no part selected, a part that it
-  does not define, a part that is not a function, and a function that
-  returns no plugin fail the load, naming the module's parts. So does a
-  selected part for a plugin without parts.
+- **Refusals.** A plugin of parts fails to load with no part selected,
+  or with a part that it does not define; both errors name its parts. It
+  also fails with a part that is not a function or that returns no
+  plugin. A plugin without parts fails with a part selected.
 - **Compatibility.** An object with hooks beside a member named `parts` is
   a plugin without parts, as before.
 
