@@ -939,7 +939,20 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// The program of a part is that part's: another part's program, under
+	// its digest, verifies too.
+	if err := rt.manifest.CheckProgram(opts.Part, prog); err != nil {
+		return nil, fmt.Errorf("wl: %w", err)
+	}
 	rt.prog = prog
+	if part != nil && part.PluginPart == "" && rt.manifest.Plugin != nil && opts.Plugin != "" && opts.Host == nil {
+		// The part uses none of the bundle's plugin, so its processes never
+		// load that module, under any path: its top level would run before
+		// the plugin of parts is refused.
+		if err := notBundlePlugin(opts.Plugin, rt.dir, rt.manifest, opts.Part); err != nil {
+			return nil, err
+		}
+	}
 	if remoteConfig != nil {
 		if err := checkRemoteRoots(*remoteConfig, prog); err != nil {
 			return nil, err
@@ -1058,7 +1071,7 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if rt.js, err = quickjs.New(quickjs.Options{Slots: opts.ExpressionSlots}); err != nil {
 		return nil, err
 	}
-	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
+	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, Part: rt.part, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
 		Cacheable: cacheable, MaskDispatched: maskDispatched}); err != nil {
 		return nil, err
 	}
@@ -1169,7 +1182,7 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 	cfg.Key = harness.Key{Class: string(ir.ClassBun), Runtime: harness.PinnedBun, Deps: rt.digest, ModuleState: rt.state}
 	cfg.Process = harness.ProcessConfig{
 		Path: path, Args: args, WorkRoot: work, Kind: string(ir.ClassBun), Runtime: harness.PinnedBun,
-		Bundle: rt.digest, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, ProcessOnlyEnv: rt.harnessProcessOnly, Secrets: rt.harnessSecrets,
+		Bundle: rt.digest, Part: rt.part, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, ProcessOnlyEnv: rt.harnessProcessOnly, Secrets: rt.harnessSecrets,
 		Diagnostics: opts.Diagnostics, Facade: rt.PlatformOrigin(), Platform: rt.fac.Platform(),
 		ForeignWindmillOrigins: rt.foreign,
 		// The pool spawns every process from this template: its own, a
@@ -1177,6 +1190,25 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 		HandshakeTimeout: harnessHelloTimeout(opts), HandshakeTimeoutSetting: harnessHelloSetting,
 	}
 	return harness.NewPool(cfg)
+}
+
+// notBundlePlugin refuses Options.Plugin, file, when it is the bundle's own
+// host plugin, which the part part does not use: the same file, through
+// any link or other path, or a file with its bytes.
+func notBundlePlugin(file, dir string, m *bundle.Manifest, part string) error {
+	refuse := fmt.Errorf("wl: Options.Plugin is the bundle's own host plugin, %s, which the part %s does not use: give a plugin of the host's own", m.Plugin.Key, part)
+	given, err := os.Stat(file)
+	if err != nil {
+		// Loading it fails as it always did.
+		return nil
+	}
+	if own, err := os.Stat(filepath.Join(dir, filepath.FromSlash(m.Plugin.File))); err == nil && os.SameFile(given, own) {
+		return refuse
+	}
+	if data, err := os.ReadFile(file); err == nil && bundle.Digest(data) == m.Files[m.Plugin.File] {
+		return refuse
+	}
+	return nil
 }
 
 // readProgram reads ir.json, the compiled program, which must be of the

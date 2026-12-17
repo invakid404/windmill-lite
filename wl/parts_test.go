@@ -10,27 +10,32 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/invakid404/windmill-lite/internal/bundle"
+	"github.com/invakid404/windmill-lite/internal/platform"
 )
 
 // partsFiles is a folder whose host contract (partsContract) splits it into
-// three parts, with one host plugin of two parts:
+// three parts, with one host plugin of the two parts pull and push, which
+// the contract's parts name otherwise:
 //
-//   - ingest runs f/app/ingest. Its site fetch is provided by the plugin
-//     part ingest's provider fetchRecords; its step b reads the
+//   - ingest runs f/app/ingest, with the plugin part pull. Its site fetch
+//     is provided by pull's provider fetchRecords; its step b reads the
 //     host-provided module f/app/ctx.ts, which only ingest lists and which
-//     marks its process when it loads. The plugin part ingest, when its
+//     marks its process when it loads. The plugin part pull, when its
 //     function runs, records itself, wraps globalThis.fetch and imports
 //     f/app/ingest_setup.ts with import(), which marks the process too.
-//   - notify runs f/app/notify, with the plugin part notify, which records
+//   - notify runs f/app/notify, with the plugin part push, which records
 //     itself and nothing else.
 //   - report runs f/app/report, whose site total a Go provider answers,
 //     and uses no plugin.
 //
 // The plugin module's top level records "module" in every process that
-// loads it. Each part's around wrapper of the script f/app/probe records
-// its part, and each part's onRunEnd warns with its own code. The probe,
-// the last step of each flow, returns what its process holds: so a run
-// shows what loaded in the process that serves its part.
+// loads it. Each plugin part's around wrapper of the script f/app/probe
+// records the plugin part, and each one's onRunEnd warns with its own
+// code. The probe, the last step of each flow, returns what its process
+// holds, and how many times the process has run it: so a run shows what
+// loaded in the process that serves its part.
 var partsFiles = map[string]string{
 	"wmill.yaml":            "defaultTs: bun\n",
 	"f/app/ctx.ts":          "(globalThis as any).wlCtxLoaded = true;\nexport const ctx = { part: \"ingest\" };\n",
@@ -39,6 +44,7 @@ var partsFiles = map[string]string{
 	"f/app/probe.ts": `export async function main(records: any = null, read: any = null) {
   const g = globalThis as any;
   return {
+    runs: (g.wlProbeRuns = (g.wlProbeRuns ?? 0) + 1),
     loads: g.wlPluginLoads ?? [],
     setup: g.wlIngestSetup ?? null,
     ctx: g.wlCtxLoaded ?? false,
@@ -59,22 +65,22 @@ function around(part: string) {
 }
 export default {
   parts: {
-    ingest: async () => {
-      g.wlPluginLoads.push("ingest");
+    pull: async () => {
+      g.wlPluginLoads.push("pull");
       const inner = globalThis.fetch;
-      globalThis.fetch = Object.assign((...a: Parameters<typeof fetch>) => inner(...a), { wlPart: "ingest" }) as typeof fetch;
+      globalThis.fetch = Object.assign((...a: Parameters<typeof fetch>) => inner(...a), { wlPart: "pull" }) as typeof fetch;
       await import("./ingest_setup.ts");
       return {
-        around: around("ingest"),
+        around: around("pull"),
         providers: { fetchRecords: () => ({ result: { records: 3 } }) },
-        onRunEnd: () => [{ code: "ingest_end", message: "the part ingest's hook" }],
+        onRunEnd: () => [{ code: "pull_end", message: "the plugin part pull's hook" }],
       };
     },
-    notify: () => {
-      g.wlPluginLoads.push("notify");
+    push: () => {
+      g.wlPluginLoads.push("push");
       return {
-        around: around("notify"),
-        onRunEnd: () => [{ code: "notify_end", message: "the part notify's hook" }],
+        around: around("push"),
+        onRunEnd: () => [{ code: "push_end", message: "the plugin part push's hook" }],
       };
     },
   },
@@ -100,10 +106,10 @@ parts:
         provider: fetchRecords
         mandatory: true
     host_modules: [f/app/ctx.ts]
-    plugin_part: ingest
+    plugin_part: pull
   notify:
     roots: [{flow: f/app/notify}]
-    plugin_part: notify
+    plugin_part: push
   report:
     roots: [{flow: f/app/report}]
     provided:
@@ -114,6 +120,7 @@ parts:
 
 // probe is what f/app/probe returns.
 type probe struct {
+	Runs    int             `json:"runs"`
 	Loads   []string        `json:"loads"`
 	Setup   *bool           `json:"setup"`
 	Ctx     bool            `json:"ctx"`
@@ -130,10 +137,10 @@ func countRecords(context.Context, Call) (Outcome, bool, error) {
 
 // TestOpenParts opens each part of one bundle in a runtime of its own and
 // runs its root. Each part's processes load what the part uses and nothing
-// of another part's: ingest's plugin part, provider, around wrapper, fetch
-// wrapper and the module it imports, and its host-provided module, run in
-// ingest's process alone; notify's process runs notify's part of the
-// plugin alone; and report's process never loads the plugin. A run of
+// of another part's: ingest's plugin part pull, with its provider, around
+// wrapper, fetch wrapper and the module it imports, and its host-provided
+// module, run in ingest's process alone; notify's process runs the plugin
+// part push alone; and report's process never loads the plugin. A run of
 // another part's root is refused as a path that names no root.
 func TestOpenParts(t *testing.T) {
 	bun := bunOrSkip(t)
@@ -149,13 +156,13 @@ func TestOpenParts(t *testing.T) {
 		other     string
 	}{
 		{"ingest", "f/app/ingest", nil,
-			probe{Loads: []string{"module", "ingest"}, Setup: &yes, Ctx: true, Fetch: str("ingest"), Around: str("ingest"), Records: json.RawMessage(`{"records":3}`), Read: str("ingest")},
-			[]string{"ingest_end"}, "f/app/notify"},
+			probe{Runs: 1, Loads: []string{"module", "pull"}, Setup: &yes, Ctx: true, Fetch: str("pull"), Around: str("pull"), Records: json.RawMessage(`{"records":3}`), Read: str("ingest")},
+			[]string{"pull_end"}, "f/app/notify"},
 		{"notify", "f/app/notify", nil,
-			probe{Loads: []string{"module", "notify"}, Around: str("notify"), Records: json.RawMessage("null")},
-			[]string{"notify_end"}, "f/app/ingest"},
+			probe{Runs: 1, Loads: []string{"module", "push"}, Around: str("push"), Records: json.RawMessage("null")},
+			[]string{"push_end"}, "f/app/ingest"},
 		{"report", "f/app/report", map[string]Provider{"countRecords": countRecords},
-			probe{Loads: []string{}, Records: json.RawMessage(`{"n":7}`)},
+			probe{Runs: 1, Loads: []string{}, Records: json.RawMessage(`{"n":7}`)},
 			nil, "f/app/notify"},
 	} {
 		t.Run(c.part, func(t *testing.T) {
@@ -274,18 +281,26 @@ func TestOpenPartRefusals(t *testing.T) {
 	if err != nil || res.Status != StatusSuccess || !strings.Contains(string(compact(t, res.Result)), `"records":{"n":8}`) {
 		t.Errorf("report with the host's plugin: %+v, %v", res, err)
 	}
-	if err := open(Options{Part: "report", ModuleState: ModuleStateFresh, Providers: map[string]Provider{"countRecords": countRecords}}); err != nil {
-		t.Errorf("report in fresh mode: %v", err)
+	// In fresh mode, a step's process of a part without a plugin loads
+	// none.
+	rt, err = Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, Part: "report", ModuleState: ModuleStateFresh, Providers: map[string]Provider{"countRecords": countRecords}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = rt.Run(context.Background(), "f/app/report", json.RawMessage(`{}`), RunOptions{})
+	rt.Close()
+	if err != nil || res.Status != StatusSuccess || !strings.Contains(string(compact(t, res.Result)), `"loads":[]`) || !strings.Contains(string(compact(t, res.Result)), `"records":{"n":7}`) {
+		t.Errorf("report in fresh mode: %+v, %v", res, err)
 	}
 
 	// A plugin part that the plugin does not define fails Open, which
 	// loads the plugin, naming the plugin's parts.
-	missing, missingRuntime := buildContractBundle(t, bun, partsFiles, strings.Replace(partsContract, "plugin_part: notify", "plugin_part: summary", 1))
+	missing, missingRuntime := buildContractBundle(t, bun, partsFiles, strings.Replace(partsContract, "plugin_part: push", "plugin_part: summary", 1))
 	rt, err = Open(missing, Options{Bun: bun, HarnessRuntime: missingRuntime, Part: "notify", Diagnostics: &strings.Builder{}})
 	if err == nil {
 		rt.Close()
 		t.Error("a plugin part that the plugin does not define opened")
-	} else if !strings.Contains(err.Error(), `defines no part "summary"; its parts are ingest, notify`) {
+	} else if !strings.Contains(err.Error(), `defines no part "summary"; its parts are pull, push`) {
 		t.Errorf("a plugin part that the plugin does not define: %v", err)
 	}
 
@@ -309,5 +324,207 @@ func TestOpenPartRefusals(t *testing.T) {
 		t.Error("a plugin of parts opened without a part")
 	} else if !strings.Contains(err.Error(), "defines the parts a, and none is selected") {
 		t.Errorf("a plugin of parts without a part: %v", err)
+	}
+}
+
+// countingBun returns a command that runs bun, and the file in which it
+// writes a line each time it starts a harness process (main.ts): a test
+// reads it to count the processes that a runtime started.
+func countingBun(t *testing.T, bun string) (wrapper, starts string) {
+	t.Helper()
+	dir := t.TempDir()
+	starts = filepath.Join(dir, "starts")
+	wrapper = filepath.Join(dir, "bun")
+	script := "#!/bin/sh\ncase \"$*\" in *main.ts*) echo start >> '" + starts + "';; esac\nexec '" + bun + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper, starts
+}
+
+// started is how many harness processes countingBun's command started.
+func started(t *testing.T, starts string) int {
+	t.Helper()
+	data, err := os.ReadFile(starts)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "start")
+}
+
+// TestOpenPartRefusesBeforeStart: Open refuses, before it starts any
+// process, Options.Plugin that is the bundle's own plugin for a part that
+// uses none of it, by its path, a link to it or a copy of its bytes; and a
+// part whose program file holds another part's program, with the
+// manifest's digests made to match, so that the bundle verifies.
+func TestOpenPartRefusesBeforeStart(t *testing.T) {
+	bun := bunOrSkip(t)
+	out, runtimeDir := buildContractBundle(t, bun, partsFiles, partsContract)
+	wrapper, starts := countingBun(t, bun)
+	own := filepath.Join(out, "plugins", "f", "app", "plugin.mjs")
+	link := filepath.Join(t.TempDir(), "plugin.mjs")
+	if err := os.Symlink(own, link); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(t.TempDir(), "copy.mjs")
+	if err := os.WriteFile(copied, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, plugin := range []string{own, link, copied} {
+		rt, err := Open(out, Options{Bun: wrapper, HarnessRuntime: runtimeDir, Part: "report", Plugin: plugin, Providers: map[string]Provider{"countRecords": countRecords}})
+		if err == nil {
+			rt.Close()
+		}
+		if err == nil || err.Error() != "wl: Options.Plugin is the bundle's own host plugin, f/app/plugin.ts, which the part report does not use: give a plugin of the host's own" {
+			t.Errorf("Options.Plugin %s: %v", plugin, err)
+		}
+	}
+
+	// The programs of ingest and notify swapped, and the manifest's
+	// digests with them.
+	swapped := filepath.Join(t.TempDir(), "swapped")
+	if err := os.CopyFS(swapped, os.DirFS(out)); err != nil {
+		t.Fatal(err)
+	}
+	a, b := filepath.Join(swapped, "parts", "ingest", "ir.json"), filepath.Join(swapped, "parts", "notify", "ir.json")
+	ingest, err := os.ReadFile(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notify, err := os.ReadFile(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a, notify, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, ingest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(swapped, bundle.ManifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := bundle.ParseManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Files["parts/ingest/ir.json"], m.Files["parts/notify/ir.json"] = m.Files["parts/notify/ir.json"], m.Files["parts/ingest/ir.json"]
+	if raw, err = m.Canonical(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(swapped, bundle.ManifestFile), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bundle.Verify(swapped, bundle.VerifyOptions{}); err != nil {
+		t.Fatalf("the swapped bundle does not verify: %v", err)
+	}
+	rt, err := Open(swapped, Options{Bun: wrapper, HarnessRuntime: runtimeDir, Part: "ingest"})
+	if err == nil {
+		rt.Close()
+	}
+	if err == nil || err.Error() != "wl: bundle: parts/ingest/ir.json is not the program of the part ingest: its contract is not the part's" {
+		t.Errorf("a part with another part's program: %v", err)
+	}
+	if n := started(t, starts); n != 0 {
+		t.Errorf("the refused runtimes started %d harness processes", n)
+	}
+}
+
+// TestOpenPartsRecycle: a process that the pool recycles is replaced by
+// one of the same part, which loads the part's plugin part and modules
+// again, and nothing of another part's.
+func TestOpenPartsRecycle(t *testing.T) {
+	bun := bunOrSkip(t)
+	out, runtimeDir := buildContractBundle(t, bun, partsFiles, partsContract)
+	// f/app/ingest runs two scripts, so its process trips the trigger at
+	// its second, which still runs there, and each run is a new process's.
+	rt, err := Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, Part: "ingest", Pool: PoolOptions{Recycle: RecycleTriggers{Modules: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	for i := range 3 {
+		res, err := rt.Run(context.Background(), "f/app/ingest", json.RawMessage(`{}`), RunOptions{})
+		if err != nil || res.Status != StatusSuccess {
+			t.Fatalf("run %d: %+v, %v", i, res, err)
+		}
+		var got probe
+		if err := json.Unmarshal(res.Result, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Runs != 1 || !slices.Equal(got.Loads, []string{"module", "pull"}) || got.Around == nil || *got.Around != "pull" || !got.Ctx {
+			t.Errorf("run %d: the probe = %s, want a new process's of the part ingest", i, res.Result)
+		}
+	}
+}
+
+// TestPartRootsAndCache: of a part, a run starts only at one of its roots,
+// though its program holds a flow that a root calls, which runs inside
+// that root's run; a bundle without parts runs such a flow as before. The
+// result cache that two parts' runtimes share keeps each part's entries
+// apart, and one part's runtimes share theirs.
+func TestPartRootsAndCache(t *testing.T) {
+	bun := bunOrSkip(t)
+	files := map[string]string{
+		"wmill.yaml":                 "defaultTs: bun\n",
+		"f/app/outer.flow/flow.yaml": `{"summary":"o","value":{"modules":[{"id":"call","value":{"type":"flow","path":"f/app/inner","input_transforms":{}}}]}}`,
+		"f/app/inner.flow/flow.yaml": `{"summary":"i","value":{"modules":[{"id":"a","value":{"type":"rawscript","language":"bun",` +
+			`"content":"export async function main() { return \"inner\" }","input_transforms":{}}}]}}`,
+		"f/app/cached.flow/flow.yaml": `{"summary":"c","value":{"modules":[{"id":"a","cache_ttl":600,"value":{"type":"rawscript","language":"bun",` +
+			`"content":"export async function main() { return Math.random() }","input_transforms":{}}}]}}`,
+	}
+	out, runtimeDir := buildContractBundle(t, bun, files, `parts:
+  outer:
+    roots: [{flow: f/app/outer}, {flow: f/app/cached}]
+  inner:
+    roots: [{flow: f/app/inner}, {flow: f/app/cached}]
+`)
+	cache := &countingCache{ResultCache: platform.NewMemoryResults()}
+	run := func(part, flow string) (*Result, error) {
+		rt, err := Open(out, Options{Bun: bun, HarnessRuntime: runtimeDir, Part: part, Results: cache})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Close()
+		return rt.Run(context.Background(), flow, json.RawMessage(`{}`), RunOptions{})
+	}
+	res, err := run("outer", "f/app/outer")
+	if err != nil || res.Status != StatusSuccess || string(res.Result) != `"inner"` {
+		t.Errorf("outer's root, which calls f/app/inner: %+v, %v", res, err)
+	}
+	_, innerErr := run("outer", "f/app/inner")
+	_, noneErr := run("outer", "f/app/none")
+	if innerErr == nil || noneErr == nil || strings.ReplaceAll(innerErr.Error(), "f/app/inner", "f/app/none") != noneErr.Error() {
+		t.Errorf("a run of f/app/inner in the part outer: %v; of f/app/none: %v", innerErr, noneErr)
+	}
+	plain, plainRuntime := buildContractBundle(t, bun, files, "roots: [{flow: f/app/outer}]\n")
+	rt, err := Open(plain, Options{Bun: bun, HarnessRuntime: plainRuntime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = rt.Run(context.Background(), "f/app/inner", json.RawMessage(`{}`), RunOptions{})
+	rt.Close()
+	if err != nil || res.Status != StatusSuccess {
+		t.Errorf("f/app/inner of a bundle without parts: %+v, %v", res, err)
+	}
+
+	var results []string
+	for _, part := range []string{"outer", "inner", "outer"} {
+		res, err := run(part, "f/app/cached")
+		if err != nil || res.Status != StatusSuccess {
+			t.Fatalf("%s: %+v, %v", part, res, err)
+		}
+		results = append(results, string(res.Result))
+	}
+	if results[0] == results[1] || results[0] != results[2] || cache.puts != 2 {
+		t.Errorf("results %q with %d stores: want inner's own result, and outer's from the cache", results, cache.puts)
 	}
 }

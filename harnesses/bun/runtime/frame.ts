@@ -50,7 +50,7 @@ export type Outgoing = { t: string; [k: string]: unknown };
 
 /** Field order of each message type, after `t` (ADR 0004 message table). */
 const FIELDS: Record<string, readonly string[]> = {
-  hello: ["proto", "harness", "runtime", "caps", "bundle", "pid", "workdir", "plugin"],
+  hello: ["proto", "harness", "runtime", "caps", "bundle", "part", "pid", "workdir", "plugin"],
   welcome: ["proto", "engine", "bundle", "config", "reject"],
   invoke: ["id", "run", "site", "script", "entry", "args", "env", "boundary", "around", "budget", "run_data_id", "run_data"],
   result: ["id", "outcome", "body", "origin", "tail", "exit_code", "settled"],
@@ -280,6 +280,8 @@ export function decode(payload: Uint8Array): Message {
       if (m.caps.process_only != null) checkField(m.t, m.caps, "process_only", "bool");
       // A host's working directory, in host mode (ADR 0004, item 5).
       if (m.workdir != null) checkField(m.t, m, "workdir", "string");
+      // The part of a bundle with parts that the harness serves (ADR 0014).
+      if (m.part != null) checkField(m.t, m, "part", "string");
       if (m.plugin != null && (typeof m.plugin !== "object" || Array.isArray(m.plugin))) throw new ProtocolError("bad_field", "hello plugin is not an object");
       break;
     case "invoke":

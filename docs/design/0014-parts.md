@@ -119,6 +119,11 @@ host-provided module copy and the plugin once, for all the parts together.
   so the build refuses (`part_host_module`) a part that reaches a script,
   or lists a module, that imports a host-provided module that the part
   does not list.
+- **The plugin's module is the plugin's alone.** The build refuses
+  (`part_plugin`) a script that is the module, and a script or
+  host-provided module whose copy imports it, directly or through other
+  modules. Such a copy would run the plugin's top level in the processes
+  of every part that loads it.
 - **The plugin's own imports** of host-provided modules are checked when
   a process loads the plugin, as before.
 
@@ -127,14 +132,21 @@ host-provided module copy and the plugin once, for all the parts together.
 The manifest's `parts` field records each part: its host-provided modules
 in registration order, its `plugin_part`, and its deviations. The
 manifest's contract keeps the parts as written. The bundle's digest and its
-verification cover every part's program and every file, as before, and
-verification also checks that the parts agree with the contract, the
-modules and the files.
+verification cover every part's program and every file, as before.
+
+- **Reading a manifest with parts** checks that it is the encoding of its
+  own fields, and that its parts agree with its contract, its plugin, its
+  modules and its files. Each module is listed once, and the parts list
+  exactly the bundle's modules.
+- **Opening a part** checks, before any process starts, that the part's
+  program is that part's: its contract and its roots are the part's. A
+  program that another part's file holds verifies under the manifest's
+  digests, and is refused here.
 
 ### The plugin module
 
-The module's default export, or its export named `plugin`, is an object
-whose one own key is `parts`. That key maps each part's name to a
+The module's default export, or its export named `plugin`, is a plain
+object whose one own key is `parts`. That key maps each part's name to a
 function that returns the part's plugin, at once or as a promise:
 
 ```ts
@@ -156,13 +168,16 @@ export default {
 - **A process calls its part's function alone,** once, when it loads the
   plugin, where it loads a plugin without parts today. A second load in
   the process, as a host's second `connect()` makes, gives the same
-  plugin back.
+  plugin back, also while the first load is in progress.
 - **The module's top level** runs in every process that loads the plugin.
   A part's setup, such as a `fetch` wrapper or an `import()` of a module
   with load-time effects, belongs in its function.
 - **A part without `plugin_part`:** its processes never load the module.
-- **The one-key rule** keeps a plugin without parts working: a plugin with
-  hooks beside a member named `parts` is a plugin without parts.
+- **The one-key rule** keeps a plugin without parts working. The export is
+  a plugin of parts only when its prototype is `Object.prototype` or none,
+  and `parts` is its one own key by `Reflect.ownKeys`. A hook beside
+  `parts`, enumerable or not, a symbol key, or a class instance makes a
+  plugin without parts.
 
 ### Selecting a part
 
@@ -178,33 +193,62 @@ A host selects a part wherever it opens a bundle:
 - **A bundle with parts** needs a selection, and a bundle without parts
   refuses one. An unknown part is refused with the bundle's parts named.
   In Go, each of these errors wraps `wl.ErrPart`.
-- **The part's program alone** reaches the engine. A run of another part's
-  root is refused as a run of a path that names no root.
+- **The part's program alone** reaches the engine. A host's run starts
+  only at one of the part's roots. A run of another part's root, or of a
+  flow that a root calls, is refused as a run of a path that names no
+  root, before anything of the run is prepared.
+- **Inside a run,** a flow that a root calls runs as before, and so does a
+  bundle without parts, whose program's flows a host can still run.
+- **The CLI's `run -part`** checks its target against the part's roots
+  before it starts any process, and then opens the bundle that it checked,
+  by its digest.
+- **The result cache** keys of a bundle with parts hold the part, so a
+  cache that two parts' runtimes share keeps their entries apart. The keys
+  of a bundle without parts are unchanged.
 - **The existing checks apply per part.** Each of the part's providers is
   in `Options.Providers` or in its plugin part, not both. A host's own
   plugin (`Options.Plugin`, or `connect()`'s `plugin` option) beside the
-  part's plugin part is refused. A part without a plugin part takes the
-  host's plugin.
+  part's plugin part is refused.
+- **A part without a plugin part** takes the host's plugin. `Options.Plugin`
+  that is the bundle's own plugin module, by its path, a link or a copy of
+  its bytes, is refused before any process starts.
 - **A spawned harness** gets the part (`--part`), whose host-provided
   modules it registers, and the plugin part (`--plugin-part`), whose
-  function it calls.
-- **A host-mode process serves one part.** Its first `connect()` that names
-  a part fixes it, and a later one that names another is refused, since
-  the first part's setup has run in the process.
+  function it calls. The plugin part must be the part's own in the
+  manifest, checked before anything is imported.
+- **The handshake binds the part.** A harness's `hello`, and a host's,
+  names the part that it loaded. The engine refuses one that names
+  another part, or none, as a harness runtime of an earlier release does.
+- **A host-mode process serves one part of one bundle.** Its first
+  `connect()` binds the process to the bundle's digest, the part and the
+  plugin part, or to bundles without parts. Every copy of the SDK in the
+  process shares the binding, and a later `connect()` that differs is
+  refused.
+- **The host-mode SDK** reads its part-related options once. The engine's
+  flags cannot set the part, and `hostModules` holds only the part's own
+  modules.
 
 ### Compatibility
 
 A contract without parts builds the bundle that it built before: no
-`parts` key in the manifest, one `ir.json`, and the same digest. A bundle
-without parts opens, verifies and loads its plugin as before, and a host
-that selects no part sees no change.
+`parts` key in the manifest and one `ir.json`. Its manifest has no field
+that parts add, so the same sources, engine and harness runtime give the
+same digest. A bundle without parts opens, verifies and loads its plugin
+as before, and a host that selects no part sees no change.
 
 ## Consequences
 
 - **Repeated flows.** A flow that two parts both reach is compiled into
   each part's program. Its built code is stored once.
-- **One part per host process.** A host that serves two parts runs two
-  processes, one per part.
+- **One part per host process.** A host that serves two parts, or two
+  releases of a bundle with parts, runs a process for each.
+- **Provider checks after setup.** A plugin part's providers are known
+  only once its function has run. So a provider that both
+  `Options.Providers` and the plugin part give, or that neither gives, is
+  refused after the part's setup, as for a plugin without parts.
+- **An earlier harness runtime** is refused at its handshake, after it has
+  loaded the bundle's modules and the plugin's top level. No run reaches
+  it.
 - **A plugin module's top level** runs in every process that loads it, so
   setup with effects moves into the part functions.
 - **Each part's deviations** are its own: `wl`'s `BuildInfo` gives the

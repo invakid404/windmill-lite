@@ -476,6 +476,13 @@ func (rt *Runtime) run(ctx context.Context, path string, args json.RawMessage, o
 	if opts.Pin && (rt.state == engine.ModuleStateFresh || rt.host != nil) {
 		return nil, errors.New("wl: a pinned run needs a warm runtime's pool: a fresh runtime starts a process for each step, and in host mode the host is the one process (RunOptions.Pin)")
 	}
+	if rt.partEntry != nil && (opts.Kind == "" || opts.Kind == KindFlow || opts.Kind == KindScript) {
+		// Of a bundle with parts, a run starts only at a root of the part
+		// (ADR 0014), refused before anything of the run is prepared.
+		if err := rt.eng.CheckTarget(path, opts.Kind == KindScript); err != nil {
+			return nil, err
+		}
+	}
 	data, err := runData(opts.Data)
 	if err != nil {
 		return nil, err

@@ -50,7 +50,7 @@ and checks a bundle against a manifest.
 |---|---|
 | `build.go` | `Build` and `Config`: the whole build, its refusals, `data/` |
 | `manifest.go` | `Manifest`, `Canonicalize`, `Digest`, `ParseManifest`, the deviations that a bundle lists, `ModeDeviations` |
-| `parts.go` | A bundle's parts: compiling each part, the manifest's `parts`, their checks, `Manifest.Program`, `ErrPart`, and the `part_host_module` refusal ([Parts](#parts)) |
+| `parts.go` | A bundle's parts: compiling each part, the manifest's `parts`, their checks, `Manifest.Program`, `Manifest.CheckProgram`, `ErrPart`, and the `part_host_module` and `part_plugin` refusals ([Parts](#parts)) |
 | `sources.go` | The recording file system behind the source inventory; `TreeDigest` |
 | `archive.go` | `WriteArchive`, `WriteArchiveFile`, `Verify` and `Extract` |
 | `argsfile.go` | The search behind the manifest's `no_args_file_reader` |
@@ -94,7 +94,7 @@ own, and those of `cmd/windmill-lite` read a built bundle's manifest.
 | Name | Kind | What it does |
 |---|---|---|
 | `Manifest`, `Engine`, `Bundlers`, `HostModuleEntry`, `PluginEntry` | structs | `manifest.json` and its fields ([The manifest and the bundle digest](#the-manifest-and-the-bundle-digest)) |
-| `PartEntry`, `Manifest.Program`, `Manifest.PartNames`, `ErrPart`, `ProgramFile`, `PartProgramFile` | struct, methods, var, const, func | A part of a bundle with parts, and the selection of the program that a runtime opens ([Parts](#parts)) |
+| `PartEntry`, `Manifest.Program`, `Manifest.CheckProgram`, `Manifest.PartNames`, `ErrPart`, `ProgramFile`, `PartProgramFile` | struct, methods, var, const, func | A part of a bundle with parts, the selection of the program that a runtime opens, and the check that the program is the part's ([Parts](#parts)) |
 | `ParseManifest`, `Manifest.Canonical` | func, method | Read a manifest, refusing any that is not canonical; write one |
 | `Canonicalize`, `Digest` | funcs | The canonical form of JSON text; `sha256:` and 64 hex digits |
 | `ModeDeviations`, `SharedCodeDeviation` | func, const | The deviations of another module-state mode; `"D18"` |
@@ -331,6 +331,7 @@ The build refuses these, each a problem of its script or module:
 | `unsupported_feature` | A host plugin that is in none of its places or of another language than `bun`, or one that esbuild builds of CommonJS source ([The host plugin](#the-host-plugin)) |
 | `unsupported_feature`, `unsupported: workflow_as_code` | Workflow-as-code, by any detection path ([WA-33](../../docs/semantics/client-api.md#wa-33), [WR-32](../../docs/semantics/languages.md#wr-32)), which the [equivalence contract](../../docs/design/0001-equivalence-contract.md#3-out-of-scope) puts out of scope |
 | `part_host_module` | Of a bundle with parts, a script that a part reaches, or a module that it lists, that imports a host-provided module that the part does not list ([Parts](#parts)) |
+| `part_plugin` | Of a bundle with parts, a script that is the plugin's module, or a script or host-provided module whose copy imports it ([Parts](#parts)) |
 | `missing_lock` | A script that is not a codebase script, has no lock (nil or blank), and whose build reports a package import (`ScriptMeta.Packages`, the packages that its own source imports; a `nativets` script reports none). A lock is the only thing that the build installs from ([IR and loader](../../docs/design/0002-ir-and-loader.md)). An empty lock with no such imports builds |
 | The bundlers' problems | [BuildBun](#buildbun), [Output and refusals](#output-and-refusals), [Modules that esbuild builds](#modules-that-esbuild-builds), [The host plugin](#the-host-plugin) |
 
@@ -409,14 +410,30 @@ host opens alone ([parts](../../docs/design/0014-parts.md)).
 - **`part_host_module`.** A part's processes register the part's modules
   alone. So the build refuses a part that reaches a script, or lists a
   module, that imports a host-provided module that the part does not list.
+- **`part_plugin`.** A part's processes load the plugin's module only as
+  its plugin. So the build refuses a script that is the module, and a
+  script or a host-provided module's copy that imports it, directly or
+  through other files. The build reads a copy's imports from its build's
+  metafile (`EsbuildHostResult.Read` for the copies that esbuild builds).
 
 `ParseManifest` checks a bundle's parts:
 
+- the manifest is the encoding of its own fields: no field of another
+  name, and each value of its field's type;
 - their names are those of the contract's parts, and each is a valid part
   name with its program in `files`;
-- each part's modules are in `host_modules`, in their order;
+- the contract is valid, and names the plugin that the manifest lists;
+- each module is listed once, by its key and by its ID;
+- each part's modules are its contract's, in `host_modules`'s order, and
+  every listed module is a part's;
 - a part's `plugin_part` is the contract's, and needs a `plugin`;
 - a bundle with parts lists no `ir.json`.
+
+`Manifest.CheckProgram(part, program)` checks that a part's program is
+that part's: its contract is the contract's part, and its roots are the
+part's. A program that another part's file holds verifies under the
+manifest's digests, and fails here. Bundles without parts skip both
+checks.
 
 `Manifest.Program(part)` gives the file of the program that a runtime
 opens, and the part's entry:
@@ -948,7 +965,9 @@ The build has these steps:
 
 The manifest registers these modules after the Bun build's, which cannot
 import them. `Build` adds the files of the folder that the groups' builds
-read (`EsbuildHostResult.Inputs`) to the sources.
+read (`EsbuildHostResult.Inputs`) to the sources. `EsbuildHostResult.Read`
+gives, by module key, every file that a copy's build read, for the
+`part_plugin` check.
 
 ## The host plugin
 
@@ -1394,8 +1413,8 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `codebaseplugin_test.go` | `TestBuildCodebasePlugin` | `testdata/codebaseplugin` built with each plugin that esbuild builds, for a flow with no codebase step. The manifest's `plugin`, `files`, `sources` (a codebase script's lock included) and `bundlers`, the entry's assets and their sources in the folder, and `Verify`. Run with the listed module's copy registered and the assets as its working directory, the plugin's wrapper puts a value made with the alias, the define and the asset into the registered instance. Rebuilt, the same digest; with another plugin source, another | `WL_BUN` |
 | `codebaseplugin_test.go` | `TestBuildCodebasePluginExternalListed` | An `external` rule of the plugin's entry that catches its import of the listed module (the alias, a wildcard, the file's path): the import still resolves to the shim, so the plugin's wrapper fills the registered instance | `WL_BUN` |
 | `codebaseplugin_test.go` | `TestBuildCodebasePluginAssetCollision` | The plugin's asset and a codebase script's asset at one path: different content collides, as the plugin's problem. The same content is shared, and both entries' files are sources | `WL_BUN` |
-| `parts_test.go` | `TestManifestProgram`, `TestParseManifestParts` | `Manifest.Program` for each selection. Each refusal of a manifest's parts: none, others than the contract's, and a part without its program. A module that is not listed or out of order, a plugin part without a plugin or that the contract does not name, `ir.json` beside parts, and a name that is not a part name | |
-| `parts_test.go` | `TestBuildParts`, `TestBuildPartsRefusesUnlistedModules`, `TestBuildPartsCompileErrors` | A contract of two parts that share a script: each part's program and roots, the shared script, the host-provided module and the plugin stored once, the manifest's `parts` and deviations, and `Verify`. The `part_host_module` refusal, for a listed module and for a script. A part's compile errors named by its part, before any bundling | `WL_BUN` for the first two |
+| `parts_test.go` | `TestManifestProgram`, `TestParseManifestParts`, `TestCheckProgram` | `Manifest.Program` for each selection. Each refusal of a manifest's parts, with digests that match: none, others than the contract's, a part without its program, and a field of another name or type. A module not listed, listed twice, out of order, of no part, or not its contract's; a plugin part without a plugin or that the contract does not name; `ir.json` beside parts; a bad part name. `CheckProgram` on another part's program | |
+| `parts_test.go` | `TestBuildParts`, `TestBuildPartsRefusesUnlistedModules`, `TestBuildPartsRefusesPluginImports`, `TestBuildPartsCompileErrors` | Two parts that share a script: each part's program and roots, the script, module and plugin stored once, the manifest's `parts` and deviations, and `Verify`. The `part_host_module` refusal, for a listed module and a script, and `part_plugin`, for the plugin as a script and a script or module that imports it, directly or not. A part's compile errors named by its part, before any bundling | `WL_BUN` for the first three |
 | `verify_test.go` | `TestVerify`, `TestVerifyArchiveEntries`, `TestWriteArchive`, `TestExtract`, `TestParseManifest`, `TestTreeDigest`, `TestCanonicalize`, `TestManifestDeviations`, `TestFoldKey` | A changed, extra or missing file; a symbolic link; a forgery whose own manifest matches. Archive entries that repeat or escape; directory entries that collide with a file, lie below one, or that the bundle does not have. Links below a harness runtime's directory, the canonical form, `ModeDeviations` both ways, and the case-folding key against `strings.EqualFold`. An extracted archive verifies with the archive's digest, and a non-empty directory is refused | |
 | `env_test.go`, `shim_test.go` | `TestEnvRewriteGolden`, `TestShimGolden`, `TestLateShimGolden`, `TestShimBehaviour`, `TestEnvRewriteFormats`, `TestShimRefusals` | The define tables, the support module, generated shims and late shims, pinned in `testdata/`; shims run on Bun; the rewrite per format; the shim's refusals | `WL_BUN` for `TestShimBehaviour` |
 | `loadorder_test.go` | `TestLoadTimeHostModules`, `TestHostModuleOrder`, `TestHostModuleOrderWithoutLazyCycles`, `TestLazyImports` | Which imports of listed modules are lazy; the order, with its late imports and cycle errors. 6,000 random lists of up to 8 modules: each without lazy cycles gets the order that counting every import gives. The helper's `lazy` request on `import()` calls in functions, at top level and in class bodies, with literal and folded specifiers | `WL_BUN` for the last |

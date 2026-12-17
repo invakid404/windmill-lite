@@ -11,9 +11,11 @@
 // --process-only, which the engine passes to a process that has
 // process-only variables, the hello offers the process_only capability.
 // --part names the part of a bundle with parts (ADR 0014) that the process
-// serves: it registers that part's host-provided modules alone. With
-// --plugin-part, the plugin is a module of parts, and the process calls
-// that part's function alone.
+// serves: it registers that part's host-provided modules alone, and its
+// hello names the part. With --plugin-part, the plugin is a module of
+// parts, and the process calls that part's function alone; it must be the
+// plugin part that the manifest gives the part, checked before anything
+// is imported.
 
 import { writeSync } from "node:fs";
 import { join } from "node:path";
@@ -63,6 +65,20 @@ try {
   fail(`cannot read the bundle manifest: ${(e as Error).message}`);
 }
 const bundleDigest = "sha256:" + new Bun.CryptoHasher("sha256").update(manifest).digest("hex");
+let manifestJSON: { parts?: Record<string, { plugin_part?: unknown } | null> | null };
+try {
+  manifestJSON = JSON.parse(new TextDecoder().decode(manifest));
+} catch (e) {
+  fail(`cannot read the bundle manifest: ${(e as Error).message}`);
+}
+if (pluginPart !== undefined) {
+  // The plugin part is the selected part's, as the manifest gives it.
+  const entry = part === undefined ? undefined : manifestJSON.parts?.[part];
+  const named = entry?.plugin_part;
+  if (named !== pluginPart) {
+    fail(`--plugin-part ${pluginPart} is not the plugin part of the selected part${part === undefined ? "" : ` ${part}`}, which is ${typeof named === "string" && named !== "" ? named : "none"}`);
+  }
+}
 
 let socket: { write(b: Uint8Array): number; flush(): void; end(): void } | undefined;
 let started = false;
@@ -78,6 +94,7 @@ const closed = new Promise<void>((resolve) => (markClosed = resolve));
 const runtime = new Runtime({
   bundleDir,
   bundleDigest,
+  part,
   processOnly: args.includes("--process-only"),
   transport: {
     write: (b) => socket!.write(b),
@@ -124,7 +141,7 @@ try {
 // harness greets the engine: a harness whose modules fail to load never
 // says hello.
 try {
-  await registerHostModules(bundleDir, JSON.parse(new TextDecoder().decode(manifest)), part);
+  await registerHostModules(bundleDir, manifestJSON, part);
 } catch (e) {
   fail(`cannot register the bundle's host-provided modules: ${(e as Error).message}`);
 }

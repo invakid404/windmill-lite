@@ -1,14 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/invakid404/windmill-lite/internal/bundle"
 	"github.com/invakid404/windmill-lite/internal/harness"
+	"github.com/invakid404/windmill-lite/internal/ir"
 	"github.com/invakid404/windmill-lite/wl"
 )
 
@@ -129,7 +132,7 @@ func runHost(args []string, stderr io.Writer) int {
 // its manifest and the -digest pin, if any; its digest must be want, the
 // digest of the manifest that the host read; and this engine version must
 // have built it; and part must select a part of it, as Options.Part does
-// (ADR 0014). The host SDK runs it before it loads a bundle's own plugin,
+// (ADR 0014), whose program is the part's (Manifest.CheckProgram). The host SDK runs it before it loads a bundle's own plugin,
 // which runs before the handshake could report a refusal.
 func checkHostBundle(dir, pin, want, part string, fail func(error) int) int {
 	// Host mode opens a bundle directory, which the host loads too, and
@@ -147,8 +150,23 @@ func checkHostBundle(dir, pin, want, part string, fail func(error) int) int {
 	if engine := resolveVersion(); v.Manifest.Engine.Version != engine {
 		return fail(fmt.Errorf("engine %s built the bundle; this engine is %s", v.Manifest.Engine.Version, engine))
 	}
-	if _, _, err := v.Manifest.Program(part); err != nil {
+	file, _, err := v.Manifest.Program(part)
+	if err != nil {
 		return fail(fmt.Errorf("-part: %w", err))
+	}
+	if part != "" {
+		// The part's program is the part's, as Open checks it.
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			return fail(err)
+		}
+		var prog ir.Program
+		if err := json.Unmarshal(data, &prog); err != nil {
+			return fail(fmt.Errorf("%s: %w", file, err))
+		}
+		if err := v.Manifest.CheckProgram(part, &prog); err != nil {
+			return fail(err)
+		}
 	}
 	return 0
 }

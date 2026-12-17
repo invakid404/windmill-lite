@@ -154,6 +154,10 @@ export type Transport = {
 export type Options = {
   bundleDir: string;
   bundleDigest: string;
+  /** The part of a bundle with parts whose modules and plugin part the
+   * process loaded (ADR 0014), which its hello names; the engine refuses a
+   * hello that names another part, or none for a part. */
+  part?: string;
   transport: Transport;
   /** Ends the process; tests replace it. In host mode it is called instead
    * when the connection to the engine ends. */
@@ -436,6 +440,7 @@ export class Runtime {
       // Host mode always runs warm (ADR 0006): the steps run in the host.
       caps: { fetch: true, native: true, fresh: this.opts.host !== true, host: this.opts.host === true, process_only: this.opts.processOnly === true ? true : undefined },
       bundle: this.opts.bundleDigest,
+      part: this.opts.part,
       pid: process.pid,
       // The host's working directory, which the engine checks against the
       // directory the host passed it (ADR 0004, item 5).

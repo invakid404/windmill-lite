@@ -51,10 +51,12 @@
 //     process, with the part WL_PART2. It reports the flow's result, the
 //     two refusals and the second connect()'s outcome.
 //   - part-refusals: connects on WL_BUNDLE, a bundle with parts, with no
-//     part, with an unknown part, with a part that is not a string, and
-//     with the part ingest and a plugin option, and on WL_PLAIN, a bundle
-//     without parts, with a part. It reports each HostError's code and
-//     message, and whether the plugin module loaded.
+//     part, with an unknown part, with a part that is not a string, with
+//     the part ingest and a plugin option, with the part ingest and engine
+//     flags that set the part notify, and with the part notify and the
+//     module f/app/ctx.ts, which notify does not list; and on WL_PLAIN, a
+//     bundle without parts, with a part. It reports each HostError's code
+//     and message, and whether the plugin module loaded.
 //
 // Environment: WL_ENGINE (the engine binary) and the scenario's variables.
 
@@ -263,6 +265,8 @@ switch (env.WL_SCENARIO) {
       number: await attemptWith(env.WL_BUNDLE!, { part: 5 }),
       plugin: await attemptWith(env.WL_BUNDLE!, { part: "ingest", plugin: {} }),
       plain: await attemptWith(env.WL_PLAIN!, { part: "ingest" }),
+      flags: await attemptWith(env.WL_BUNDLE!, { part: "ingest", engineFlags: ["-part", "notify"] }),
+      module: await attemptWith(env.WL_BUNDLE!, { part: "notify", hostModules: { "f/app/ctx.ts": {} } }),
       loads: (globalThis as any).wlPluginLoads ?? [],
     };
     break;

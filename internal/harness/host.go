@@ -40,6 +40,9 @@ type HostConfig struct {
 	Runtime       string
 	Bundle        string
 	EngineVersion string
+	// Part is as in ProcessConfig: the part that the engine serves, which
+	// the host's hello must name.
+	Part string
 	// KillAfter is the watchdog threshold, which the host chooses when it
 	// connects (zero means DefaultKillAfter, WatchdogOff disables it), and
 	// Heartbeat how often the host pings on its own; see ProcessConfig.
@@ -267,6 +270,7 @@ func AttachHost(ctx context.Context, cfg HostConfig) (*Process, error) {
 		Kind:             cfg.Kind,
 		Runtime:          cfg.Runtime,
 		Bundle:           cfg.Bundle,
+		Part:             cfg.Part,
 		ModuleState:      engine.ModuleStateWarm,
 		EngineVersion:    cfg.EngineVersion,
 		KillAfter:        cfg.KillAfter,

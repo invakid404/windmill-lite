@@ -15,19 +15,19 @@ import (
 )
 
 // partsManifest is testManifest as a bundle with two parts: ingest, which
-// lists a host-provided module and uses the plugin's part ingest, and
-// notify, which uses neither.
+// lists the host-provided module f/a/ctx.ts and uses the plugin's part
+// ingest, and notify, which lists f/a/base.ts and uses no plugin.
 func partsManifest() *Manifest {
 	m := testManifest()
 	m.Contract = ir.Contract{Plugin: "f/a/plugin.ts", Parts: map[string]ir.Part{
 		"ingest": {Roots: []ir.Root{{Flow: "f/a/ingest"}}, HostModules: []string{"f/a/ctx.ts"}, PluginPart: "ingest"},
-		"notify": {Roots: []ir.Root{{Flow: "f/a/notify"}}},
+		"notify": {Roots: []ir.Root{{Flow: "f/a/notify"}, {Script: "f/a/send"}}, HostModules: []string{"f/a/base.ts"}},
 	}}
 	m.HostModules = []HostModuleEntry{{Key: "f/a/base.ts", ID: "f/a/base"}, {Key: "f/a/ctx.ts", ID: "f/a/ctx"}}
 	m.Plugin = &PluginEntry{Key: "f/a/plugin.ts", File: "plugins/f/a/plugin.mjs"}
 	m.Parts = map[string]PartEntry{
 		"ingest": {HostModules: []string{"f/a/ctx.ts"}, PluginPart: "ingest", Deviations: []string{"D3"}},
-		"notify": {HostModules: []string{}, Deviations: []string{"D3"}},
+		"notify": {HostModules: []string{"f/a/base.ts"}, Deviations: []string{"D3"}},
 	}
 	for _, f := range []string{"parts/ingest/ir.json", "parts/notify/ir.json", "scripts/bun/provided/f/a/base.mjs",
 		"scripts/bun/provided/f/a/ctx.mjs", "plugins/f/a/plugin.mjs"} {
@@ -83,6 +83,24 @@ func TestParseManifestParts(t *testing.T) {
 		}
 		return b
 	}
+	// raw edits good's parts as JSON values and canonicalizes the result:
+	// a manifest that a decoder of the manifest's fields could read.
+	raw := func(f func(parts map[string]any)) []byte {
+		var m map[string]any
+		if err := json.Unmarshal(good, &m); err != nil {
+			t.Fatal(err)
+		}
+		f(m["parts"].(map[string]any))
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err = Canonicalize(b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	entry := func(parts map[string]any, name string) map[string]any { return parts[name].(map[string]any) }
 	for name, c := range map[string]struct {
 		data []byte
 		want string
@@ -107,6 +125,41 @@ func TestParseManifestParts(t *testing.T) {
 		}(), "it lists no parts"},
 		"parts the contract does not": {edit(func(m *Manifest) { delete(m.Parts, "notify") }), "it lists the parts ingest, and its contract ingest, notify"},
 		"a part without its program":  {edit(func(m *Manifest) { delete(m.Files, "parts/notify/ir.json") }), `the part "notify" without its program parts/notify/ir.json`},
+		"a field name in another case": {raw(func(p map[string]any) {
+			e := entry(p, "ingest")
+			e["PLUGIN_PART"] = e["plugin_part"]
+			delete(e, "plugin_part")
+		}), "it is not the encoding of a manifest's fields"},
+		"a null part":                  {raw(func(p map[string]any) { p["notify"] = nil }), "it is not the encoding of a manifest's fields"},
+		"a part's null modules":        {raw(func(p map[string]any) { entry(p, "notify")["host_modules"] = nil }), `the part "notify" lists its host_modules or its deviations as null`},
+		"a part's modules of a string": {raw(func(p map[string]any) { entry(p, "notify")["host_modules"] = "f/a/base.ts" }), "cannot unmarshal"},
+		"a contract that is not a contract": {edit(func(m *Manifest) {
+			m.Contract.Plugin = "f/a/other.ts"
+			m.Parts["ingest"] = PartEntry{HostModules: []string{"f/a/ctx.ts"}, Deviations: []string{}}
+			m.Contract.Parts["ingest"] = ir.Part{Roots: []ir.Root{{Flow: "f/a/ingest"}}, HostModules: []string{"f/a/ctx.ts"}}
+		}), "its contract: "},
+		"a plugin that is not the contract's": {edit(func(m *Manifest) { m.Plugin.Key = "f/a/other.ts" }), `its contract names the host plugin "f/a/plugin.ts", and it does not list that plugin`},
+		"a plugin of a contract without one": {edit(func(m *Manifest) {
+			m.Contract.Plugin = ""
+			m.Contract.Parts["ingest"] = ir.Part{Roots: []ir.Root{{Flow: "f/a/ingest"}}, HostModules: []string{"f/a/ctx.ts"}}
+			m.Parts["ingest"] = PartEntry{HostModules: []string{"f/a/ctx.ts"}, Deviations: []string{}}
+		}), `it lists the host plugin "f/a/plugin.ts", and its contract names none`},
+		"a module twice by key": {edit(func(m *Manifest) {
+			m.HostModules = append(m.HostModules, HostModuleEntry{Key: "f/a/ctx.ts", ID: "f/a/ctx2"})
+			m.Files["scripts/bun/provided/f/a/ctx2.mjs"] = Digest(nil)
+		}), `it lists the host-provided module "f/a/ctx.ts" (f/a/ctx2) twice`},
+		"a module twice by ID": {edit(func(m *Manifest) {
+			m.HostModules = append(m.HostModules, HostModuleEntry{Key: "f/a/other.ts", ID: "f/a/ctx"})
+		}), `it lists the host-provided module "f/a/other.ts" (f/a/ctx) twice`},
+		"a module that no part lists": {edit(func(m *Manifest) {
+			m.HostModules = append(m.HostModules, HostModuleEntry{Key: "f/a/extra.ts", ID: "f/a/extra"})
+			m.Files["scripts/bun/provided/f/a/extra.mjs"] = Digest(nil)
+		}), `it lists the host-provided module "f/a/extra.ts", which no part lists`},
+		"a part's modules that are not its contract's": {edit(func(m *Manifest) {
+			e := m.Parts["notify"]
+			e.HostModules = []string{"f/a/ctx.ts"}
+			m.Parts["notify"] = e
+		}), `the part "notify" lists the host-provided modules f/a/ctx.ts, and its contract f/a/base.ts`},
 		"a part's unknown module": {edit(func(m *Manifest) {
 			e := m.Parts["notify"]
 			e.HostModules = []string{"f/a/other.ts"}
@@ -117,7 +170,7 @@ func TestParseManifestParts(t *testing.T) {
 			e.HostModules = []string{"f/a/ctx.ts", "f/a/base.ts"}
 			m.Parts["ingest"] = e
 		}), `lists the host-provided module "f/a/base.ts"`},
-		"a plugin part without a plugin": {edit(func(m *Manifest) { m.Plugin = nil }), `names the plugin's part "ingest", and the bundle has no host plugin`},
+		"a plugin part without a plugin": {edit(func(m *Manifest) { m.Plugin = nil }), `its contract names the host plugin "f/a/plugin.ts", and it does not list that plugin`},
 		"a plugin part the contract does not name": {edit(func(m *Manifest) {
 			e := m.Parts["notify"]
 			e.PluginPart = "notify"
@@ -125,14 +178,14 @@ func TestParseManifestParts(t *testing.T) {
 		}), `the part "notify" names the plugin's part "notify", and its contract ""`},
 		"a part and ir.json": {edit(func(m *Manifest) { m.Files["ir.json"] = Digest(nil) }), "it lists parts and ir.json"},
 		"a part that is not a part name": {edit(func(m *Manifest) {
-			m.Parts["Big"] = PartEntry{HostModules: []string{}}
+			m.Parts["Big"] = PartEntry{HostModules: []string{}, Deviations: []string{}}
 			m.Contract.Parts["Big"] = ir.Part{Roots: []ir.Root{{Flow: "f/a/x"}}}
 			m.Files["parts/Big/ir.json"] = Digest(nil)
-		}), `it lists the part "Big", which is not a part name`},
+		}), `its contract: `},
 		"parts without a contract's": {func() []byte {
 			b, err := (func() *Manifest {
 				m := testManifest()
-				m.Parts = map[string]PartEntry{"a": {HostModules: []string{}}}
+				m.Parts = map[string]PartEntry{"a": {HostModules: []string{}, Deviations: []string{}}}
 				m.Files["parts/a/ir.json"] = Digest(nil)
 				return m
 			})().Canonical()
@@ -140,12 +193,54 @@ func TestParseManifestParts(t *testing.T) {
 				t.Fatal(err)
 			}
 			return b
-		}(), "it lists the parts a, and its contract "},
+		}(), "it lists parts, and its contract has none"},
 	} {
 		_, _, err := ParseManifest(c.data)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: ParseManifest = %v, want an error containing %q", name, err, c.want)
 		}
+	}
+}
+
+// TestCheckProgram: a part's program must be that part's, by its contract
+// and its roots, whatever file holds it; a bundle without parts is not
+// checked.
+func TestCheckProgram(t *testing.T) {
+	m := partsManifest()
+	program := func(part string) *ir.Program {
+		c := m.Contract.Part(part)
+		p := &ir.Program{Version: ir.Version, Contract: *c}
+		p.Roots.Flows, p.Roots.Scripts = []string{}, []string{}
+		for _, r := range c.Roots {
+			if r.Flow != "" {
+				p.Roots.Flows = append(p.Roots.Flows, r.Flow)
+			} else {
+				p.Roots.Scripts = append(p.Roots.Scripts, r.Script)
+			}
+		}
+		return p
+	}
+	for _, part := range []string{"ingest", "notify"} {
+		if err := m.CheckProgram(part, program(part)); err != nil {
+			t.Errorf("CheckProgram(%s) of its own program: %v", part, err)
+		}
+	}
+	// The other part's program, as two swapped files would give it.
+	if err := m.CheckProgram("ingest", program("notify")); err == nil || !strings.Contains(err.Error(), "parts/ingest/ir.json is not the program of the part ingest: its contract is not the part's") {
+		t.Errorf("CheckProgram(ingest) of notify's program: %v", err)
+	}
+	// The part's contract, and other roots.
+	p := program("notify")
+	p.Roots.Scripts = nil
+	p.Roots.Flows = append(p.Roots.Flows, "f/a/send")
+	if err := m.CheckProgram("notify", p); err == nil || !strings.Contains(err.Error(), "its roots are not the part's") {
+		t.Errorf("CheckProgram(notify) with other roots: %v", err)
+	}
+	if err := m.CheckProgram("other", program("ingest")); !errors.Is(err, ErrPart) {
+		t.Errorf("CheckProgram(other): %v", err)
+	}
+	if err := testManifest().CheckProgram("", &ir.Program{}); err != nil {
+		t.Errorf("CheckProgram of a bundle without parts: %v", err)
 	}
 }
 
@@ -345,5 +440,59 @@ func TestBuildPartsCompileErrors(t *testing.T) {
 	}
 	if _, err := os.Stat(cfg.Out); err == nil {
 		t.Errorf("a refused build wrote %s", cfg.Out)
+	}
+}
+
+// TestBuildPartsRefusesPluginImports: a bundle with parts keeps its
+// plugin's module to the plugin, so the build refuses a script that is the
+// module, and a script or host-provided module that imports it, directly
+// or through another module: its copy would run the plugin's top level in
+// the processes of a part that selects another plugin part, or none.
+func TestBuildPartsRefusesPluginImports(t *testing.T) {
+	bun := bunPath(t)
+	files := maps.Clone(partsFolder)
+	files["f/app/plugin.ts"] = partsFolder["f/app/plugin.ts"] + "export async function main() { return 1; }\n"
+	files["f/app/helper.ts"] = "import plugin from \"./plugin.ts\";\nexport const helper = plugin;\n"
+	files["f/app/direct.ts"] = "import plugin from \"./plugin.ts\";\nexport async function main() { return typeof plugin; }\n"
+	files["f/app/via.ts"] = "import { helper } from \"./helper.ts\";\nexport async function main() { return typeof helper; }\n"
+	files["f/app/scope.ts"] = "import plugin from \"./plugin.ts\";\nexport const scope = { name: \"ingest\", plugin };\n"
+	cfg := partsConfig(t, bun, files, `plugin: f/app/plugin.ts
+parts:
+  ingest:
+    roots: [{flow: f/app/ingest}]
+    host_modules: [f/app/scope.ts]
+    plugin_part: ingest
+  notify:
+    roots: [{flow: f/app/notify}, {script: f/app/direct}, {script: f/app/via}, {script: f/app/plugin}]
+`)
+	_, err := Build(context.Background(), cfg)
+	var be *BuildError
+	if !errors.As(err, &be) {
+		t.Fatalf("Build: %v", err)
+	}
+	var got []string
+	for _, p := range be.Problems {
+		if p.Kind != ProblemPartPlugin {
+			t.Errorf("problem %+v", p)
+			continue
+		}
+		got = append(got, p.Item+": "+p.Message)
+	}
+	tail := " the host plugin's module f/app/plugin.ts: a part's processes load that module only as its plugin, so move what is shared into a module of its own"
+	want := []string{
+		"host module f/app/scope.ts: the bundle has parts, and this module imports" + tail,
+		"script f/app/direct: the bundle has parts, and this script imports" + tail,
+		"script f/app/plugin: the bundle has parts, and this script is" + tail,
+		"script f/app/via: the bundle has parts, and this script imports" + tail,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %q\nwant %q", got, want)
+	}
+	// The same folder without parts builds: the rule is the parts'.
+	plain := partsConfig(t, bun, files, `plugin: f/app/plugin.ts
+roots: [{flow: f/app/notify}, {script: f/app/direct}, {script: f/app/via}]
+`)
+	if _, err := Build(context.Background(), plain); err != nil {
+		t.Errorf("Build without parts: %v", err)
 	}
 }

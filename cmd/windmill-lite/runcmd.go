@@ -8,10 +8,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/invakid404/windmill-lite/internal/bundle"
 	"github.com/invakid404/windmill-lite/internal/conformance"
+	"github.com/invakid404/windmill-lite/internal/engine"
+	"github.com/invakid404/windmill-lite/internal/ir"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
 	"github.com/invakid404/windmill-lite/wl"
 	"github.com/invakid404/windmill-lite/wl/redisstore"
@@ -103,6 +107,12 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	// Deferred first, so it runs after the runtime's Close.
 	defer closeStore()
 	opts.ResourceStore = resourceStore
+	// Open starts the part's plugin, so a target that is not one of the
+	// part's roots is refused before it; the run is then of the bundle
+	// checked, by its digest.
+	if opts.Digest, err = checkPartTarget(*bundlePath, opts.Digest, *part, *kind, pos[0]); err != nil {
+		return fail(err)
+	}
 	rt, err := wl.Open(*bundlePath, opts)
 	if err != nil {
 		return fail(err)
@@ -322,4 +332,54 @@ func traceOf(tr *wl.Trace) *runTrace {
 		out.PlatformCalls = append(out.PlatformCalls, runPlatform{Site: c.Site, Job: c.Job, Method: c.Method, Path: c.Path, Route: c.Route, Status: c.Status, Message: c.Message})
 	}
 	return out
+}
+
+// checkPartTarget refuses, for the part part of a bundle with parts, a run
+// of target that is not one of the part's roots, with the error that the
+// run would get (engine.ErrNoTarget), before wl.Open starts any process:
+// Open loads the part's plugin, whose setup a refused run must not cause.
+// It verifies the bundle at artifact, a directory or an archive, which it
+// extracts into a directory of its own and removes, and returns the
+// bundle's digest, for Open to require (Options.Digest), so that the
+// bundle run is the bundle checked. Without a part, and when the bundle
+// does not verify or the part does not fit it, it leaves the refusal to
+// Open and returns digest unchanged.
+func checkPartTarget(artifact, digest, part, kind, target string) (string, error) {
+	if part == "" || (kind != "" && kind != wl.KindFlow && kind != wl.KindScript) {
+		return digest, nil
+	}
+	dir := artifact
+	var v *bundle.Verification
+	fi, err := os.Stat(artifact)
+	if err != nil {
+		return digest, nil
+	}
+	if fi.IsDir() {
+		v, err = bundle.Verify(artifact, bundle.VerifyOptions{Digest: digest})
+	} else {
+		if dir, err = os.MkdirTemp("", "wl-check-"); err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(dir)
+		v, err = bundle.Extract(artifact, dir, bundle.VerifyOptions{Digest: digest})
+	}
+	if err != nil {
+		return digest, nil
+	}
+	file, _, err := v.Manifest.Program(part)
+	if err != nil {
+		return digest, nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+	if err != nil {
+		return digest, nil
+	}
+	var prog ir.Program
+	if json.Unmarshal(data, &prog) != nil || v.Manifest.CheckProgram(part, &prog) != nil {
+		return digest, nil
+	}
+	if err := engine.CheckProgramTarget(&prog, part, target, kind == wl.KindScript); err != nil {
+		return "", err
+	}
+	return v.Digest, nil
 }

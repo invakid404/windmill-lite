@@ -4,7 +4,7 @@
 // (conformance/build/d12.json), whose runner registers copies the same way.
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COPY_EXPORTS, HOST_MODULES, registerHostModules } from "../runtime/runtime.ts";
@@ -96,4 +96,30 @@ test("of a bundle with parts, the process registers its part's modules alone, an
     delete g.wlPartA;
     delete g.wlPartB;
   }
+});
+
+test("the harness refuses a plugin part that is not the selected part's, before it imports anything", () => {
+  const bundle = join(dir, "plugin-part-bundle");
+  mkdirSync(bundle, { recursive: true });
+  writeFileSync(
+    join(bundle, "manifest.json"),
+    JSON.stringify({
+      host_modules: [],
+      files: {},
+      parts: { a: { host_modules: [], plugin_part: "x", deviations: [] }, b: { host_modules: [], deviations: [] } },
+    }),
+  );
+  const marker = join(dir, "plugin-part-marker");
+  const plugin = join(dir, "plugin-part-plugin.ts");
+  writeFileSync(plugin, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded");\nexport default { parts: { x: () => ({}), y: () => ({}) } };\n`);
+  for (const [args, says] of [
+    [["--part", "a", "--plugin-part", "y"], "--plugin-part y is not the plugin part of the selected part a, which is x"],
+    [["--part", "b", "--plugin-part", "x"], "--plugin-part x is not the plugin part of the selected part b, which is none"],
+    [["--plugin-part", "x"], "--plugin-part x is not the plugin part of the selected part, which is none"],
+  ] as const) {
+    const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "runtime", "main.ts"), "--bundle", bundle, "--plugin", plugin, ...args], { stderr: "pipe" });
+    expect(p.exitCode).toBe(4);
+    expect(p.stderr.toString()).toContain(says);
+  }
+  expect(existsSync(marker)).toBe(false);
 });

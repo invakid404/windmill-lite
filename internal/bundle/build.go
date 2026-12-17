@@ -373,6 +373,32 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		}
 		return cres.Scripts[id]
 	}, byKey)...)
+	if plan.parts != nil && (plugin != nil || cplugin != nil) {
+		// A bundle with parts keeps its plugin's module to the plugin.
+		pluginPath, pluginFile := "", ""
+		switch {
+		case plugin != nil:
+			pluginPath, pluginFile = plugin.Path, plugin.File
+		case cplugin.Path != "":
+			pluginPath, pluginFile = cplugin.Path, scripts[cplugin.Path].File
+		default:
+			pluginFile = cplugin.Key
+		}
+		bunScripts, bunModules, read := map[string][]string{}, map[string][]string{}, map[string][]string{}
+		for id, meta := range bres.Scripts {
+			bunScripts[id] = meta.Imports
+		}
+		for _, meta := range bres.HostModules {
+			bunModules[meta.Key] = meta.Imports
+		}
+		for id, meta := range cres.Scripts {
+			read[id] = readInputs(meta.Metafile)
+		}
+		for key, files := range ores.Read {
+			read["host module "+key] = files
+		}
+		problems = append(problems, partPluginProblems(pluginPath, pluginFile, plan.scripts, names, bunScripts, bunModules, read)...)
+	}
 	if len(problems) > 0 {
 		slices.SortStableFunc(problems, func(a, b ItemProblem) int { return strings.Compare(a.Item, b.Item) })
 		return res, &BuildError{Problems: problems}

@@ -288,6 +288,11 @@ const (
 	// script and module, in which every module that any part lists is a
 	// shim, and a part's processes register only the part's modules.
 	ProblemPartHostModule = "part_host_module"
+	// ProblemPartPlugin: in a bundle with parts (ADR 0014), a script is the
+	// host plugin's module, or a script or host-provided module imports it.
+	// Its copy would run the plugin's top level in a process of every part
+	// that loads it, outside the selection of plugin parts.
+	ProblemPartPlugin = "part_plugin"
 )
 
 // ItemProblem is a Problem of one script or host-provided module.

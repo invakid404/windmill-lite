@@ -71,6 +71,10 @@ type Hello struct {
 	Caps    Caps
 	// Bundle is the digest of the bundle the harness loaded (ADR 0010).
 	Bundle string
+	// Part is the part of a bundle with parts whose host-provided modules
+	// and plugin part the harness loaded (ADR 0014); "" for a bundle
+	// without parts. Encoded only when not empty.
+	Part string
 	// PID is the harness's process id. The engine checks it against the
 	// process it spawned, so that the watchdog's SIGKILL reaches the
 	// harness itself and not a wrapper that started it (ADR 0004 host mode
@@ -654,6 +658,9 @@ func (m Hello) appendPayload(b []byte) ([]byte, error) {
 		}
 	})
 	e.str("bundle", m.Bundle)
+	if m.Part != "" {
+		e.str("part", m.Part)
+	}
 	e.int("pid", int64(m.PID))
 	if m.Workdir != "" {
 		e.str("workdir", m.Workdir)
@@ -1099,6 +1106,9 @@ func Decode(payload []byte) (Message, error) {
 			}
 		}
 		h.Bundle = d.str("bundle")
+		if d.present("part") {
+			h.Part = d.str("part")
+		}
 		h.PID = d.int("pid")
 		if d.present("workdir") {
 			h.Workdir = d.str("workdir")

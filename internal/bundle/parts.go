@@ -1,8 +1,11 @@
 package bundle
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -83,12 +86,16 @@ func (m *Manifest) PartNames() []string {
 	return names
 }
 
-// checkParts is ParseManifest's check of a bundle's parts: the contract's
-// parts and the manifest's are the same names, each a valid part name whose
-// program Files lists; each part's host-provided modules are modules of the
-// bundle, in its registration order; a part that names a part of the
-// plugin is in a bundle with a plugin, and so is the contract's own one.
-func (m *Manifest) checkParts() error {
+// checkParts is ParseManifest's check of a bundle's parts, given the
+// manifest's bytes, data. A manifest with parts is the encoding of its own
+// fields, so no field name differs in case and no value is null where a
+// part's field has a type. Its contract is a valid contract whose parts
+// are the manifest's, each a valid part name whose program Files lists. Its
+// host plugin is the contract's. Its host-provided modules are each listed
+// once, by key and by ID, and are exactly the modules that the parts list.
+// Each part lists the modules that its contract lists, in the bundle's
+// registration order, and the plugin part that its contract names.
+func (m *Manifest) checkParts(data []byte) error {
 	if m.Parts == nil {
 		if m.Contract.Parts != nil {
 			return errors.New("its contract has parts, and it lists none")
@@ -98,13 +105,33 @@ func (m *Manifest) checkParts() error {
 	if len(m.Parts) == 0 {
 		return errors.New("it lists no parts in parts")
 	}
+	if canon, err := m.Canonical(); err != nil || !bytes.Equal(canon, data) {
+		return errors.New("it lists parts, and it is not the encoding of a manifest's fields: a field's name or a value's type is not the manifest's")
+	}
+	if m.Contract.Parts == nil {
+		return errors.New("it lists parts, and its contract has none")
+	}
+	if err := m.Contract.Validate(); err != nil {
+		return fmt.Errorf("its contract: %w", err)
+	}
 	if !slices.Equal(m.PartNames(), m.Contract.PartNames()) {
 		return fmt.Errorf("it lists the parts %s, and its contract %s", strings.Join(m.PartNames(), ", "), strings.Join(m.Contract.PartNames(), ", "))
 	}
-	order := map[string]int{}
-	for i, h := range m.HostModules {
-		order[h.Key] = i
+	switch {
+	case m.Contract.Plugin == "" && m.Plugin != nil:
+		return fmt.Errorf("it lists the host plugin %q, and its contract names none", m.Plugin.Key)
+	case m.Contract.Plugin != "" && (m.Plugin == nil || m.Plugin.Key != m.Contract.Plugin):
+		return fmt.Errorf("its contract names the host plugin %q, and it does not list that plugin", m.Contract.Plugin)
 	}
+	order := map[string]int{}
+	ids := map[string]bool{}
+	for i, h := range m.HostModules {
+		if _, dup := order[h.Key]; dup || ids[h.ID] {
+			return fmt.Errorf("it lists the host-provided module %q (%s) twice, by key or by ID", h.Key, h.ID)
+		}
+		order[h.Key], ids[h.ID] = i, true
+	}
+	listed := map[string]bool{}
 	for _, n := range m.PartNames() {
 		e := m.Parts[n]
 		if !ir.ValidPartName(n) {
@@ -113,6 +140,9 @@ func (m *Manifest) checkParts() error {
 		if _, ok := m.Files[PartProgramFile(n)]; !ok {
 			return fmt.Errorf("it lists the part %q without its program %s", n, PartProgramFile(n))
 		}
+		if e.HostModules == nil || e.Deviations == nil {
+			return fmt.Errorf("the part %q lists its host_modules or its deviations as null, not as a list", n)
+		}
 		last := -1
 		for _, key := range e.HostModules {
 			i, ok := order[key]
@@ -120,6 +150,10 @@ func (m *Manifest) checkParts() error {
 				return fmt.Errorf("the part %q lists the host-provided module %q, which is not the bundle's next module in registration order", n, key)
 			}
 			last = i
+			listed[key] = true
+		}
+		if want := m.Contract.Parts[n].HostModules; !slices.Equal(slices.Sorted(slices.Values(e.HostModules)), slices.Sorted(slices.Values(want))) {
+			return fmt.Errorf("the part %q lists the host-provided modules %s, and its contract %s", n, strings.Join(e.HostModules, ", "), strings.Join(want, ", "))
 		}
 		if e.PluginPart != "" && (m.Plugin == nil || !ir.ValidPartName(e.PluginPart)) {
 			return fmt.Errorf("the part %q names the plugin's part %q, and the bundle has no host plugin or that is not a part name", n, e.PluginPart)
@@ -128,10 +162,67 @@ func (m *Manifest) checkParts() error {
 			return fmt.Errorf("the part %q names the plugin's part %q, and its contract %q", n, e.PluginPart, m.Contract.Parts[n].PluginPart)
 		}
 	}
+	for _, h := range m.HostModules {
+		if !listed[h.Key] {
+			return fmt.Errorf("it lists the host-provided module %q, which no part lists", h.Key)
+		}
+	}
 	if _, ok := m.Files[ProgramFile]; ok {
 		return fmt.Errorf("it lists parts and %s, the program of a bundle without parts", ProgramFile)
 	}
 	return nil
+}
+
+// CheckProgram checks that prog, read from the file that Program gives
+// for part, is the program of that part. In a bundle with parts, the
+// program's contract is the part's contract (ir.Contract.Part of the
+// manifest's contract), and its roots are that contract's roots, flows and
+// scripts apart, in contract order. A program that another part's file
+// holds, whose digest the manifest lists, passes Verify without a pinned
+// digest; a runtime checks the program before any process starts. A
+// bundle without parts is not checked.
+func (m *Manifest) CheckProgram(part string, prog *ir.Program) error {
+	if m.Parts == nil {
+		return nil
+	}
+	want := m.Contract.Part(part)
+	if want == nil {
+		_, _, err := m.Program(part)
+		return err
+	}
+	file := PartProgramFile(part)
+	got, err := canonicalJSON(prog.Contract)
+	if err != nil {
+		return fmt.Errorf("bundle: %s: %w", file, err)
+	}
+	exp, err := canonicalJSON(*want)
+	if err != nil {
+		return fmt.Errorf("bundle: %s: %w", file, err)
+	}
+	if !bytes.Equal(got, exp) {
+		return fmt.Errorf("bundle: %s is not the program of the part %s: its contract is not the part's", file, part)
+	}
+	flows, scripts := []string{}, []string{}
+	for _, r := range want.Roots {
+		if r.Flow != "" {
+			flows = append(flows, r.Flow)
+		} else {
+			scripts = append(scripts, r.Script)
+		}
+	}
+	if !slices.Equal(prog.Roots.Flows, flows) || !slices.Equal(prog.Roots.Scripts, scripts) {
+		return fmt.Errorf("bundle: %s is not the program of the part %s: its roots are not the part's", file, part)
+	}
+	return nil
+}
+
+// canonicalJSON is the canonical encoding of v (Canonicalize).
+func canonicalJSON(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return Canonicalize(b)
 }
 
 // plan is what a build makes a bundle of: the program of a bundle without
@@ -314,4 +405,69 @@ func partHostModuleProblems(parts map[string]*ir.Program, names map[string]strin
 		}
 	}
 	return problems
+}
+
+// partPluginProblems refuses, in a bundle with parts, every use of the
+// host plugin's module other than as the plugin (ProblemPartPlugin): a
+// script of a part that is the module, and a script or a host-provided
+// module whose copy inlines it, directly or through other modules. Such a
+// copy would run the plugin's top level in every process that loads it,
+// whichever part of the plugin the process selects, or none. plugin is the
+// module's Windmill path, "" for a file outside the folder, and file its
+// path from the sync root. names gives how problems name a script.
+// scripts and hostModules give the Windmill paths that a Bun copy inlined
+// (Imports), by script ID and by module key; read gives the files that an
+// esbuild copy read (readInputs), by script ID or by "host module <key>".
+func partPluginProblems(plugin, file string, prog map[string]*ir.Script, names map[string]string, scripts, hostModules, read map[string][]string) []ItemProblem {
+	var problems []ItemProblem
+	add := func(item, why string) {
+		problems = append(problems, ItemProblem{item, Problem{ProblemPartPlugin,
+			"the bundle has parts, and " + why + " the host plugin's module " + file +
+				": a part's processes load that module only as its plugin, so move what is shared into a module of its own"}})
+	}
+	for _, id := range slices.Sorted(maps.Keys(prog)) {
+		if s := prog[id]; plugin != "" && s.Kind == ir.PathScript && s.Path == plugin {
+			add(names[id], "this script is")
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(scripts)) {
+		if plugin != "" && slices.Contains(scripts[id], plugin) {
+			add(names[id], "this script imports")
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(hostModules)) {
+		if plugin != "" && slices.Contains(hostModules[key], plugin) {
+			add("host module "+key, "this module imports")
+		}
+	}
+	for _, item := range slices.Sorted(maps.Keys(read)) {
+		if slices.Contains(read[item], path.Clean(file)) {
+			if n, ok := names[item]; ok {
+				item = n
+			}
+			add(item, "this copy imports")
+		}
+	}
+	return problems
+}
+
+// readInputs are the files that an esbuild bundle read, from its
+// metafile, inside the folder or outside it, by their paths from the sync
+// root: its inputs that are not esbuild's own or a package's.
+func readInputs(metafile json.RawMessage) []string {
+	var mf struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	if json.Unmarshal(metafile, &mf) != nil {
+		return nil
+	}
+	var out []string
+	for p := range mf.Inputs {
+		if strings.HasPrefix(p, pluginNamespace+":") || strings.HasPrefix(p, "<") && strings.HasSuffix(p, ">") || slices.Contains(strings.Split(p, "/"), "node_modules") {
+			continue
+		}
+		out = append(out, path.Clean(p))
+	}
+	slices.Sort(out)
+	return out
 }

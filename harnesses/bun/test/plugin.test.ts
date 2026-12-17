@@ -685,4 +685,61 @@ describe("loadPlugin", () => {
       delete g.wlTop;
     }
   });
+
+  test("takes only a plain object whose one own key is parts as a plugin of parts", async () => {
+    const write = (name: string, text: string) => {
+      const path = join(dir, name);
+      writeFileSync(path, text);
+      return path;
+    };
+    // A hook beside parts that is not enumerable, and a symbol key: a
+    // plugin without parts, as in earlier releases.
+    const hidden = write("hidden.ts", `export default Object.defineProperty({ parts: { a: () => ({}) } }, "onRunEnd", { value: () => [] });\n`);
+    const symbol = write("symbol.ts", `export default { parts: { a: () => ({}) }, [Symbol("x")]: 1, onRunEnd: () => [] };\n`);
+    // A class instance with an own field parts and its hooks on its
+    // prototype: a plugin without parts.
+    const instance = write(
+      "instance.ts",
+      `class P { parts = { a: () => ({}) }; onRunEnd() { return []; } }\nexport default new P();\n`,
+    );
+    // A sole parts key that is not enumerable, and one of an object of no
+    // prototype: plugins of parts.
+    const sole = write("sole.ts", `export default Object.defineProperty({}, "parts", { value: { a: () => ({ onRunEnd: () => [] }) } });\n`);
+    const bare = write("bare.ts", `export default Object.assign(Object.create(null), { parts: { a: () => ({ onRunEnd: () => [] }) } });\n`);
+    for (const path of [hidden, symbol, instance]) {
+      expect(declaration(await loadPlugin(path))).toEqual({ on_run_end: true });
+      await expect(loadPlugin(path, "a")).rejects.toThrow(`${path} defines no parts, and the part "a" is selected`);
+    }
+    for (const path of [sole, bare]) {
+      await expect(loadPlugin(path)).rejects.toThrow(`${path} defines the parts a, and none is selected`);
+      expect(declaration(await loadPlugin(path, "a"))).toEqual({ on_run_end: true });
+    }
+  });
+
+  test("runs a part's function once for loads that overlap, reading the parts once", async () => {
+    const path = join(dir, "overlap.ts");
+    writeFileSync(
+      path,
+      `const g = globalThis;\n` +
+        `export default { get parts() { g.wlReads = (g.wlReads ?? 0) + 1; return { a: async () => { g.wlCalls = (g.wlCalls ?? 0) + 1; await g.wlGate; return { onRunEnd: () => [] }; } }; } };\n`,
+    );
+    let open!: () => void;
+    g.wlGate = new Promise<void>((resolve) => (open = resolve));
+    try {
+      const first = loadPlugin(path, "a");
+      const second = loadPlugin(path, "a");
+      // Both loads wait on the one call, which the gate holds.
+      await Bun.sleep(20);
+      expect([g.wlReads, g.wlCalls]).toEqual([1, 1]);
+      open();
+      const [a, b] = await Promise.all([first, second]);
+      expect(a).toBe(b);
+      expect(declaration(a)).toEqual({ on_run_end: true });
+      expect([g.wlReads, g.wlCalls]).toEqual([1, 1]);
+    } finally {
+      delete g.wlGate;
+      delete g.wlReads;
+      delete g.wlCalls;
+    }
+  });
 });

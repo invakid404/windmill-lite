@@ -209,7 +209,7 @@ func ParseManifest(data []byte) (*Manifest, string, error) {
 			return nil, "", fmt.Errorf("bundle: %s lists the host plugin %q at %q, which is not a module of plugins/ that it lists", ManifestFile, p.Key, p.File)
 		}
 	}
-	if err := m.checkParts(); err != nil {
+	if err := m.checkParts(data); err != nil {
 		return nil, "", fmt.Errorf("bundle: %s: %w", ManifestFile, err)
 	}
 	if len(m.Closures) > 0 && !m.SharedCode {

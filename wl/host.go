@@ -97,6 +97,7 @@ func (rt *Runtime) attachHost(h *Host, diag io.Writer, opts Options) error {
 		Kind:          string(ir.ClassBun),
 		Runtime:       harness.PinnedBun,
 		Bundle:        rt.digest,
+		Part:          rt.part,
 		EngineVersion: rt.version,
 		KillAfter:     killAfter,
 		Diagnostics:   diag,
