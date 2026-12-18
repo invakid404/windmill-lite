@@ -28,7 +28,8 @@ const virtualSummary = "Virtual module needed for suspend/sleep when last module
 // would have applied: container defaults, the bun/bunnative switch, the
 // virtual `<id>-v` steps, and the dropped fields. It then validates what is
 // reachable. With a nil contract, every flow and script the folder lists
-// is a root and nothing is provided.
+// is a root and nothing is provided. A contract with parts (0014) is
+// refused: each part compiles alone, from Contract.Part.
 //
 // Compile reports every error it finds, joined, in walk order; each is an
 // *Error. It returns a program only when there is none.
@@ -47,6 +48,11 @@ func Compile(f *syncfolder.Folder, contract *Contract, opts Options) (*Program, 
 	}
 	if err := contract.Validate(); err != nil {
 		return nil, err
+	}
+	if contract.Parts != nil {
+		// Each part is a program of its own (0014): its provided sites
+		// change the flows that it reaches.
+		return nil, contractError("parts: a contract with parts compiles one part at a time (Contract.Part)")
 	}
 	c := &compiler{
 		folder:   f,

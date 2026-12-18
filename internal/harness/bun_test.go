@@ -83,6 +83,9 @@ func TestBunHandshakeRejects(t *testing.T) {
 	}{
 		{RejectRuntime, func(c *ProcessConfig) { c.Runtime = "1.4.2" }},
 		{RejectBundle, func(c *ProcessConfig) { c.Bundle = "sha256:other" }},
+		// A harness that names no part, as one of an earlier release does,
+		// for an engine that serves a part of a bundle with parts.
+		{RejectBundle, func(c *ProcessConfig) { c.Part = "ingest" }},
 		{RejectHarness, func(c *ProcessConfig) { c.Kind = "python" }},
 	} {
 		t.Run(tc.code, func(t *testing.T) {

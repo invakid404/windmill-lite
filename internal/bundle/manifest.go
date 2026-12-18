@@ -61,9 +61,15 @@ type Manifest struct {
 	Deviations []string `json:"deviations"`
 	// Contract is the host contract the bundle was compiled against: with
 	// no contract given, every flow and script of the folder is a root.
+	// With parts, it is the whole contract, its parts included.
 	Contract ir.Contract `json:"contract"`
+	// Parts are the bundle's parts (ADR 0014), by name; nil for a bundle
+	// without parts, whose program is ir.json. Each part's program is
+	// parts/<name>/ir.json, and a runtime opens one part.
+	Parts map[string]PartEntry `json:"parts,omitempty"`
 	// HostModules are the host-provided modules (D12) in registration
-	// order: a module after the modules it imports.
+	// order: a module after the modules it imports. With parts, every
+	// module that a part lists; each part registers its own (PartEntry).
 	HostModules []HostModuleEntry `json:"host_modules"`
 	// Plugin is the host plugin that the host contract names, bundled into
 	// its File, plugins/<id>.mjs, which Files covers, so the bundle digest
@@ -202,6 +208,9 @@ func ParseManifest(data []byte) (*Manifest, string, error) {
 		if _, ok := m.Files[p.File]; !ok || p.Key == "" || !strings.HasPrefix(p.File, "plugins/") || !strings.HasSuffix(p.File, ".mjs") {
 			return nil, "", fmt.Errorf("bundle: %s lists the host plugin %q at %q, which is not a module of plugins/ that it lists", ManifestFile, p.Key, p.File)
 		}
+	}
+	if err := m.checkParts(data); err != nil {
+		return nil, "", fmt.Errorf("bundle: %s: %w", ManifestFile, err)
 	}
 	if len(m.Closures) > 0 && !m.SharedCode {
 		return nil, "", fmt.Errorf("bundle: %s lists closures without shared_code", ManifestFile)

@@ -568,6 +568,7 @@ var afterBundleCheck func(bundle string)
 type pluginConfig struct {
 	Bundle                 string                    `json:"bundle"`
 	Digest                 string                    `json:"digest"`
+	Part                   string                    `json:"part"`
 	Bun                    string                    `json:"bun"`
 	HarnessRuntime         string                    `json:"harness_runtime"`
 	DataDir                string                    `json:"data_dir"`
@@ -971,6 +972,7 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 		HarnessRuntime:         c.HarnessRuntime,
 		DataDir:                c.DataDir,
 		Digest:                 c.Digest,
+		Part:                   c.Part,
 		EngineVersion:          resolveVersion(),
 		Diagnostics:            stderr,
 		ReadCache:              c.ReadCache,

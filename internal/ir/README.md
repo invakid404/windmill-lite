@@ -55,7 +55,7 @@ contract's [roots](../../docs/glossary.md#root) reach.
 | `ir.go` | `Program`, `Flow`, `Module` and its kind fields, the envelope's types, transforms, `Target`, `Version`, and the JSON form |
 | `inventory.go` | The script inventory: `Script`, `ScriptKind`, `Bundling`, `Codebase`, `Metadata`, import bases and `CollapseBodies` |
 | `harness.go` | Harness classes and boundaries: `Class`, `Boundary`, `BoundaryOf`, `DeployedLanguage` |
-| `contract.go` | The host contract: `Contract`, `Root`, `ProvidedSite`, `Selector`, `ParseContract`, `Contract.Validate` |
+| `contract.go` | The host contract: `Contract`, `Part`, `Root`, `ProvidedSite`, `Selector`, `ParseContract`, `Contract.Validate`, `Contract.Part`, `ValidPartName` |
 | `selector.go` | How a selector names a module, and the ambiguity check |
 | `errors.go` | `Error`, `ErrorKind` and the error kinds |
 
@@ -106,7 +106,8 @@ reads a step's script, class and boundary. `wltest check` applies
 ### Contract types
 
 `internal/bundle` reads a contract with `ParseContract` and passes it to
-`Compile`. `wltest check` reads a fixture's provided sites with
+`Compile`, or, for a contract with parts, passes each part from
+`Contract.Part`. `wltest check` reads a fixture's provided sites with
 `ParseContract`, and passes `Compile` a `Contract` of its own, with `Root`
 and `ProvidedSite` values. `wl` gives hosts `Selector` as
 `wl.Selector`.
@@ -116,6 +117,7 @@ and `ProvidedSite` values. `wl` gives hosts `Selector` as
 | `Contract`, `ParseContract`, `Contract.Validate` | struct, func, method | A host contract: read it, check it ([The host contract](#the-host-contract)) |
 | `Root`, `Target` | structs | A root; a provided site's original target: its kind (`script`, `flow` or `rawscript`) and path |
 | `ProvidedSite`, `Selector` | structs | A mandatory host-provided call site, and the selector that names it |
+| `Part`, `Contract.Part`, `Contract.PartNames`, `ValidPartName`, `MaxPartName` | struct, methods, func, const | A part of a contract with parts, and the part as a contract of its own ([Parts](#parts)) |
 
 ## Normalising to the deployed form
 
@@ -359,6 +361,40 @@ The rules of provided sites:
    in every iteration and branch: `iterations` and `branches` are refused
    on it, since its target is replaced everywhere.
 
+### Parts
+
+A contract can split the bundle into named
+[parts](../../docs/glossary.md#part)
+([parts](../../docs/design/0014-parts.md)). Each part has its own roots,
+provided sites and host-provided modules, and names in `plugin_part` the
+part of the host plugin that it uses, or none:
+
+```yaml
+plugin: f/app/plugin.ts       # the one plugin module, which defines its parts
+parts:
+  ingest:
+    roots: [{flow: f/app/ingest}]
+    host_modules: [f/app/scope.ts]
+    plugin_part: ingest       # a part of the plugin, which the module defines
+  notify:
+    roots: [{flow: f/app/notify}]   # uses no plugin
+```
+
+- **The top level** of a contract with parts holds `plugin` and `parts`
+  alone: `roots`, `provided` and `host_modules` there are refused, since
+  each part lists its own.
+- **A part's name** matches `^[a-z0-9][a-z0-9_-]*$` and is at most 64
+  bytes (`ValidPartName`, `MaxPartName`).
+- **Each part** follows the rules of a contract without parts, and the
+  plugin may not be one of its host-provided modules. Its errors name the
+  part, as in `parts.ingest.roots`.
+- **The plugin.** A `plugin_part` needs the top-level `plugin`. A
+  `plugin` that no part names in its `plugin_part` is refused.
+- **Compiling.** `Compile` refuses a contract with parts
+  (`invalid_contract`). `Contract.Part(name)` gives a part as a contract
+  without parts, with the plugin when the part uses it, and
+  `internal/bundle` compiles each part from it.
+
 The compile-time half of the IR and loader design record's policy case is
 `conformance/ir/fx-39.json`. A root that calls a suspending subflow fails
 with `unsupported: suspend`, naming the subflow. It compiles with the call
@@ -428,5 +464,6 @@ and `macos-latest` ([docs/ci.md](../../docs/ci.md#the-go-jobs)).
 | `conformance_test.go`, the catalogue test | Reads the catalogue in `docs/semantics/conformance.md`. Every cited case exists with its provenance. Every catalogue case of a finding with a file there is accounted for at this level, the decode level or the load level. Every case that the decode and load levels defer here is a case |
 | `golden_test.go` | Compiles the folders under `testdata/golden/<case>/` with their `contract.yaml`, and compares the whole program with `ir.json`. The cases are `deployed` (defaults, virtual steps, collapse, occurrences and every expression site but `parallelism`, which is static there), `provided` (the provided-site policy case) and `inventory` (every bundling mode, codebases, native steps, import bases) |
 | `contract_test.go` | The contract's format and its refusals, selector fields, an empty module id, a static value that must be JSON |
+| `parts_test.go` | A contract with parts: its form, each part as a contract of its own, the JSON form, every refusal of a part and of the plugin's use, part names, and `Compile`'s refusal |
 | `compile_test.go` | Error texts; load errors and their order; subflows compiled once, and cycles; the nil contract; determinism and stable inline ids; provided-site details; the host-modules deviation. The harness class and boundary of every language that the decoder accepts (`openflow.Languages`, [OF-13](../../docs/semantics/openflow.md#of-13)); `DeployedLanguage`; the truthiness of `customBundler`; `StoredNode`; the JSON form |
 | `fuzz_test.go` | `FuzzCompile`: compiling any `flow.yaml` never panics, and what compiles round-trips |

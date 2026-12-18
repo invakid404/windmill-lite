@@ -101,6 +101,10 @@ type ProcessConfig struct {
 	Kind    string
 	Runtime string
 	Bundle  string
+	// Part is the part of a bundle with parts that the process serves (ADR
+	// 0014), which its hello must confirm (Hello.Part); "" for a bundle
+	// without parts, whose hello names no part.
+	Part string
 	// ModuleState is the process's module-state mode (ADR 0006): warm,
 	// the default, serves any number of invocations; fresh serves one,
 	// ends with it as Windmill's job process does, has no watchdog, and is
@@ -780,6 +784,11 @@ func (p *Process) handshake(ctx context.Context, timeout time.Duration) error {
 		reject = &Reject{RejectRuntime, fmt.Sprintf("runtime %q, the bundle pins %q", h.Runtime, p.cfg.Runtime)}
 	case h.Bundle != p.cfg.Bundle:
 		reject = &Reject{RejectBundle, fmt.Sprintf("bundle %q, want %q", h.Bundle, p.cfg.Bundle)}
+	case h.Part != p.cfg.Part:
+		// A harness that loaded another part's modules and plugin, or a
+		// harness runtime of an earlier release, which ignores the part it
+		// is given and names none, serves no run of this part.
+		reject = &Reject{RejectBundle, fmt.Sprintf("the harness serves the part %q of the bundle, and the engine the part %q", h.Part, p.cfg.Part)}
 	case p.host == nil && h.PID != p.pid:
 		// The engine would otherwise signal a process other than the one
 		// that speaks the protocol, such as a wrapper script.

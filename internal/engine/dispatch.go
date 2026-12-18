@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/invakid404/windmill-lite/internal/conformance"
-	"github.com/invakid404/windmill-lite/internal/ir"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
 	"github.com/invakid404/windmill-lite/internal/platform"
 )
@@ -127,10 +126,10 @@ func (e *Engine) RunScript(ctx context.Context, req ScriptRequest) (res ScriptRe
 			res = ScriptResult{ID: res.ID, Failed: true, Latched: l}
 		}
 	}()
-	s := e.prog.Scripts[req.Path]
-	if s == nil || s.Kind != ir.PathScript || !slices.Contains(e.prog.Roots.Scripts, req.Path) {
-		return ScriptResult{}, noTarget(fmt.Sprintf("engine: no script root %q in the program", req.Path))
+	if err := e.CheckTarget(req.Path, true); err != nil {
+		return ScriptResult{}, err
 	}
+	s := e.prog.Scripts[req.Path]
 	if args := bytes.TrimSpace(req.Args.Producer()); len(args) == 0 || args[0] != '{' {
 		return ScriptResult{}, errors.New("engine: the arguments of a script run are a JSON object")
 	}

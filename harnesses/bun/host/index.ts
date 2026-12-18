@@ -23,7 +23,7 @@ import { exitProcess, invocations, noteBundledPlugin, realStderr, realTimers } f
 import { loadPlugin, type Plugin, type Selector } from "../runtime/plugin.ts";
 import { extractAssets, type HostHealth, RunError, Runtime } from "../runtime/runtime.ts";
 
-export type { AroundCall, Call, Outcome, PlatformCall, Plugin, RunEnd, Selector, Site, SpawnedPlugin, StepOutcome, StepRecord, Trace, TraceDetail, TraceNone, TraceSummary, Warning } from "../runtime/plugin.ts";
+export type { AroundCall, Call, Outcome, PlatformCall, Plugin, PluginParts, RunEnd, Selector, Site, SpawnedPlugin, StepOutcome, StepRecord, Trace, TraceDetail, TraceNone, TraceSummary, Warning } from "../runtime/plugin.ts";
 
 /** The process-wide registry of host-provided modules: module path to the
  * module's namespace (ADR 0010). */
@@ -48,6 +48,16 @@ export type ConnectOptions = {
   engineFlags?: string[];
   /** The bundle directory, which the engine and this process both load. */
   bundle: string;
+  /** The part of a bundle with parts that this host serves (ADR 0014): the
+   * engine runs the part's roots alone, this process registers the
+   * part's host-provided modules (hostModules), and it loads the part of
+   * the bundle's plugin that the part uses, or none. A bundle with parts
+   * needs it, and a bundle without parts refuses it. connect() refuses
+   * (options) a part that the bundle does not have, naming its parts, and
+   * a part other than the one that this process served first: a process
+   * serves one part, so that no other part's setup runs in it. The engine
+   * gets it as -part. */
+  part?: string;
   /** A writable directory that must already be this process's working
    * directory (ADR 0004, the shared-process failure model, item 5). The
    * bundle's codebase assets are extracted into it, and the engine writes
@@ -74,7 +84,10 @@ export type ConnectOptions = {
    * built with a plugin of its own (its host contract's plugin field)
    * gives the host that plugin when this option is absent: connect()
    * loads it once the host's modules are registered, and refuses with a
-   * HostError options when the option is given too. */
+   * HostError options when the option is given too. Of a bundle with
+   * parts, it gives the part of its plugin that the part uses, and only
+   * that part; a part that uses none gives no plugin, and may take this
+   * option. */
   plugin?: Plugin;
   /** The engine's watchdog: it kills this process when no frame has come
    * from it for killAfter milliseconds (default 30000; 0 disables it). */
@@ -485,6 +498,31 @@ function thrownText(e: unknown): string {
   }
 }
 
+/** What this process serves (ADR 0014), on globalThis so that every copy
+ * of this SDK in the process shares it: a part of a bundle with parts, by
+ * the bundle's digest, the part and its plugin part (null for none), or a
+ * bundle without parts (part null). The first connect() that publishes
+ * process-wide state sets it, and it stays: a part's modules and plugin
+ * part stay loaded in the process. When either connect() serves a part, a
+ * later one must serve the same part of the same bundle, with the same
+ * plugin part; connect() calls that serve bundles without parts are not
+ * bound. plugin is the load of the part's plugin part, which the first
+ * connect() that loads it starts and every later one takes, from any
+ * directory or copy of this SDK: the digest fixes the plugin's bytes, and
+ * the part's setup runs once in the process. */
+const SERVED = Symbol.for("windmill-lite.servedPart");
+type Served = { digest: string; part: string | null; pluginPart: string | null; plugin?: Promise<Plugin> };
+
+/** The refusal of a connect() that would serve want in a process that
+ * serves had (SERVED), or undefined when it may. */
+function servedConflict(had: Served | undefined, want: Served): string | undefined {
+  if (had === undefined || (had.part === null && want.part === null)) return undefined;
+  if (had.part === want.part && had.digest === want.digest && had.pluginPart === want.pluginPart) return undefined;
+  const what = (s: Served) =>
+    s.part === null ? "a bundle without parts" : `the part ${s.part} of the bundle ${s.digest}, with ${s.pluginPart === null ? "no plugin part" : `the plugin part ${s.pluginPart}`}`;
+  return `this process serves ${what(had)}, so it cannot serve ${what(want)}: a process serves one part, so connect it from another process`;
+}
+
 /** Each bundle plugin this process has taken, by the URL of its file in the
  * bundle: its digest, the connect() calls in progress that hold it, and the
  * URL of the private copy of the checked bytes once one of them has made
@@ -656,10 +694,10 @@ function remoteWindmillOf(r: unknown): RemoteWindmill | undefined {
   return { url, token, dispatchTargets: targets as string[], reads: reads === true, timeoutMs: timeoutMs as number | undefined };
 }
 
-function register(modules: Record<string, object> | undefined, listed: string[], diag: (line: string) => void) {
+function register(modules: [string, object][], listed: string[], diag: (line: string) => void) {
   const g = globalThis as Record<symbol, unknown>;
   const registry = (g[HOST_MODULES] ??= new Map<string, object>()) as Map<string, object>;
-  for (const [key, mod] of Object.entries(modules ?? {})) {
+  for (const [key, mod] of modules) {
     if (!listed.includes(key)) diag(`windmill-lite: the bundle lists no host-provided module ${JSON.stringify(key)}; no step reads the host's instance`);
     registry.set(key, mod);
   }
@@ -687,6 +725,25 @@ export async function connect(o: ConnectOptions): Promise<Host> {
 type Held = { release?: () => void; dropIdentityFile?: () => void };
 
 async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
+  // The options that select what this process loads, read once, before
+  // connect() awaits anything: the part, the plugin, the host's modules
+  // and the engine's flags are those checked, whatever the caller, or a
+  // diagnostic callback, does to its options afterwards.
+  const part = o.part;
+  const hostPlugin = o.plugin;
+  // The bundle directory, resolved once: the manifest, the bundle's plugin,
+  // the assets, the engine's flags and the runtime all read this one
+  // directory, whatever o.bundle or the working directory become.
+  const given = o.bundle;
+  const bundle: string = typeof given === "string" ? resolve(given) : given;
+  // The host's modules, whose values are read only once the bundle's
+  // plugin is checked and, for a bundle with parts, the keys and the
+  // process too (below): a getter, such as a lazy require, then runs only
+  // for a module that this process registers.
+  const moduleSource = o.hostModules ?? {};
+  // The engine takes -part once, so engineFlags that set it again are its
+  // usage error; a value that reads like the flag is the other flag's.
+  const engineFlags = [...(o.engineFlags ?? [])];
   const workdir = checkWorkdir(o.workdir);
   const collect = o.collect;
   const cooldown = collect?.cooldown ?? DEFAULT_COLLECT_COOLDOWN_MS;
@@ -759,20 +816,60 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   let listed: string[];
   let bundled: { key?: unknown; file?: unknown } | undefined;
   let files: Record<string, unknown>;
+  let parts: Record<string, { host_modules?: unknown; plugin_part?: unknown }> | undefined;
   try {
-    manifest = await Bun.file(join(o.bundle, "manifest.json")).bytes();
+    manifest = await Bun.file(join(bundle, "manifest.json")).bytes();
     const m = JSON.parse(new TextDecoder().decode(manifest)) as {
       host_modules?: { key?: unknown }[] | null;
       plugin?: { key?: unknown; file?: unknown } | null;
       files?: Record<string, unknown> | null;
+      parts?: Record<string, { host_modules?: unknown; plugin_part?: unknown }> | null;
     };
     listed = (m.host_modules ?? []).map((h) => String(h?.key));
     bundled = m.plugin ?? undefined;
     files = m.files ?? {};
+    parts = m.parts ?? undefined;
   } catch (e) {
     throw new HostError("bundle", `cannot read the bundle manifest: ${(e as Error).message}`);
   }
-  if (bundled !== undefined && o.plugin !== undefined) {
+  const digest = "sha256:" + new Bun.CryptoHasher("sha256").update(manifest).digest("hex");
+  // The part this host serves (ADR 0014): its modules and its part of the
+  // bundle's plugin, before anything loads.
+  let pluginPart: string | undefined;
+  // Of a bundle with parts, the host's module keys, taken once.
+  let moduleKeys: string[] = [];
+  if (part !== undefined && typeof part !== "string") throw new HostError("options", "part is the name of a part of the bundle");
+  if (parts === undefined) {
+    if (part !== undefined) throw new HostError("options", `the part option is ${JSON.stringify(part)}, and the bundle has no parts`);
+  } else {
+    const names = Object.keys(parts).sort().join(", ");
+    if (part === undefined) throw new HostError("options", `the bundle has the parts ${names}; the part option must name one`);
+    if (!Object.hasOwn(parts, part)) throw new HostError("options", `the bundle has no part ${JSON.stringify(part)}; its parts are ${names}`);
+    const entry = parts[part];
+    const keys = entry?.host_modules;
+    const own = new Set<unknown>(Array.isArray(keys) ? keys : []);
+    listed = listed.filter((key) => own.has(key));
+    const named = entry?.plugin_part;
+    if (typeof named === "string" && named !== "") pluginPart = named;
+    else bundled = undefined;
+    // The registry is the process's: a module of another part, which
+    // this part's processes never register, is not put in it.
+    // The keys alone: no value is read yet.
+    moduleKeys = Object.keys(moduleSource);
+    for (const key of moduleKeys) {
+      if (!listed.includes(key)) {
+        throw new HostError("options", `hostModules has the module ${JSON.stringify(key)}, which the part ${part} does not list; its modules are ${listed.length > 0 ? listed.join(", ") : "none"}`);
+      }
+    }
+  }
+  const serving: Served = { digest, part: part ?? null, pluginPart: pluginPart ?? null };
+  const g = globalThis as Record<symbol, unknown>;
+  const conflict = servedConflict(g[SERVED] as Served | undefined, serving);
+  if (conflict !== undefined) throw new HostError("options", conflict);
+  if (bundled !== undefined && hostPlugin !== undefined) {
+    if (pluginPart !== undefined) {
+      throw new HostError("options", `the part ${part} uses the bundle's own host plugin, ${String(bundled.key)}, and the plugin option gives another; give one of them`);
+    }
     throw new HostError("options", `the bundle has its own host plugin, ${String(bundled.key)}, and the plugin option gives another; give one of them`);
   }
   // This process evaluates the bundle's own plugin before the engine's
@@ -781,20 +878,28 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // a plugin from the same path with other bytes, held or copied by another
   // connect(), is refused here. The engine checks the whole bundle before
   // the module is imported (below).
-  const plugin = bundled === undefined ? undefined : verifiedPlugin(o.bundle, bundled, files);
+  const plugin = bundled === undefined ? undefined : verifiedPlugin(bundle, bundled, files);
   held.release = plugin?.release;
+  // From here on the part's modules and plugin are this process's: the
+  // binding holds before any module's value is read, and stays if reading
+  // one throws, so a getter's effects never serve another part.
+  g[SERVED] ??= serving;
+  // The modules' values, now that the plugin, the keys and the process are
+  // checked. Of a bundle without parts, as before parts; of a bundle with
+  // parts, by the keys checked, a getter's once.
+  const hostModules: [string, object][] =
+    parts === undefined ? Object.entries(moduleSource) : moduleKeys.map((key) => [key, (moduleSource as Record<string, object>)[key]]);
   // Before any step module loads: a step that imports a host-provided
   // module takes it from the registry when it loads.
-  register(o.hostModules, listed, diag);
+  register(hostModules, listed, diag);
   // The bundle's codebase assets go into the working directory before any
   // step loads, as a spawned harness extracts them into its own (WR-50,
   // D10).
   try {
-    extractAssets(o.bundle, workdir);
+    extractAssets(bundle, workdir);
   } catch (e) {
     throw new HostError("assets", `cannot extract the bundle's assets: ${(e as Error).message}`);
   }
-  const digest = "sha256:" + new Bun.CryptoHasher("sha256").update(manifest).digest("hex");
   const killAfter = o.watchdog?.killAfter ?? 30000;
   // The extra "pipe" is a socketpair on Bun 1.4.3, as on 1.3.10: the
   // child's fd 3.
@@ -826,7 +931,13 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // the host command makes of it, so the check before a bundle's own plugin
   // runs gets the same flags.
   const hostFlags = [
-    ...["--bundle", o.bundle, "--workdir", workdir, "--kill-after", `${killAfter}ms`],
+    ...["--bundle", bundle, "--workdir", workdir, "--kill-after", `${killAfter}ms`],
+    ...(part !== undefined ? ["-part", part] : []),
+    // This SDK serves bundles with parts, and says so: the engine refuses
+    // a bundle with parts to a host that does not, such as an SDK of an
+    // earlier release, whose check would let it load the plugin for any
+    // part.
+    ...(parts !== undefined ? ["-host-parts"] : []),
     ...(o.readCache ? ["-read-cache"] : []),
     ...(o.skipArgsFile ? ["-skip-args-file"] : []),
     ...(o.resultPollsForAllJobs ? ["-result-polls-for-all-jobs"] : []),
@@ -836,7 +947,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     ...(store?.kind === "redis" && store.prefix !== undefined ? ["-redis-prefix", store.prefix] : []),
     ...(store?.kind === "redis" && store.allowEviction ? ["-redis-allow-eviction"] : []),
     ...(identityFile ? ["-identity", identityFile] : []),
-    ...(o.engineFlags ?? []),
+    ...engineFlags,
   ];
   // The handshake reports the engine's checks of the bundle only after the
   // plugin has run, so the engine checks it first.
@@ -1048,12 +1159,13 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     child.on("exit", (code, signal) => resolve({ code, signal })),
   );
   const runtime = new Runtime({
-    bundleDir: o.bundle,
+    bundleDir: bundle,
     bundleDigest: digest,
+    part,
     host: true,
     children,
     diag,
-    plugin: o.plugin,
+    plugin: hostPlugin,
     transport: {
       // Accepting nothing while the socket's buffer is full keeps the
       // sender's order: a small frame waits behind at most one part frame
@@ -1135,9 +1247,18 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     // failure does.
     let load: Promise<{ plugin: Plugin } | { failed: unknown } | { copyFailed: unknown }>;
     try {
-      const copy = pluginCopy(plugin);
+      // A plugin part loads once in the process, whichever connect()
+      // started it (SERVED); a plugin without parts, as before, once per
+      // copy that this SDK made.
+      const served = g[SERVED] as Served;
+      let shared = pluginPart === undefined ? undefined : served.plugin;
+      const copy = shared === undefined ? pluginCopy(plugin) : undefined;
       noteBundledPlugin();
-      load = loadPlugin(copy).then(
+      if (shared === undefined) {
+        shared = loadPlugin(copy!, pluginPart);
+        if (pluginPart !== undefined) served.plugin = shared;
+      }
+      load = shared.then(
         (p) => ({ plugin: p }),
         (failed: unknown) => ({ failed }),
       );

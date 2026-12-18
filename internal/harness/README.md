@@ -526,8 +526,8 @@ signals the group only while the group is still the child's
 ### The handshake
 
 The harness's `hello` must match the process's `Kind`, `Runtime`
-(`PinnedBun`, 1.4.3, for Bun), `Bundle` and the protocol version. Its
-`pid` must be the process that `Spawn` started. A process spawned in
+(`PinnedBun`, 1.4.3, for Bun), `Bundle`, `Part` and the protocol version.
+Its `pid` must be the process that `Spawn` started. A process spawned in
 `fresh` mode must offer the `fresh` capability, and one spawned with
 `ProcessOnlyEnv` the `process_only` capability. Otherwise the welcome
 carries a `reject`, and `Spawn` returns a `*HandshakeError`:
@@ -537,7 +537,7 @@ carries a `reject`, and `Spawn` returns a `*HandshakeError`:
 | `proto_mismatch` | `RejectProto` | Another protocol version |
 | `harness_mismatch` | `RejectHarness` | Another harness kind, or a missing capability (`fresh`, `process_only` with process-only variables, or `host` in host mode) |
 | `runtime_mismatch` | `RejectRuntime` | Another runtime version |
-| `bundle_mismatch` | `RejectBundle` | Another bundle |
+| `bundle_mismatch` | `RejectBundle` | Another bundle, or another [part](../../docs/glossary.md#part) of it. A hello names its `part` only for a part of a bundle with parts, so a harness runtime of an earlier release, which names none, is refused for a part |
 | `pid_mismatch` | `RejectPID` | Another pid: a wrapper that forks the harness, which the watchdog's signal would miss |
 | `plugin_mismatch` | `RejectPlugin` | Another plugin declaration ([Host plugins](#host-plugins)) |
 | `version_mismatch`, `workdir_not_writable`, `workdir_mismatch`, `engine_refused` | `RejectVersion`, `RejectWorkdirNotWritable`, `RejectWorkdirMismatch`, `RejectEngine` | Host mode only ([Host mode](#host-mode)) |
@@ -1190,7 +1190,7 @@ CI runs these tests in the Go buckets of `ubuntu-latest` and
 | File | What it checks | Needs |
 |---|---|---|
 | `frame_test.go` | A platform reply of `MaxPlatformBody` bytes, with 8 KiB of headers, fits a 1 MiB limit; the default limit gives three quarters of what the reserve leaves, and a limit below the reserve gives 0 (`TestMaxPlatformBody`). | |
-| `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). A false or null `process_only` capability is absent, and a wrong type refused (`TestHelloProcessOnlyFalseIsAbsent`). | |
+| `frames_test.go` | The codec cases of `conformance/protocol/frames.json`; `-args -update` rewrites their payloads. An empty or null `foreign_windmill_origins` decodes as none (`TestWelcomeEmptyForeignOriginsAreNone`), and so does an empty or null `process_only_env`, while one that is not a list of strings is refused (`TestWelcomeEmptyProcessOnlyEnvIsNone`). A false or null `process_only` capability is absent, and a wrong type refused (`TestHelloProcessOnlyFalseIsAbsent`). A hello that names its part (`hello-part`). | |
 | `secrets_test.go` | A line past 64 KiB goes out in parts that hold no piece of a secret (`TestLineWriterCutsNoSecret`). The cases: a secret cut in two where a part must go, and a secret that ends there while a longer one that starts with it goes on. Also a percent-encoded secret cut after an escape, inside one and after its `%` | |
 | `screen_test.go` | The search that spares `MaskJSON` a value with no secret. `TestScreenClearsNoSecret` compares it with the full masking on random secrets and values from a fixed seed; `TestScreenSpellings` goes through the spellings of a secret one by one; `TestScreenNeedsAFragment` checks the secrets that allow no search; `TestMaskJSONClearsWithoutDecoding` bounds the memory for a value with none | |
 | `args_test.go` | `scriptArgs`: the two internal keys dropped, a key written with an escape included, every other member's raw text and place kept. Arguments with nothing to drop, or that are not an object, stay unchanged | |
@@ -1235,7 +1235,8 @@ unattributed warning, and a signature that did not parse. Others hold:
 
 #### What the Bun tests check
 
-- **`bun_test.go`:** handshake rejections and the pid check; outcomes;
+- **`bun_test.go`:** handshake rejections, a harness that names no part
+  for a part among them, and the pid check; outcomes;
   process death, through `process.reallyExit`, which the harness does not
   intercept; a `process.exit` that ends only its invocation.
 - **Errors and warnings:** the attribution of a timer's error; the warning

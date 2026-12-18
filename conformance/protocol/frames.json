@@ -112,6 +112,29 @@
       "payload": "{\"t\":\"hello\",\"proto\":1,\"harness\":{\"kind\":\"bun\",\"version\":\"0.0.0-c1\"},\"runtime\":\"1.4.3\",\"caps\":{\"fetch\":true,\"native\":true,\"fresh\":true,\"host\":false,\"process_only\":true},\"bundle\":\"sha256:abc\",\"pid\":4242}"
     },
     {
+      "case": "hello-part",
+      "title": "a harness that serves a part of a bundle with parts names the part, after the bundle; written only then, so a hello without a part is as before (hello)",
+      "message": {
+        "t": "hello",
+        "proto": 1,
+        "harness": {
+          "kind": "bun",
+          "version": "0.0.0-c1"
+        },
+        "runtime": "1.4.3",
+        "caps": {
+          "fetch": true,
+          "native": true,
+          "fresh": true,
+          "host": false
+        },
+        "bundle": "sha256:abc",
+        "part": "ingest",
+        "pid": 4242
+      },
+      "payload": "{\"t\":\"hello\",\"proto\":1,\"harness\":{\"kind\":\"bun\",\"version\":\"0.0.0-c1\"},\"runtime\":\"1.4.3\",\"caps\":{\"fetch\":true,\"native\":true,\"fresh\":true,\"host\":false},\"bundle\":\"sha256:abc\",\"part\":\"ingest\",\"pid\":4242}"
+    },
+    {
       "case": "welcome-config",
       "title": "the engine accepts a harness",
       "message": {

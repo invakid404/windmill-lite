@@ -112,6 +112,10 @@ type EsbuildHostResult struct {
 	// sorted: sources of the bundle, as a codebase script's are. The files
 	// of modules outside the folder are not among them.
 	Inputs []string
+	// Read holds, by module key, every file that the module's copy read
+	// (readInputs), those outside the folder included: for a module of a
+	// group, what the group's module read.
+	Read map[string][]string
 	// Warnings name the modules built as bundles of their own
 	// (WarningHostModulesUnshared).
 	Warnings []Warning
@@ -143,7 +147,7 @@ type EsbuildHostResult struct {
 // item "host module <key>", or "host modules" for the order and the export
 // names.
 func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*EsbuildHostResult, error) {
-	res := &EsbuildHostResult{HostModules: map[string]*HostModuleMeta{}}
+	res := &EsbuildHostResult{HostModules: map[string]*HostModuleMeta{}, Read: map[string][]string{}}
 	if len(cfg.Modules) == 0 {
 		return res, nil
 	}
@@ -571,6 +575,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 				continue
 			}
 			addInputs(o.metafile)
+			res.Read[m.Key] = readInputs(o.metafile)
 			if err := writeFile(filepath.Join(cfg.Out, "scripts", "bun", "provided", filepath.FromSlash(m.ID)+".mjs"), o.text); err != nil {
 				return nil, err
 			}
@@ -583,6 +588,7 @@ func BuildEsbuildHostModules(ctx context.Context, cfg EsbuildHostConfig) (*Esbui
 			return nil, err
 		}
 		for i, m := range shared.members {
+			res.Read[m.Key] = readInputs(out.metafile)
 			// The group's module, relative to the copy: an ID never starts
 			// with groups/, so the copy is never beside it.
 			up := strings.Count(m.ID, "/")

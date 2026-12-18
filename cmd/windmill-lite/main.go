@@ -10,6 +10,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -92,6 +93,23 @@ func parse(fs *flag.FlagSet, args []string) ([]string, bool) {
 		}
 		pos, args = append(pos, args[0]), args[1:]
 	}
+}
+
+// partFlag defines -part, which selects a part of a bundle with parts
+// (ADR 0014), once: a second -part, such as one among the Bun host SDK's
+// engineFlags after the part option's, is a usage error, so the part
+// served is the one the caller selected. A value that only reads like the
+// flag, such as -data's in "-data -part", is the other flag's.
+func partFlag(fs *flag.FlagSet, usage string) *string {
+	part, set := new(string), false
+	fs.Func("part", usage, func(v string) error {
+		if set {
+			return errors.New("the part is selected once")
+		}
+		set, *part = true, v
+		return nil
+	})
+	return part
 }
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {

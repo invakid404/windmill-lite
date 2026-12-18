@@ -56,6 +56,18 @@ func buildContractBundle(t *testing.T, bun string, files map[string]string, cont
 	if err != nil {
 		t.Fatal(err)
 	}
+	runtimeDir = filepath.Join(repo, "harnesses", "bun", "runtime")
+	return buildContractBundleWith(t, bun, files, contract, runtimeDir), runtimeDir
+}
+
+// buildContractBundleWith is buildContractBundle with the harness runtime
+// at runtimeDir.
+func buildContractBundleWith(t *testing.T, bun string, files map[string]string, contract, runtimeDir string) (out string) {
+	t.Helper()
+	repo, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	folder := t.TempDir()
 	for p, s := range files {
 		f := filepath.Join(folder, filepath.FromSlash(p))
@@ -66,7 +78,6 @@ func buildContractBundle(t *testing.T, bun string, files map[string]string, cont
 			t.Fatal(err)
 		}
 	}
-	runtimeDir = filepath.Join(repo, "harnesses", "bun", "runtime")
 	out = filepath.Join(t.TempDir(), "bundle")
 	if _, err := bundle.Build(context.Background(), bundle.Config{
 		Folder: folder, Contract: []byte(contract), EngineVersion: Version(), Bun: bun,
@@ -75,7 +86,7 @@ func buildContractBundle(t *testing.T, bun string, files map[string]string, cont
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return out, runtimeDir
+	return out
 }
 
 // TestBundledPluginSharesHostModule opens a bundle whose host contract

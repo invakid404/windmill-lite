@@ -74,7 +74,8 @@ func isTrue(b *bool) bool { return b != nil && *b }
 // a path script's path or a flow's path, as Windmill keys by a runnable id
 // and never by a path when there is one. The bundle's digest stands for
 // the deployed version Windmill's runnable ids belong to, so an entry
-// never crosses bundles in a store a host shares (D4). false when args is
+// never crosses bundles in a store a host shares (D4). Of a bundle with
+// parts, the part follows the digest, so an entry never crosses parts. false when args is
 // not an object or holds a value jsonb refuses, which no job could store.
 //
 // An argument whose whole value is an S3 object record, and whose object
@@ -138,6 +139,13 @@ func (e *Engine) cacheKey(ctx context.Context, ws, kind, id string, args jsonval
 		field([]byte(ws))
 	}
 	field([]byte(e.bundle))
+	if e.part != "" {
+		// A bundle with parts (ADR 0014): each part's program is its own,
+		// so its entries are too. A key of a bundle without parts has no
+		// such field.
+		field([]byte("part"))
+		field([]byte(e.part))
+	}
 	field([]byte(kind))
 	field([]byte(id))
 	for _, a := range sorted {

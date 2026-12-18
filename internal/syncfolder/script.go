@@ -131,6 +131,13 @@ func scriptExtension(name string) string {
 	return best
 }
 
+// ScriptPath is the Windmill path of the script whose source file is file,
+// a slash path relative to the sync root, as the folder names it: what
+// cliScriptPath gives.
+func ScriptPath(file string) string {
+	return cliScriptPath(file)
+}
+
 // cliScriptPath is the Windmill path the CLI gives a script source file:
 // everything before the first dot of its root-relative path (SY-1).
 func cliScriptPath(file string) string {

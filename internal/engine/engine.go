@@ -45,6 +45,7 @@ import (
 type Engine struct {
 	prog   *ir.Program
 	bundle string
+	part   string // Config.Part
 	exec   StepExecutor
 	eval   expr.Evaluator
 	host   platform.Host
@@ -79,6 +80,12 @@ type Config struct {
 	// trace.
 	Program *ir.Program
 	Bundle  string
+	// Part is the part of a bundle with parts that Program is (ADR 0014);
+	// "" for a bundle without parts. The result cache's keys hold it, so
+	// that an entry of one part never answers another part's job in a
+	// store that their runtimes share; the keys of a bundle without parts
+	// are as they were.
+	Part string
 	// Exec runs the steps unless a run names its own.
 	Exec StepExecutor
 	// JS is the engine the program's expressions run on, when no shortcut
@@ -190,7 +197,7 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.JS == nil {
 		return nil, errors.New("engine: no expression engine")
 	}
-	e := &Engine{prog: cfg.Program, bundle: cfg.Bundle, exec: cfg.Exec, host: cfg.Host, cap: cfg.InstanceTimeout, platform: cfg.Platform,
+	e := &Engine{prog: cfg.Program, bundle: cfg.Bundle, part: cfg.Part, exec: cfg.Exec, host: cfg.Host, cap: cfg.InstanceTimeout, platform: cfg.Platform,
 		results: resultCache(cfg.Platform), moduleState: cfg.ModuleState, provide: cfg.Provide, runServices: cfg.RunServices,
 		cacheable: cfg.Cacheable, maskDispatched: cfg.MaskDispatched}
 	switch e.moduleState {
@@ -674,10 +681,10 @@ func CancelCauseOf(ctx context.Context) string {
 // run could not start: an unknown flow, arguments that are not a JSON
 // object or that the job API could not store, or no step executor.
 func (e *Engine) Run(ctx context.Context, req RunRequest) (*Trace, error) {
-	f := e.prog.Flows[req.Path]
-	if f == nil {
-		return nil, noTarget(fmt.Sprintf("engine: no flow %q in the program", req.Path))
+	if err := e.CheckTarget(req.Path, false); err != nil {
+		return nil, err
 	}
+	f := e.prog.Flows[req.Path]
 	if args := bytes.TrimSpace(req.Args.Producer()); len(args) == 0 || args[0] != '{' {
 		return nil, errors.New("engine: the arguments of a flow run are a JSON object")
 	}
@@ -902,6 +909,34 @@ func newUUID() string {
 // no flow, or no root script, of the program: errors.Is reports it, and the
 // error's text names the path.
 var ErrNoTarget = errors.New("engine: no such target in the program")
+
+// CheckTarget returns the error of Run for path, or of RunScript with
+// script set, when path names no target that they run, so that a caller
+// can refuse a run before it prepares anything of it; nil otherwise. A
+// flow of the program is a target, and a script is one as a root. Of a
+// part of a bundle with parts (Config.Part, ADR 0014), a flow is a target
+// only as a root of the part: a flow that a root reaches runs inside a run
+// of that root, and never as a run of its own.
+func (e *Engine) CheckTarget(path string, script bool) error {
+	return CheckProgramTarget(e.prog, e.part, path, script)
+}
+
+// CheckProgramTarget is CheckTarget for an engine of prog, the program of
+// the part part ("" for a bundle without parts), before any engine is
+// made: a one-shot command checks its target so before it starts the
+// runtime that would run it.
+func CheckProgramTarget(prog *ir.Program, part, path string, script bool) error {
+	if script {
+		if s := prog.Scripts[path]; s == nil || s.Kind != ir.PathScript || !slices.Contains(prog.Roots.Scripts, path) {
+			return noTarget(fmt.Sprintf("engine: no script root %q in the program", path))
+		}
+		return nil
+	}
+	if prog.Flows[path] == nil || part != "" && !slices.Contains(prog.Roots.Flows, path) {
+		return noTarget(fmt.Sprintf("engine: no flow %q in the program", path))
+	}
+	return nil
+}
 
 // noTarget is an ErrNoTarget error with its own text.
 type noTarget string
