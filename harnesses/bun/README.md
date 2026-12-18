@@ -267,9 +267,10 @@ shape with `bundle` ([Errors and refusals](#errors-and-refusals)):
    (`workdir_not_writable`), and already this process's working directory,
    once both are resolved without symbolic links (`workdir_mismatch`).
    Then it checks the fields of the `collect` option (`options`).
-2. It reads the bundle's manifest (`bundle`). For a bundle with a plugin
-   of its own, or a part that uses it, it refuses the `plugin` option
-   (`options`).
+2. It reads the bundle's manifest (`bundle`), from the `bundle` directory
+   that it resolved once, before it awaited anything: every later step
+   reads that directory. For a bundle with a plugin of its own, or a part
+   that uses it, it refuses the `plugin` option (`options`).
    - **A bundle with [parts](../../docs/glossary.md#part).** It takes the
      `part` option's modules and plugin part
      ([Plugins of parts](#plugins-of-parts)). It refuses a missing or
@@ -333,7 +334,7 @@ sees them.
 | `part` | `string` | None | The part of a bundle with parts that this host serves ([Plugins of parts](#plugins-of-parts)). A bundle with parts needs it, and a bundle without parts refuses it. A process serves one part of one bundle. |
 | `workdir` | `string` | Required | A writable directory that is already this process's working directory. The assets go there, and the engine writes each step's `args.json` there. |
 | `engineArgs` | `string[]` | `[]` | Arguments before the engine's `host` command |
-| `engineFlags` | `string[]` | `[]` | Flags after the `host` command's own, such as `-variables`, `-resources` or `-cpuprofile`. A flag that sets the part, `-part` or `--part`, with its value apart or after `=`, is refused (`options`): give the `part` option. |
+| `engineFlags` | `string[]` | `[]` | Flags after the `host` command's own, such as `-variables`, `-resources` or `-cpuprofile`. The engine reads them. It takes `-part` once, so flags that set the part again fail its check of the bundle (`rejected`): give the `part` option. |
 | `hostModules` | `Record<string, object>` | None | The host's instances of the bundle's host-provided modules, by the keys that the host contract gives them |
 | `plugin` | `Plugin` | None, or the bundle's own, or the part's plugin part | The host's plugin ([Host plugins](#host-plugins)). Leave it out for a bundle built with a plugin of its own, or a part that uses it, which `connect()` then loads; it refuses both with `HostError` `options`. |
 | `watchdog` | `{ killAfter: number }` | `{ killAfter: 30000 }` | The engine kills this process when no frame has come from it for `killAfter` ms. `0` turns the watchdog off. |
@@ -978,6 +979,11 @@ plugin part in `plugin_part`
   parts. Every copy of the SDK in the process shares the binding. A later
   `connect()` that differs is refused (`options`): connect it from another
   process.
+- **The plugin part loads once.** The binding holds the load of the
+  part's plugin. A later `connect()` to the same part takes it, from any
+  directory with the same bundle or any copy of the SDK, also while the
+  first one loads it. The module's top level and the part's function run
+  once in the process.
 - **The handshake names the part.** The host's `hello`, and a spawned
   harness's, names its part, and the engine refuses one that names
   another part or none (`bundle_mismatch`).
@@ -1016,7 +1022,7 @@ error that has no `code`:
 | `options` | `connect` | The bundle has a host plugin of its own, or the part uses the bundle's plugin, and the `plugin` option gives another. | Leave the option out, or build the bundle without the contract's `plugin`. |
 | `options` | `connect` | The `part` option is missing for a bundle with parts, or names no part of the bundle; the message names the bundle's parts. Or it is not a string, or is given for a bundle without parts. | Name one of the bundle's parts, or none for a bundle without parts. |
 | `options` | `connect` | This process serves another part, a part of another bundle or with another plugin part, or bundles without parts. The message names both. | Serve it from another process. |
-| `options` | `connect` | `engineFlags` sets the part, or `hostModules` has a module that the part does not list. | Give the part as the `part` option, and the part's own modules alone. |
+| `options` | `connect` | `hostModules` has a module that the part does not list. | Give the part's own modules alone. |
 | `bundle` | `connect` | The bundle's `manifest.json` does not read. Or the bundle's own host plugin is not a module of `plugins/` that the manifest lists, does not have the manifest's digest, fails the engine's check, cannot be copied, does not load or has a wrong shape. | Pass the bundle directory, as an absolute path. Rebuild the bundle, or fix the plugin, whose message the error carries. |
 | `assets` | `connect` | The bundle's assets do not extract into `workdir`. | Check the directory's space and permissions. |
 | `engine_start` | `connect` | The engine binary does not start, for the check of a bundle with its own plugin or for the host command. | Check `engine`'s path and its execute permission. |
@@ -1072,6 +1078,7 @@ This part is for contributors who change the runtime or the SDK.
 | `runtime/plugin.ts` | Host plugins: the `Plugin` and `PluginParts` types, its declaration, the answer to each `host_call`, and `loadPlugin`, which calls a plugin part's function |
 | `runtime/frame.ts` | The codec and the send queue: canonical envelopes, the decoding rules and error codes of the Go side, the frame reader, part streams, and the order of messages about one invocation |
 | `runtime/version.ts` | The harness version and `versionsPair` |
+| `runtime/capabilities.json` | What this runtime serves beside the protocol: `parts`, bundles with parts. `wl` checks it before it starts a process of a bundle with parts |
 | `host/index.ts` | The Bun host SDK: `connect`, `checkWorkdir`, `HostError`, `HOST_MODULES` and the types |
 | `host/testing.ts` | The test entry |
 | `test/*.test.ts`, `test/caseplugin.ts`, `test/heartbeatengine.ts`, `test/typecheck/` | The tests ([Tests](#tests)) and the type check ([Type check](#type-check)). `test/heartbeatengine.ts` stands in for the engine in the collect trigger's tests and the run deadlines' test. It welcomes the host with a heartbeat of `WL_TEST_HEARTBEAT_MS` ms, and answers each run at once, once a file exists, or after it has sent an invocation of a step. It can also answer with the run frame's deadlines, or with a canceled run's cause. |
@@ -1094,9 +1101,12 @@ names the part of the `--plugin` module whose function it calls
 ([Plugins of parts](#plugins-of-parts)). A bundle with parts needs
 `--part`, and a bundle without parts refuses it.
 
-The plugin part must be the one that the manifest gives the part, which
-the harness checks before it imports anything. Its hello names the part,
-and the engine refuses a hello that names another part or none.
+Before it imports anything, the harness checks the plugin. With
+`--plugin-part`, the plugin part must be the one that the manifest gives
+the part. Without it, for a bundle with parts, `--plugin` must not be the
+bundle's own plugin module: the same file, through a link or not, or a
+file of its bytes. Its hello names the part, and the engine refuses a
+hello that names another part or none.
 
 With `--umask`, such as `--umask 0022`, the harness sets that umask before
 it reads the bundle, so the files that it and its steps create get it.
@@ -2001,11 +2011,11 @@ cd harnesses/bun && bun test
 | `test/plugin.test.ts`, plugins of parts | `loadPlugin` calls the selected part's function alone, once, also for loads that overlap. It refuses a part that the plugin does not define, one that is not a function or returns no plugin, no part for a plugin of parts, and a part for a plugin without parts. A hidden hook, a symbol key or a class instance makes a plugin without parts |
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. |
 | `test/host.test.ts`, the engine's flags and environment | `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` and `remoteWindmill` pass, and whether its `WL_REDIS_URL` and `WL_REMOTE_WINDMILL_TOKEN` are set and equal the expected values. The URL, with its variable unset and set in the test, and the token reach the engine's environment, never its arguments. The flags keep the values that `connect()` checked, and a `remoteWindmill` that is not usable is refused with `options`, without its value. |
-| `test/host.test.ts`, connect with parts | `connect()` on manifests of parts: engine flags that set the part, in each spelling, and a module of another part are refused before anything is registered. The process is bound to its first part, bundle and plugin part, or to bundles without parts. |
+| `test/host.test.ts`, connect with parts | `connect()` on manifests of parts: engine flags whose values read like `-part` are passed on, and a module of another part is refused before anything is registered. The process is bound to its first part, bundle and plugin part, or to bundles without parts. |
 | `test/host.test.ts`, a plugin's `heldAge` | A bundle's host plugin whose `heldAge` is an accessor that throws connects, and the accessor never runs: host mode does not read it. |
 | `test/host.test.ts`, the collect trigger | Hosts that `test/heartbeatengine.ts` welcomes, mostly with a 10 ms heartbeat, with a stand-in for `Bun.gc`. The tests check the mark, the cooldown, the counters, failed collections and the `options` refusals. For the default policy, `"idle"`, they check its waits for runs, steps and the quiet period, and how `close()` and an engine exit clear its timer. They also check `"heartbeat"`, the recycle triggers left as they are, and when the heartbeat observer runs. |
 | `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the view that a copy exports as `windmill-lite.exports` as its one export, whose reads follow a binding that the module reassigns. A copy that exports that name beside others is registered by its namespace. Of a bundle with parts, the part's modules alone, and no other part's loads; a missing, unknown or superfluous part is refused |
-| `test/hostmodules.test.ts`, the plugin part | `runtime/main.ts` refuses a `--plugin-part` that is not the selected part's in the manifest, before it imports the plugin |
+| `test/hostmodules.test.ts`, the plugin part | `runtime/main.ts` refuses, before it imports the plugin, a `--plugin-part` that is not the selected part's in the manifest. Without one, it refuses the bundle's own plugin, by path, link or copy, and a path that it cannot read |
 | `test/load.test.ts` | How a step module is evaluated: the caller's context at an ES module's top level, its static imports and a CommonJS module, after a top-level `await`, `import()`'s namespace, one evaluation, and a failure's own error |
 | `test/testing.test.ts` | The test entry against the runtime: timers by kind, the process scope and its control, sequential, nested and concurrent steps, a returned thenable, the invocation query, a throw, other async-context stores, and the step API |
 | `test/build.test.ts` | The build helper's scans and parse |

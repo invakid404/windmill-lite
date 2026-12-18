@@ -375,21 +375,32 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	}, byKey)...)
 	if plan.parts != nil && (plugin != nil || cplugin != nil) {
 		// A bundle with parts keeps its plugin's module to the plugin.
-		pluginPath, pluginFile := "", ""
+		var pluginFile string
 		switch {
 		case plugin != nil:
-			pluginPath, pluginFile = plugin.Path, plugin.File
+			pluginFile = plugin.File
 		case cplugin.Path != "":
-			pluginPath, pluginFile = cplugin.Path, scripts[cplugin.Path].File
+			pluginFile = scripts[cplugin.Path].File
 		default:
 			pluginFile = cplugin.Key
 		}
+		// A Bun copy's Imports are Windmill paths; their files are the
+		// scripts'.
+		filesOf := func(out, imports []string) []string {
+			for _, p := range imports {
+				if f, ok := files[p]; ok {
+					out = append(out, f)
+				}
+			}
+			return out
+		}
 		bunScripts, bunModules, read := map[string][]string{}, map[string][]string{}, map[string][]string{}
 		for id, meta := range bres.Scripts {
-			bunScripts[id] = meta.Imports
+			bunScripts[id] = filesOf(nil, meta.Imports)
 		}
-		for _, meta := range bres.HostModules {
-			bunModules[meta.Key] = meta.Imports
+		for _, m := range hosts {
+			// The module's own file first.
+			bunModules[m.Key] = filesOf([]string{m.File}, bres.HostModules[m.ID].Imports)
 		}
 		for id, meta := range cres.Scripts {
 			read[id] = readInputs(meta.Metafile)
@@ -397,7 +408,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		for key, files := range ores.Read {
 			read["host module "+key] = files
 		}
-		problems = append(problems, partPluginProblems(pluginPath, pluginFile, plan.scripts, names, bunScripts, bunModules, read)...)
+		problems = append(problems, partPluginProblems(root, pluginFile, plan.scripts, names, bunScripts, bunModules, read)...)
 	}
 	if len(problems) > 0 {
 		slices.SortStableFunc(problems, func(a, b ItemProblem) int { return strings.Compare(a.Item, b.Item) })

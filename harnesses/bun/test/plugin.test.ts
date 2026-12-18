@@ -692,10 +692,13 @@ describe("loadPlugin", () => {
       writeFileSync(path, text);
       return path;
     };
-    // A hook beside parts that is not enumerable, and a symbol key: a
-    // plugin without parts, as in earlier releases.
+    // A hook beside parts that is not enumerable: a plugin without parts,
+    // as in earlier releases.
     const hidden = write("hidden.ts", `export default Object.defineProperty({ parts: { a: () => ({}) } }, "onRunEnd", { value: () => [] });\n`);
-    const symbol = write("symbol.ts", `export default { parts: { a: () => ({}) }, [Symbol("x")]: 1, onRunEnd: () => [] };\n`);
+    // parts and a symbol key alone, which a test of the string keys alone
+    // would take for a plugin of parts: a plugin without parts and without
+    // hooks.
+    const symbol = write("symbol.ts", `export default { parts: { a: () => ({ onRunEnd: () => [] }) }, [Symbol("x")]: 1 };\n`);
     // A class instance with an own field parts and its hooks on its
     // prototype: a plugin without parts.
     const instance = write(
@@ -706,10 +709,12 @@ describe("loadPlugin", () => {
     // prototype: plugins of parts.
     const sole = write("sole.ts", `export default Object.defineProperty({}, "parts", { value: { a: () => ({ onRunEnd: () => [] }) } });\n`);
     const bare = write("bare.ts", `export default Object.assign(Object.create(null), { parts: { a: () => ({ onRunEnd: () => [] }) } });\n`);
-    for (const path of [hidden, symbol, instance]) {
+    for (const path of [hidden, instance]) {
       expect(declaration(await loadPlugin(path))).toEqual({ on_run_end: true });
       await expect(loadPlugin(path, "a")).rejects.toThrow(`${path} defines no parts, and the part "a" is selected`);
     }
+    expect(declaration(await loadPlugin(symbol))).toEqual({});
+    await expect(loadPlugin(symbol, "a")).rejects.toThrow(`${symbol} defines no parts, and the part "a" is selected`);
     for (const path of [sole, bare]) {
       await expect(loadPlugin(path)).rejects.toThrow(`${path} defines the parts a, and none is selected`);
       expect(declaration(await loadPlugin(path, "a"))).toEqual({ on_run_end: true });

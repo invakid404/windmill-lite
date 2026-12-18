@@ -53,14 +53,25 @@
 //   - part-refusals: connects on WL_BUNDLE, a bundle with parts, with no
 //     part, with an unknown part, with a part that is not a string, with
 //     the part ingest and a plugin option, with the part ingest and engine
-//     flags that set the part notify, and with the part notify and the
-//     module f/app/ctx.ts, which notify does not list; and on WL_PLAIN, a
-//     bundle without parts, with a part. It reports each HostError's code
-//     and message, and whether the plugin module loaded.
+//     flags that set the part notify, in each of the four spellings, and
+//     with the part notify and the module f/app/ctx.ts, which notify does
+//     not list; and on WL_PLAIN, a bundle without parts, with a part. It
+//     reports each HostError's code and message, and whether the plugin
+//     module loaded.
+//   - part-dirs: serves the part notify of WL_BUNDLE, a bundle with parts,
+//     and runs f/app/notify, four times in one process. First through
+//     options whose bundle is WL_BUNDLE at its first read and WL_PLAIN, a
+//     bundle without parts, at every later one; then from a copy of the
+//     bundle in another directory; then from a second copy of this SDK on
+//     WL_BUNDLE and from this one on the copy, at once. It reports how
+//     often the bundle option was read, each run's status, the first
+//     run's result, and what the plugin module recorded in the process.
 //
 // Environment: WL_ENGINE (the engine binary) and the scenario's variables.
 
-import { cpSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect, HostError } from "../../../../harnesses/bun/host/index.ts";
 
 const env = process.env;
@@ -265,10 +276,46 @@ switch (env.WL_SCENARIO) {
       number: await attemptWith(env.WL_BUNDLE!, { part: 5 }),
       plugin: await attemptWith(env.WL_BUNDLE!, { part: "ingest", plugin: {} }),
       plain: await attemptWith(env.WL_PLAIN!, { part: "ingest" }),
-      flags: await attemptWith(env.WL_BUNDLE!, { part: "ingest", engineFlags: ["-part", "notify"] }),
+      flags: [
+        await attemptWith(env.WL_BUNDLE!, { part: "ingest", engineFlags: ["-part", "notify"] }),
+        await attemptWith(env.WL_BUNDLE!, { part: "ingest", engineFlags: ["-part=notify"] }),
+        await attemptWith(env.WL_BUNDLE!, { part: "ingest", engineFlags: ["--part", "notify"] }),
+        await attemptWith(env.WL_BUNDLE!, { part: "ingest", engineFlags: ["--part=notify"] }),
+      ],
       module: await attemptWith(env.WL_BUNDLE!, { part: "notify", hostModules: { "f/app/ctx.ts": {} } }),
       loads: (globalThis as any).wlPluginLoads ?? [],
     };
+    break;
+  }
+  case "part-dirs": {
+    const engine = env.WL_ENGINE!;
+    const workdir = process.cwd();
+    const copy = mkdtempSync(join(tmpdir(), "wl-part-dirs-"));
+    cpSync(env.WL_BUNDLE!, copy, { recursive: true });
+    // Another instance of the SDK's module, as a second install gives.
+    const sdk2 = (await import("../../../../harnesses/bun/host/index.ts?copy")) as typeof import("../../../../harnesses/bun/host/index.ts");
+    let reads = 0;
+    const changing = {
+      engine,
+      workdir,
+      part: "notify",
+      get bundle() {
+        return reads++ === 0 ? env.WL_BUNDLE! : env.WL_PLAIN!;
+      },
+    };
+    const statuses: string[] = [];
+    const runOn = async (h: Host) => {
+      const r = await h.run("f/app/notify", {});
+      statuses.push(r.status);
+      await h.close();
+      return r.result;
+    };
+    const first = await runOn(await connect(changing));
+    await runOn(await connect({ engine, bundle: copy, workdir, part: "notify" }));
+    const both = await Promise.all([sdk2.connect({ engine, bundle: env.WL_BUNDLE!, workdir, part: "notify" }), connect({ engine, bundle: copy, workdir, part: "notify" })]);
+    for (const h of both) await runOn(h);
+    rmSync(copy, { recursive: true, force: true });
+    report = { reads, statuses, first, loads: (globalThis as any).wlPluginLoads ?? [] };
     break;
   }
   default:

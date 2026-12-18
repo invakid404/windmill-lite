@@ -506,9 +506,12 @@ function thrownText(e: unknown): string {
  * part stay loaded in the process. When either connect() serves a part, a
  * later one must serve the same part of the same bundle, with the same
  * plugin part; connect() calls that serve bundles without parts are not
- * bound. */
+ * bound. plugin is the load of the part's plugin part, which the first
+ * connect() that loads it starts and every later one takes, from any
+ * directory or copy of this SDK: the digest fixes the plugin's bytes, and
+ * the part's setup runs once in the process. */
 const SERVED = Symbol.for("windmill-lite.servedPart");
-type Served = { digest: string; part: string | null; pluginPart: string | null };
+type Served = { digest: string; part: string | null; pluginPart: string | null; plugin?: Promise<Plugin> };
 
 /** The refusal of a connect() that would serve want in a process that
  * serves had (SERVED), or undefined when it may. */
@@ -728,15 +731,15 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // diagnostic callback, does to its options afterwards.
   const part = o.part;
   const hostPlugin = o.plugin;
+  // The bundle directory, resolved once: the manifest, the bundle's plugin,
+  // the assets, the engine's flags and the runtime all read this one
+  // directory, whatever o.bundle or the working directory become.
+  const given = o.bundle;
+  const bundle: string = typeof given === "string" ? resolve(given) : given;
   const hostModules: [string, object][] = Object.entries(o.hostModules ?? {});
+  // The engine takes -part once, so engineFlags that set it again are its
+  // usage error; a value that reads like the flag is the other flag's.
   const engineFlags = [...(o.engineFlags ?? [])];
-  // The engine serves the part that the part option names, and that the
-  // host's hello names: engineFlags never sets it.
-  for (const flag of engineFlags) {
-    if (typeof flag === "string" && /^--?part(=|$)/.test(flag)) {
-      throw new HostError("options", `engineFlags sets the part (${JSON.stringify(flag.split("=")[0])}): give it as the part option`);
-    }
-  }
   const workdir = checkWorkdir(o.workdir);
   const collect = o.collect;
   const cooldown = collect?.cooldown ?? DEFAULT_COLLECT_COOLDOWN_MS;
@@ -811,7 +814,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   let files: Record<string, unknown>;
   let parts: Record<string, { host_modules?: unknown; plugin_part?: unknown }> | undefined;
   try {
-    manifest = await Bun.file(join(o.bundle, "manifest.json")).bytes();
+    manifest = await Bun.file(join(bundle, "manifest.json")).bytes();
     const m = JSON.parse(new TextDecoder().decode(manifest)) as {
       host_modules?: { key?: unknown }[] | null;
       plugin?: { key?: unknown; file?: unknown } | null;
@@ -867,7 +870,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // a plugin from the same path with other bytes, held or copied by another
   // connect(), is refused here. The engine checks the whole bundle before
   // the module is imported (below).
-  const plugin = bundled === undefined ? undefined : verifiedPlugin(o.bundle, bundled, files);
+  const plugin = bundled === undefined ? undefined : verifiedPlugin(bundle, bundled, files);
   held.release = plugin?.release;
   // From here on the part's modules and plugin are this process's.
   g[SERVED] ??= serving;
@@ -878,7 +881,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // step loads, as a spawned harness extracts them into its own (WR-50,
   // D10).
   try {
-    extractAssets(o.bundle, workdir);
+    extractAssets(bundle, workdir);
   } catch (e) {
     throw new HostError("assets", `cannot extract the bundle's assets: ${(e as Error).message}`);
   }
@@ -913,7 +916,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // the host command makes of it, so the check before a bundle's own plugin
   // runs gets the same flags.
   const hostFlags = [
-    ...["--bundle", o.bundle, "--workdir", workdir, "--kill-after", `${killAfter}ms`],
+    ...["--bundle", bundle, "--workdir", workdir, "--kill-after", `${killAfter}ms`],
     ...(part !== undefined ? ["-part", part] : []),
     ...(o.readCache ? ["-read-cache"] : []),
     ...(o.skipArgsFile ? ["-skip-args-file"] : []),
@@ -1136,7 +1139,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     child.on("exit", (code, signal) => resolve({ code, signal })),
   );
   const runtime = new Runtime({
-    bundleDir: o.bundle,
+    bundleDir: bundle,
     bundleDigest: digest,
     part,
     host: true,
@@ -1224,9 +1227,18 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     // failure does.
     let load: Promise<{ plugin: Plugin } | { failed: unknown } | { copyFailed: unknown }>;
     try {
-      const copy = pluginCopy(plugin);
+      // A plugin part loads once in the process, whichever connect()
+      // started it (SERVED); a plugin without parts, as before, once per
+      // copy that this SDK made.
+      const served = g[SERVED] as Served;
+      let shared = pluginPart === undefined ? undefined : served.plugin;
+      const copy = shared === undefined ? pluginCopy(plugin) : undefined;
       noteBundledPlugin();
-      load = loadPlugin(copy, pluginPart).then(
+      if (shared === undefined) {
+        shared = loadPlugin(copy!, pluginPart);
+        if (pluginPart !== undefined) served.plugin = shared;
+      }
+      load = shared.then(
         (p) => ({ plugin: p }),
         (failed: unknown) => ({ failed }),
       );

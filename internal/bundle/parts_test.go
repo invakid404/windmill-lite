@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -151,6 +152,15 @@ func TestParseManifestParts(t *testing.T) {
 		"a module twice by ID": {edit(func(m *Manifest) {
 			m.HostModules = append(m.HostModules, HostModuleEntry{Key: "f/a/other.ts", ID: "f/a/ctx"})
 		}), `it lists the host-provided module "f/a/other.ts" (f/a/ctx) twice`},
+		// The two modules' IDs swapped: notify's key would load ingest's
+		// copy. Both IDs are unique and both files are listed.
+		"the modules' IDs swapped": {edit(func(m *Manifest) {
+			m.HostModules[0].ID, m.HostModules[1].ID = m.HostModules[1].ID, m.HostModules[0].ID
+		}), `it lists the host-provided module "f/a/base.ts" with the ID "f/a/ctx", and its ID is "f/a/base"`},
+		"a module outside the folder with another ID": {edit(func(m *Manifest) {
+			m.HostModules = append(m.HostModules, HostModuleEntry{Key: "../lib/x.ts", ID: "outside/2/lib/x.ts"})
+			m.Files["scripts/bun/provided/outside/2/lib/x.ts.mjs"] = Digest(nil)
+		}), `it lists the host-provided module "../lib/x.ts" with the ID "outside/2/lib/x.ts", and its ID is "outside/1/lib/x.ts"`},
 		"a module that no part lists": {edit(func(m *Manifest) {
 			m.HostModules = append(m.HostModules, HostModuleEntry{Key: "f/a/extra.ts", ID: "f/a/extra"})
 			m.Files["scripts/bun/provided/f/a/extra.mjs"] = Digest(nil)
@@ -494,5 +504,63 @@ roots: [{flow: f/app/notify}, {script: f/app/direct}, {script: f/app/via}]
 `)
 	if _, err := Build(context.Background(), plain); err != nil {
 		t.Errorf("Build without parts: %v", err)
+	}
+}
+
+// TestBuildPartsRefusesPluginAliases refuses the host plugin's module
+// under another name: a symbolic link to it that the other part imports,
+// another that it lists as a host-provided module, and a hard link to it
+// that is a root script and that a script imports. Each is the module's
+// file, so its copy would run the plugin's top level in the other part.
+func TestBuildPartsRefusesPluginAliases(t *testing.T) {
+	bun := bunPath(t)
+	files := maps.Clone(partsFolder)
+	files["f/app/plugin.ts"] = partsFolder["f/app/plugin.ts"] + "export async function main() { return 1; }\n"
+	files["f/app/uselink.ts"] = "import plugin from \"./linked.ts\";\nexport async function main() { return typeof plugin; }\n"
+	files["f/app/usehard.ts"] = "import plugin from \"./hard.ts\";\nexport async function main() { return typeof plugin; }\n"
+	cfg := partsConfig(t, bun, files, `plugin: f/app/plugin.ts
+parts:
+  ingest:
+    roots: [{flow: f/app/ingest}]
+    host_modules: [f/app/scope.ts]
+    plugin_part: ingest
+  notify:
+    roots: [{flow: f/app/notify}, {script: f/app/uselink}, {script: f/app/usehard}, {script: f/app/hard}]
+    host_modules: [f/app/listed.ts]
+`)
+	app := filepath.Join(cfg.Folder, "f", "app")
+	for _, name := range []string{"linked.ts", "listed.ts"} {
+		if err := os.Symlink("plugin.ts", filepath.Join(app, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(app, "plugin.ts"), filepath.Join(app, "hard.ts")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Build(context.Background(), cfg)
+	var be *BuildError
+	if !errors.As(err, &be) {
+		t.Fatalf("Build: %v", err)
+	}
+	var got []string
+	for _, p := range be.Problems {
+		if p.Kind != ProblemPartPlugin {
+			t.Errorf("problem %+v", p)
+			continue
+		}
+		got = append(got, p.Item+": "+p.Message)
+	}
+	tail := " the host plugin's module f/app/plugin.ts: a part's processes load that module only as its plugin, so move what is shared into a module of its own"
+	want := []string{
+		"host module f/app/listed.ts: the bundle has parts, and this module is" + tail,
+		"script f/app/hard: the bundle has parts, and this script is" + tail,
+		"script f/app/usehard: the bundle has parts, and this script imports" + tail,
+		"script f/app/uselink: the bundle has parts, and this script imports" + tail,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %q\nwant %q", got, want)
+	}
+	if _, err := os.Stat(cfg.Out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused build wrote %s: %v", cfg.Out, err)
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -128,6 +130,11 @@ func (m *Manifest) checkParts(data []byte) error {
 	for i, h := range m.HostModules {
 		if _, dup := order[h.Key]; dup || ids[h.ID] {
 			return fmt.Errorf("it lists the host-provided module %q (%s) twice, by key or by ID", h.Key, h.ID)
+		}
+		// A part's processes register the copy of the ID under the key, so
+		// the ID is the key's own.
+		if want := hostModuleID(h.Key); h.ID != want {
+			return fmt.Errorf("it lists the host-provided module %q with the ID %q, and its ID is %q", h.Key, h.ID, want)
 		}
 		order[h.Key], ids[h.ID] = i, true
 	}
@@ -407,18 +414,48 @@ func partHostModuleProblems(parts map[string]*ir.Program, names map[string]strin
 	return problems
 }
 
+// hostModuleID is the ID that Build gives the host-provided module of key,
+// by which the bundle names its copy: OutsideID's for a file outside the
+// folder, else the Windmill path of the folder's script whose source file
+// key is, by the sync folder's rule (syncfolder.ScriptPath), which names
+// the scripts that Build reads.
+func hostModuleID(key string) string {
+	if strings.HasPrefix(key, "../") {
+		return OutsideID(key)
+	}
+	return syncfolder.ScriptPath(key)
+}
+
 // partPluginProblems refuses, in a bundle with parts, every use of the
 // host plugin's module other than as the plugin (ProblemPartPlugin): a
-// script of a part that is the module, and a script or a host-provided
-// module whose copy inlines it, directly or through other modules. Such a
-// copy would run the plugin's top level in every process that loads it,
-// whichever part of the plugin the process selects, or none. plugin is the
-// module's Windmill path, "" for a file outside the folder, and file its
-// path from the sync root. names gives how problems name a script.
-// scripts and hostModules give the Windmill paths that a Bun copy inlined
-// (Imports), by script ID and by module key; read gives the files that an
-// esbuild copy read (readInputs), by script ID or by "host module <key>".
-func partPluginProblems(plugin, file string, prog map[string]*ir.Script, names map[string]string, scripts, hostModules, read map[string][]string) []ItemProblem {
+// script of a part that is the module, a host-provided module that is it,
+// and a script or a host-provided module whose copy inlines it, directly
+// or through other modules. Such a copy would run the plugin's top level
+// in every process that loads it, whichever part of the plugin the process
+// selects, or none. Files are compared by their identity (os.SameFile), so
+// a symbolic or hard link to the module is the module. root is the sync
+// root and file the module's path from it. names gives how problems name a
+// script. scripts gives the files that a Bun script's copy inlined, by
+// script ID; hostModules a Bun host-provided module's own file and the
+// files that its copy inlined, by key; read the files that an esbuild copy
+// read (readInputs), by script ID or by "host module <key>". All are paths
+// from the sync root.
+func partPluginProblems(root, file string, prog map[string]*ir.Script, names map[string]string, scripts, hostModules, read map[string][]string) []ItemProblem {
+	plugin, err := os.Stat(filepath.Join(root, filepath.FromSlash(file)))
+	if err != nil {
+		// resolvePlugin has refused a plugin that is no file.
+		return nil
+	}
+	seen := map[string]bool{}
+	isPlugin := func(rel string) bool {
+		same, ok := seen[rel]
+		if !ok {
+			fi, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+			same = err == nil && os.SameFile(fi, plugin)
+			seen[rel] = same
+		}
+		return same
+	}
 	var problems []ItemProblem
 	add := func(item, why string) {
 		problems = append(problems, ItemProblem{item, Problem{ProblemPartPlugin,
@@ -426,26 +463,29 @@ func partPluginProblems(plugin, file string, prog map[string]*ir.Script, names m
 				": a part's processes load that module only as its plugin, so move what is shared into a module of its own"}})
 	}
 	for _, id := range slices.Sorted(maps.Keys(prog)) {
-		if s := prog[id]; plugin != "" && s.Kind == ir.PathScript && s.Path == plugin {
+		if s := prog[id]; s.Kind == ir.PathScript && s.File != "" && isPlugin(s.File) {
 			add(names[id], "this script is")
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(scripts)) {
-		if plugin != "" && slices.Contains(scripts[id], plugin) {
+		if slices.ContainsFunc(scripts[id], isPlugin) {
 			add(names[id], "this script imports")
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(hostModules)) {
-		if plugin != "" && slices.Contains(hostModules[key], plugin) {
+		switch files := hostModules[key]; {
+		case len(files) > 0 && isPlugin(files[0]):
+			add("host module "+key, "this module is")
+		case slices.ContainsFunc(files, isPlugin):
 			add("host module "+key, "this module imports")
 		}
 	}
 	for _, item := range slices.Sorted(maps.Keys(read)) {
-		if slices.Contains(read[item], path.Clean(file)) {
+		if slices.ContainsFunc(read[item], isPlugin) {
 			if n, ok := names[item]; ok {
 				item = n
 			}
-			add(item, "this copy imports")
+			add(item, "this copy includes")
 		}
 	}
 	return problems

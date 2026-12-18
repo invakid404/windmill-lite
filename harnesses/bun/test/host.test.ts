@@ -196,16 +196,12 @@ describe("connect with parts", () => {
     registry().delete(PARTS_MODULE);
   });
 
-  test("refuses engineFlags that set the part, in every spelling, before anything is published", () =>
+  test("passes engineFlags on to the engine, which takes the part once: a value that reads like the flag is another flag's", () =>
     unbound(async () => {
-      const dir = partsBundle();
-      for (const flags of [["-part", "b"], ["--part", "b"], ["-part=b"], ["--part=b"]]) {
-        expect(await connectIn(dir, { part: "a", engineFlags: flags, hostModules: { [PARTS_MODULE]: {} } })).toBe("options");
-      }
-      expect(registry().has(PARTS_MODULE)).toBe(false);
-      expect((globalThis as Record<symbol, unknown>)[SERVED]).toBeUndefined();
-      // Another flag whose name starts so is the engine's to judge.
-      expect(await connectIn(dir, { part: "a", engineFlags: ["-partial"] })).toBe("engine_start");
+      const plain = tempDir("wl-host-plain-");
+      writeFileSync(join(plain, "manifest.json"), JSON.stringify({ host_modules: [], files: {} }));
+      expect(await connectIn(plain, { engineFlags: ["-data", "-part"] })).toBe("engine_start");
+      expect(await connectIn(plain, { engineFlags: ["-variables", "--part=b"] })).toBe("engine_start");
     }), 20_000);
 
   test("refuses a host-provided module that the part does not list, before it registers any", () =>

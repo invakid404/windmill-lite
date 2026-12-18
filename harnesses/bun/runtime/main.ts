@@ -15,9 +15,10 @@
 // hello names the part. With --plugin-part, the plugin is a module of
 // parts, and the process calls that part's function alone; it must be the
 // plugin part that the manifest gives the part, checked before anything
-// is imported.
+// is imported. Without it, --plugin must not be the bundle's own plugin
+// module, which no part's process loads but as a plugin part.
 
-import { writeSync } from "node:fs";
+import { readFileSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { exitProcess } from "./context.ts";
@@ -65,7 +66,11 @@ try {
   fail(`cannot read the bundle manifest: ${(e as Error).message}`);
 }
 const bundleDigest = "sha256:" + new Bun.CryptoHasher("sha256").update(manifest).digest("hex");
-let manifestJSON: { parts?: Record<string, { plugin_part?: unknown } | null> | null };
+let manifestJSON: {
+  parts?: Record<string, { plugin_part?: unknown } | null> | null;
+  plugin?: { file?: unknown } | null;
+  files?: Record<string, unknown> | null;
+};
 try {
   manifestJSON = JSON.parse(new TextDecoder().decode(manifest));
 } catch (e) {
@@ -77,6 +82,25 @@ if (pluginPart !== undefined) {
   const named = entry?.plugin_part;
   if (named !== pluginPart) {
     fail(`--plugin-part ${pluginPart} is not the plugin part of the selected part${part === undefined ? "" : ` ${part}`}, which is ${typeof named === "string" && named !== "" ? named : "none"}`);
+  }
+}
+const ownPlugin = manifestJSON.plugin?.file;
+if (manifestJSON.parts != null && pluginPath !== undefined && pluginPart === undefined && typeof ownPlugin === "string") {
+  // A process that serves no plugin part never loads the bundle's own
+  // plugin module, under any path: its top level would run before the
+  // plugin of parts is refused. The same file, through a link or not, or
+  // a file of the same bytes, is that module.
+  let given, data;
+  try {
+    given = statSync(pluginPath);
+    data = readFileSync(pluginPath);
+  } catch (e) {
+    fail(`cannot check the host plugin ${pluginPath} against the bundle's own: ${(e as Error).message}`);
+  }
+  const own = statSync(join(bundleDir, ownPlugin), { throwIfNoEntry: false });
+  const digest = "sha256:" + new Bun.CryptoHasher("sha256").update(data).digest("hex");
+  if ((own !== undefined && own.dev === given.dev && own.ino === given.ino) || digest === manifestJSON.files?.[ownPlugin]) {
+    fail(`--plugin ${pluginPath} is the bundle's own host plugin, which the process loads only with --plugin-part`);
   }
 }
 

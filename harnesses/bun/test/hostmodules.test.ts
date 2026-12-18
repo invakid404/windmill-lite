@@ -4,7 +4,7 @@
 // (conformance/build/d12.json), whose runner registers copies the same way.
 
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COPY_EXPORTS, HOST_MODULES, registerHostModules } from "../runtime/runtime.ts";
@@ -121,5 +121,38 @@ test("the harness refuses a plugin part that is not the selected part's, before 
     expect(p.exitCode).toBe(4);
     expect(p.stderr.toString()).toContain(says);
   }
+  expect(existsSync(marker)).toBe(false);
+});
+
+test("the harness refuses the bundle's own plugin without a plugin part, under any path, before it imports it", () => {
+  const bundle = join(dir, "own-plugin-bundle");
+  const marker = join(dir, "own-plugin-marker");
+  const source = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "loaded");\nexport default { parts: { x: () => ({}) } };\n`;
+  mkdirSync(join(bundle, "plugins", "f", "app"), { recursive: true });
+  const own = join(bundle, "plugins", "f", "app", "plugin.mjs");
+  writeFileSync(own, source);
+  writeFileSync(
+    join(bundle, "manifest.json"),
+    JSON.stringify({
+      host_modules: [],
+      files: { "plugins/f/app/plugin.mjs": "sha256:" + new Bun.CryptoHasher("sha256").update(source).digest("hex") },
+      plugin: { key: "f/app/plugin.ts", file: "plugins/f/app/plugin.mjs" },
+      parts: { a: { host_modules: [], plugin_part: "x", deviations: [] }, b: { host_modules: [], deviations: [] } },
+    }),
+  );
+  const link = join(dir, "own-plugin-link.mjs");
+  symlinkSync(own, link);
+  const copy = join(dir, "own-plugin-copy.mjs");
+  writeFileSync(copy, source);
+  for (const plugin of [own, link, copy]) {
+    const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "runtime", "main.ts"), "--bundle", bundle, "--part", "b", "--plugin", plugin], { stderr: "pipe" });
+    expect(p.exitCode).toBe(4);
+    expect(p.stderr.toString()).toContain(`--plugin ${plugin} is the bundle's own host plugin, which the process loads only with --plugin-part`);
+  }
+  // A path that cannot be read is refused too: it cannot be checked.
+  const uncleaned = bundle + "/plugins/f/app/missing/../plugin.mjs";
+  const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "runtime", "main.ts"), "--bundle", bundle, "--part", "b", "--plugin", uncleaned], { stderr: "pipe" });
+  expect(p.exitCode).toBe(4);
+  expect(p.stderr.toString()).toContain(`cannot check the host plugin ${uncleaned} against the bundle's own`);
   expect(existsSync(marker)).toBe(false);
 });

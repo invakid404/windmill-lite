@@ -261,8 +261,9 @@ func TestHostPartRefusals(t *testing.T) {
 	dir := partsBundle(t, bun, partsContract)
 	plain := partsBundle(t, bun, "roots: [{flow: f/app/notify}]\n")
 	var report struct {
-		None, Unknown, Number, Plugin, Plain, Flags, Module hostRefusal
-		Loads                                               []string
+		None, Unknown, Number, Plugin, Plain, Module hostRefusal
+		Flags                                        []hostRefusal
+		Loads                                        []string
 	}
 	runPluginHost(t, bun, &report, "WL_SCENARIO=part-refusals", "WL_BUNDLE="+dir, "WL_PLAIN="+plain)
 	for name, c := range map[string]struct {
@@ -274,15 +275,75 @@ func TestHostPartRefusals(t *testing.T) {
 		"a number":        {report.Number, "part is the name of a part of the bundle"},
 		"a plugin option": {report.Plugin, "the part ingest uses the bundle's own host plugin, f/app/plugin.ts, and the plugin option gives another; give one of them"},
 		"no parts":        {report.Plain, `the part option is "ingest", and the bundle has no parts`},
-		"engine flags":    {report.Flags, `engineFlags sets the part ("-part"): give it as the part option`},
 		"another module":  {report.Module, `hostModules has the module "f/app/ctx.ts", which the part notify does not list; its modules are none`},
 	} {
 		if c.got.Code != "options" || c.got.Message != "windmill-lite: options: "+c.want {
 			t.Errorf("%s: %+v, want options %q", name, c.got, c.want)
 		}
 	}
+	// The engine takes the part once: engine flags that set it again fail
+	// its check of the bundle, before the plugin loads.
+	if len(report.Flags) != 4 {
+		t.Errorf("engine flags: %+v", report.Flags)
+	}
+	for i, got := range report.Flags {
+		if got.Code != "rejected" || !strings.Contains(got.Message, `invalid value "notify" for flag -part: the part is selected once`) {
+			t.Errorf("engine flags %d: %+v", i, got)
+		}
+	}
 	if len(report.Loads) != 0 {
 		t.Errorf("the plugin loaded: %v", report.Loads)
+	}
+}
+
+// TestHostPartFlagValue: a bundle without parts connects with engine
+// flags in which a value reads like -part, as -data's does in
+// "-data -part": the engine reads it as that flag's value.
+func TestHostPartFlagValue(t *testing.T) {
+	bun := bunForTest(t)
+	plain := partsBundle(t, bun, "roots: [{flow: f/app/notify}]\n")
+	var report struct {
+		Connected bool `json:"connected"`
+		hostRefusal
+	}
+	runPluginHost(t, bun, &report, "WL_SCENARIO=connect", "WL_BUNDLE="+plain, "WL_ENGINE_FLAGS=-data -part")
+	if !report.Connected {
+		t.Errorf("connect: %+v", report)
+	}
+}
+
+// TestHostPartDirs serves one part in one host process four times
+// (testdata/pluginhost/host.ts, part-dirs). connect() reads its bundle
+// option once, so options whose bundle changes after that read serve the
+// bundle read. A later connect() from a copy of the bundle in another
+// directory, from a second copy of the SDK, and two at once, take the
+// plugin part already loaded: its module and its function run once in the
+// process.
+func TestHostPartDirs(t *testing.T) {
+	bun := bunForTest(t)
+	dir := partsBundle(t, bun, partsContract)
+	plain := partsBundle(t, bun, "roots: [{flow: f/app/notify}]\n")
+	var report struct {
+		Reads    int      `json:"reads"`
+		Statuses []string `json:"statuses"`
+		First    struct {
+			Loads  []string `json:"loads"`
+			Around *string  `json:"around"`
+		} `json:"first"`
+		Loads []string `json:"loads"`
+	}
+	runPluginHost(t, bun, &report, "WL_SCENARIO=part-dirs", "WL_BUNDLE="+dir, "WL_PLAIN="+plain)
+	if report.Reads != 1 {
+		t.Errorf("the bundle option was read %d times", report.Reads)
+	}
+	if !slices.Equal(report.Statuses, []string{"success", "success", "success", "success"}) {
+		t.Errorf("statuses %v", report.Statuses)
+	}
+	if !slices.Equal(report.First.Loads, []string{"module", "push"}) || report.First.Around == nil || *report.First.Around != "push" {
+		t.Errorf("the first run: %+v", report.First)
+	}
+	if !slices.Equal(report.Loads, []string{"module", "push"}) {
+		t.Errorf("the plugin module and its part ran %v", report.Loads)
 	}
 }
 
@@ -373,11 +434,28 @@ func TestRunCommandParts(t *testing.T) {
 		{[]string{"f/app/ingest", "-part", "notify"}, `engine: no flow "f/app/ingest" in the program`},
 		{[]string{"f/app/none", "-part", "notify"}, `engine: no flow "f/app/none" in the program`},
 		{[]string{"f/app/probe", "-part", "notify", "-kind", "script"}, `engine: no script root "f/app/probe" in the program`},
+		{[]string{"f/app/notify", "-part", "notify", "-kind", "typo"}, `wl: run kind "typo" is neither flow nor script`},
+		{[]string{"f/app/notify", "-part", "notify", "-part", "ingest"}, `invalid value "ingest" for flag -part: the part is selected once`},
 	} {
 		code, out, errOut := runIt(append(c.flags, "-bun", wrapper)...)
 		if code == 0 || !strings.Contains(errOut, c.says) {
 			t.Errorf("%v: exit code %d, stdout %s, stderr %q; want it to say %q", c.flags, code, out, errOut, c.says)
 		}
+	}
+	// A check that fails, here because the archive does not extract into
+	// a directory that cannot be written, refuses the run, which Open
+	// could still extract into the data directory.
+	locked := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	was := checkDir
+	checkDir = func() (string, error) { return locked, nil }
+	code, out, errOut = runIt("f/app/ingest", "-part", "notify", "-bun", wrapper)
+	checkDir = was
+	if code == 0 || !strings.Contains(errOut, "permission denied") {
+		t.Errorf("a check that fails: exit code %d, stdout %s, stderr %q", code, out, errOut)
 	}
 	if data, err := os.ReadFile(starts); err == nil {
 		t.Errorf("the refused runs started harness processes: %q", data)

@@ -29,7 +29,7 @@ func runHost(args []string, stderr io.Writer) int {
 	killAfter := fs.Duration("kill-after", harness.DefaultKillAfter, "the watchdog's threshold of silence from the host; 0 disables it")
 	data := fs.String("data", "", "the data `directory` the runtime writes into (default: a temporary one, removed afterwards)")
 	digest := fs.String("digest", "", "the bundle `digest` the bundle must have")
-	part := fs.String("part", "", "the `part` of a bundle with parts that the host serves, which a bundle with parts needs (ADR 0014)")
+	part := partFlag(fs, "the `part` of a bundle with parts that the host serves, which a bundle with parts needs, given once (ADR 0014)")
 	variables := fs.String("variables", "", "a JSON `file` of host variables, keyed by path, as in a bundle's data/variables.json; secrets go here")
 	resources := fs.String("resources", "", "a JSON `file` of host resources, keyed by path, as in a bundle's data/resources.json")
 	pluginTimeout := fs.Duration("plugin-timeout", 0, "how long a host_call to the host's plugin waits for its reply (default 1m)")

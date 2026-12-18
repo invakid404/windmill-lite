@@ -38,7 +38,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	hello := fs.Duration("harness-hello-timeout", 0, "how long the engine waits for each harness process's hello, which comes once the bundle's host-provided modules and host plugin have loaded (default 10s)")
 	data := fs.String("data", "", "the data `directory` the runtime writes into (default: a temporary one, removed afterwards)")
 	digest := fs.String("digest", "", "the bundle `digest` the bundle must have")
-	part := fs.String("part", "", "the `part` of a bundle with parts to open, which a bundle with parts needs (ADR 0014)")
+	part := partFlag(fs, "the `part` of a bundle with parts to open, which a bundle with parts needs, given once (ADR 0014)")
 	variables := fs.String("variables", "", "a JSON `file` of host variables, keyed by path, as in a bundle's data/variables.json; secrets go here")
 	resources := fs.String("resources", "", "a JSON `file` of host resources, keyed by path, as in a bundle's data/resources.json")
 	trace := fs.Bool("trace", false, "print the run's steps and platform calls with the outcome")
@@ -107,9 +107,13 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	// Deferred first, so it runs after the runtime's Close.
 	defer closeStore()
 	opts.ResourceStore = resourceStore
-	// Open starts the part's plugin, so a target that is not one of the
-	// part's roots is refused before it; the run is then of the bundle
-	// checked, by its digest.
+	// Open starts the plugin, so a kind that the run would refuse is
+	// refused before it, with the run's error. So is a target that is not
+	// one of the part's roots; the run is then of the bundle checked, by
+	// its digest.
+	if *kind != "" && *kind != wl.KindFlow && *kind != wl.KindScript {
+		return fail(fmt.Errorf("wl: run kind %q is neither %s nor %s", *kind, wl.KindFlow, wl.KindScript))
+	}
 	if opts.Digest, err = checkPartTarget(*bundlePath, opts.Digest, *part, *kind, pos[0]); err != nil {
 		return fail(err)
 	}
@@ -334,6 +338,10 @@ func traceOf(tr *wl.Trace) *runTrace {
 	return out
 }
 
+// checkDir makes the directory into which checkPartTarget extracts an
+// archive. Tests replace it.
+var checkDir = func() (string, error) { return os.MkdirTemp("", "wl-check-") }
+
 // checkPartTarget refuses, for the part part of a bundle with parts, a run
 // of target that is not one of the part's roots, with the error that the
 // run would get (engine.ErrNoTarget), before wl.Open starts any process:
@@ -341,42 +349,45 @@ func traceOf(tr *wl.Trace) *runTrace {
 // It verifies the bundle at artifact, a directory or an archive, which it
 // extracts into a directory of its own and removes, and returns the
 // bundle's digest, for Open to require (Options.Digest), so that the
-// bundle run is the bundle checked. Without a part, and when the bundle
-// does not verify or the part does not fit it, it leaves the refusal to
-// Open and returns digest unchanged.
+// bundle run is the bundle checked. Any failure of the check refuses the
+// run, since the target is unchecked then. kind is a run's kind, which
+// the caller has checked. Without a part, it returns digest unchanged.
 func checkPartTarget(artifact, digest, part, kind, target string) (string, error) {
-	if part == "" || (kind != "" && kind != wl.KindFlow && kind != wl.KindScript) {
+	if part == "" {
 		return digest, nil
 	}
 	dir := artifact
 	var v *bundle.Verification
 	fi, err := os.Stat(artifact)
 	if err != nil {
-		return digest, nil
+		return "", err
 	}
 	if fi.IsDir() {
 		v, err = bundle.Verify(artifact, bundle.VerifyOptions{Digest: digest})
 	} else {
-		if dir, err = os.MkdirTemp("", "wl-check-"); err != nil {
+		if dir, err = checkDir(); err != nil {
 			return "", err
 		}
 		defer os.RemoveAll(dir)
 		v, err = bundle.Extract(artifact, dir, bundle.VerifyOptions{Digest: digest})
 	}
 	if err != nil {
-		return digest, nil
+		return "", err
 	}
 	file, _, err := v.Manifest.Program(part)
 	if err != nil {
-		return digest, nil
+		return "", err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
 	if err != nil {
-		return digest, nil
+		return "", err
 	}
 	var prog ir.Program
-	if json.Unmarshal(data, &prog) != nil || v.Manifest.CheckProgram(part, &prog) != nil {
-		return digest, nil
+	if err := json.Unmarshal(data, &prog); err != nil {
+		return "", fmt.Errorf("bundle: %s: %w", file, err)
+	}
+	if err := v.Manifest.CheckProgram(part, &prog); err != nil {
+		return "", err
 	}
 	if err := engine.CheckProgramTarget(&prog, part, target, kind == wl.KindScript); err != nil {
 		return "", err

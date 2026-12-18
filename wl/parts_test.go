@@ -357,9 +357,11 @@ func started(t *testing.T, starts string) int {
 
 // TestOpenPartRefusesBeforeStart: Open refuses, before it starts any
 // process, Options.Plugin that is the bundle's own plugin for a part that
-// uses none of it, by its path, a link to it or a copy of its bytes; and a
-// part whose program file holds another part's program, with the
-// manifest's digests made to match, so that the bundle verifies.
+// uses none of it: by its path, a path through a directory that does not
+// exist, which the harness would load clean, a link to it or a copy of its
+// bytes. It refuses one that it cannot read, and a part whose program
+// file holds another part's program, with the manifest's digests made to
+// match, so that the bundle verifies.
 func TestOpenPartRefusesBeforeStart(t *testing.T) {
 	bun := bunOrSkip(t)
 	out, runtimeDir := buildContractBundle(t, bun, partsFiles, partsContract)
@@ -377,7 +379,9 @@ func TestOpenPartRefusesBeforeStart(t *testing.T) {
 	if err := os.WriteFile(copied, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, plugin := range []string{own, link, copied} {
+	// Not filepath.Join, which would clean it.
+	uncleaned := out + "/plugins/f/app/missing/../plugin.mjs"
+	for _, plugin := range []string{own, uncleaned, link, copied} {
 		rt, err := Open(out, Options{Bun: wrapper, HarnessRuntime: runtimeDir, Part: "report", Plugin: plugin, Providers: map[string]Provider{"countRecords": countRecords}})
 		if err == nil {
 			rt.Close()
@@ -385,6 +389,14 @@ func TestOpenPartRefusesBeforeStart(t *testing.T) {
 		if err == nil || err.Error() != "wl: Options.Plugin is the bundle's own host plugin, f/app/plugin.ts, which the part report does not use: give a plugin of the host's own" {
 			t.Errorf("Options.Plugin %s: %v", plugin, err)
 		}
+	}
+	gone := filepath.Join(t.TempDir(), "gone.mjs")
+	rt, err := Open(out, Options{Bun: wrapper, HarnessRuntime: runtimeDir, Part: "report", Plugin: gone, Providers: map[string]Provider{"countRecords": countRecords}})
+	if err == nil {
+		rt.Close()
+	}
+	if want := "wl: Options.Plugin " + gone + " cannot be checked against the bundle's own host plugin, which the part report does not use: "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("Options.Plugin %s: %v", gone, err)
 	}
 
 	// The programs of ingest and notify swapped, and the manifest's
@@ -426,12 +438,47 @@ func TestOpenPartRefusesBeforeStart(t *testing.T) {
 	if _, err := bundle.Verify(swapped, bundle.VerifyOptions{}); err != nil {
 		t.Fatalf("the swapped bundle does not verify: %v", err)
 	}
-	rt, err := Open(swapped, Options{Bun: wrapper, HarnessRuntime: runtimeDir, Part: "ingest"})
+	rt, err = Open(swapped, Options{Bun: wrapper, HarnessRuntime: runtimeDir, Part: "ingest"})
 	if err == nil {
 		rt.Close()
 	}
 	if err == nil || err.Error() != "wl: bundle: parts/ingest/ir.json is not the program of the part ingest: its contract is not the part's" {
 		t.Errorf("a part with another part's program: %v", err)
+	}
+	if n := started(t, starts); n != 0 {
+		t.Errorf("the refused runtimes started %d harness processes", n)
+	}
+}
+
+// TestOpenPartRefusesRuntimeWithoutParts: a bundle with parts built for,
+// and opened with, a harness runtime whose capabilities.json does not
+// list parts, as one of an earlier release, is refused before any process
+// starts. Such a runtime would load every part's host-provided modules,
+// such as ingest's f/app/ctx.ts, in notify's process before its hello.
+func TestOpenPartRefusesRuntimeWithoutParts(t *testing.T) {
+	bun := bunOrSkip(t)
+	repo, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(t.TempDir(), "runtime")
+	if err := os.CopyFS(old, os.DirFS(filepath.Join(repo, "harnesses", "bun", "runtime"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(old, "capabilities.json")); err != nil {
+		t.Fatal(err)
+	}
+	out := buildContractBundleWith(t, bun, partsFiles, partsContract, old)
+	wrapper, starts := countingBun(t, bun)
+	for _, part := range []string{"ingest", "notify"} {
+		rt, err := Open(out, Options{Bun: wrapper, HarnessRuntime: old, Part: part})
+		if err == nil {
+			rt.Close()
+		}
+		want := "wl: the harness runtime " + old + " does not serve bundles with parts: its capabilities.json does not list parts; build the bundle with a harness runtime that does"
+		if err == nil || err.Error() != want {
+			t.Errorf("part %s: %v", part, err)
+		}
 	}
 	if n := started(t, starts); n != 0 {
 		t.Errorf("the refused runtimes started %d harness processes", n)

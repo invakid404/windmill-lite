@@ -945,6 +945,15 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		return nil, fmt.Errorf("wl: %w", err)
 	}
 	rt.prog = prog
+	if opts.Plugin != "" && opts.Host == nil {
+		// One absolute path, clean, which the check below reads and the
+		// harness loads, whatever the working directory becomes.
+		abs, err := filepath.Abs(opts.Plugin)
+		if err != nil {
+			return nil, fmt.Errorf("wl: Options.Plugin: %w", err)
+		}
+		opts.Plugin = abs
+	}
 	if part != nil && part.PluginPart == "" && rt.manifest.Plugin != nil && opts.Plugin != "" && opts.Host == nil {
 		// The part uses none of the bundle's plugin, so its processes never
 		// load that module, under any path: its top level would run before
@@ -1122,6 +1131,23 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	return rt, nil
 }
 
+// servesParts checks, before any process of a bundle with parts starts,
+// that the harness runtime serves parts: its capabilities.json, a JSON
+// array of strings, lists "parts". A runtime of an earlier release has no
+// such file. It would load every part's host-provided modules before its
+// hello, which the handshake refuses only then.
+func servesParts(runtimeDir string) error {
+	var caps []string
+	data, err := os.ReadFile(filepath.Join(runtimeDir, "capabilities.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &caps)
+	}
+	if err != nil || !slices.Contains(caps, "parts") {
+		return fmt.Errorf("wl: the harness runtime %s does not serve bundles with parts: its capabilities.json does not list parts; build the bundle with a harness runtime that does", runtimeDir)
+	}
+	return nil
+}
+
 // harness checks the harness runtime against the manifest and makes the
 // pool of Bun harness processes, in the runtime's module state.
 func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
@@ -1138,6 +1164,11 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 	}
 	if want := rt.manifest.HarnessRuntimes[string(ir.ClassBun)]; got != want {
 		return nil, fmt.Errorf("wl: the harness runtime %s has digest %s, and the bundle was built for %s", runtimeDir, got, want)
+	}
+	if rt.manifest.Parts != nil {
+		if err := servesParts(runtimeDir); err != nil {
+			return nil, err
+		}
 	}
 	bun := opts.Bun
 	if bun == "" {
@@ -1192,21 +1223,23 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 	return harness.NewPool(cfg)
 }
 
-// notBundlePlugin refuses Options.Plugin, file, when it is the bundle's own
-// host plugin, which the part part does not use: the same file, through
-// any link or other path, or a file with its bytes.
+// notBundlePlugin refuses Options.Plugin, file, an absolute and clean
+// path, when it is the bundle's own host plugin module, for a part that
+// uses none of it: the same file, through a link or not, or a file of the
+// same bytes. It also refuses a file that it cannot read, since it cannot
+// tell then which module the harness would load.
 func notBundlePlugin(file, dir string, m *bundle.Manifest, part string) error {
-	refuse := fmt.Errorf("wl: Options.Plugin is the bundle's own host plugin, %s, which the part %s does not use: give a plugin of the host's own", m.Plugin.Key, part)
 	given, err := os.Stat(file)
+	var data []byte
+	if err == nil {
+		data, err = os.ReadFile(file)
+	}
 	if err != nil {
-		// Loading it fails as it always did.
-		return nil
+		return fmt.Errorf("wl: Options.Plugin %s cannot be checked against the bundle's own host plugin, which the part %s does not use: %w", file, part, err)
 	}
-	if own, err := os.Stat(filepath.Join(dir, filepath.FromSlash(m.Plugin.File))); err == nil && os.SameFile(given, own) {
-		return refuse
-	}
-	if data, err := os.ReadFile(file); err == nil && bundle.Digest(data) == m.Files[m.Plugin.File] {
-		return refuse
+	own, err := os.Stat(filepath.Join(dir, filepath.FromSlash(m.Plugin.File)))
+	if err == nil && os.SameFile(given, own) || bundle.Digest(data) == m.Files[m.Plugin.File] {
+		return fmt.Errorf("wl: Options.Plugin is the bundle's own host plugin, %s, which the part %s does not use: give a plugin of the host's own", m.Plugin.Key, part)
 	}
 	return nil
 }

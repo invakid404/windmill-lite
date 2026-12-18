@@ -120,10 +120,12 @@ host-provided module copy and the plugin once, for all the parts together.
   or lists a module, that imports a host-provided module that the part
   does not list.
 - **The plugin's module is the plugin's alone.** The build refuses
-  (`part_plugin`) a script that is the module, and a script or
-  host-provided module whose copy imports it, directly or through other
-  modules. Such a copy would run the plugin's top level in the processes
-  of every part that loads it.
+  (`part_plugin`) a script or host-provided module that is the module,
+  and one whose copy imports it, directly or through other modules. Such
+  a copy would run the plugin's top level in the processes of every part
+  that loads it.
+- **Files, not names.** The build compares files by their identity, so a
+  symbolic or hard link to the plugin's module is the module.
 - **The plugin's own imports** of host-provided modules are checked when
   a process loads the plugin, as before.
 
@@ -138,6 +140,9 @@ verification cover every part's program and every file, as before.
   own fields, and that its parts agree with its contract, its plugin, its
   modules and its files. Each module is listed once, and the parts list
   exactly the bundle's modules.
+- **Each module's ID is its key's,** by the rule that the build names its
+  copy with. A part's processes load the copy of the ID that a key lists,
+  so two IDs swapped would load another part's module.
 - **Opening a part** checks, before any process starts, that the part's
   program is that part's: its contract and its roots are the part's. A
   program that another part's file holds verifies under the manifest's
@@ -193,15 +198,18 @@ A host selects a part wherever it opens a bundle:
 - **A bundle with parts** needs a selection, and a bundle without parts
   refuses one. An unknown part is refused with the bundle's parts named.
   In Go, each of these errors wraps `wl.ErrPart`.
-- **The part's program alone** reaches the engine. A host's run starts
-  only at one of the part's roots. A run of another part's root, or of a
-  flow that a root calls, is refused as a run of a path that names no
-  root, before anything of the run is prepared.
-- **Inside a run,** a flow that a root calls runs as before, and so does a
-  bundle without parts, whose program's flows a host can still run.
-- **The CLI's `run -part`** checks its target against the part's roots
-  before it starts any process, and then opens the bundle that it checked,
-  by its digest.
+- **The part's roots alone start.** The part's program reaches the
+  engine, and only the roots that the part lists may be started by a host
+  or dispatched by a step. Any other path is refused as one that names no
+  root, before anything of the run is prepared. A root that two parts
+  list is in both programs.
+- **Inside a run,** a flow that a root calls runs nested, as before. A
+  bundle without parts runs as before, and a host can still start any of
+  its program's flows.
+- **The CLI's `run -part`** checks the run's kind and its target against
+  the part's roots before it starts any process, and then opens the
+  bundle that it checked, by its digest. A check that fails refuses the
+  run.
 - **The result cache** keys of a bundle with parts hold the part, so a
   cache that two parts' runtimes share keeps their entries apart. The keys
   of a bundle without parts are unchanged.
@@ -211,22 +219,33 @@ A host selects a part wherever it opens a bundle:
   part's plugin part is refused.
 - **A part without a plugin part** takes the host's plugin. `Options.Plugin`
   that is the bundle's own plugin module, by its path, a link or a copy of
-  its bytes, is refused before any process starts.
+  its bytes, is refused before any process starts. `wl` makes the path
+  absolute once, checks that path and passes it on. A file that it cannot
+  read is refused too.
 - **A spawned harness** gets the part (`--part`), whose host-provided
   modules it registers, and the plugin part (`--plugin-part`), whose
-  function it calls. The plugin part must be the part's own in the
-  manifest, checked before anything is imported.
+  function it calls. Before anything is imported, the plugin part must be
+  the part's own in the manifest. Without one, `--plugin` must not be the
+  bundle's own plugin module.
+- **The harness runtime serves parts.** For a bundle with parts, `wl`
+  checks that the runtime's `capabilities.json` lists `parts` before it
+  starts any process. A runtime of an earlier release has no such file.
 - **The handshake binds the part.** A harness's `hello`, and a host's,
   names the part that it loaded. The engine refuses one that names
-  another part, or none, as a harness runtime of an earlier release does.
+  another part, or none.
+- **The engine takes the part once.** A second `-part`, such as one among
+  the host SDK's `engineFlags` after its `part` option, is a usage error.
 - **A host-mode process serves one part of one bundle.** Its first
   `connect()` binds the process to the bundle's digest, the part and the
   plugin part, or to bundles without parts. Every copy of the SDK in the
   process shares the binding, and a later `connect()` that differs is
   refused.
-- **The host-mode SDK** reads its part-related options once. The engine's
-  flags cannot set the part, and `hostModules` holds only the part's own
-  modules.
+- **A plugin part loads once per process.** A later `connect()` to the
+  same part takes the plugin that the binding holds, from any directory or
+  copy of the SDK: the digest fixes its bytes, so its setup runs once.
+- **The host-mode SDK** reads its bundle directory and its part-related
+  options once, before it awaits anything. `hostModules` holds only the
+  part's own modules.
 
 ### Compatibility
 
@@ -246,12 +265,15 @@ as before, and a host that selects no part sees no change.
   only once its function has run. So a provider that both
   `Options.Providers` and the plugin part give, or that neither gives, is
   refused after the part's setup, as for a plugin without parts.
-- **An earlier harness runtime** is refused at its handshake, after it has
-  loaded the bundle's modules and the plugin's top level. No run reaches
-  it.
+- **An earlier harness runtime** is refused before it starts, by its
+  missing capability. One started anyway, outside `wl`, loads every
+  part's host-provided modules, and the plugin module when it gets
+  `--plugin`, before its hello, which the engine refuses.
 - **A plugin module's top level** runs in every process that loads it, so
   setup with effects moves into the part functions.
 - **Each part's deviations** are its own: `wl`'s `BuildInfo` gives the
   part's, and the manifest's top-level deviations cover every part.
-- **Another part's roots** are, to a part's runtime, paths that its program
-  does not hold, also when a step dispatches one.
+- **Another part's roots** cannot be started or dispatched by a part's
+  runtime, unless the part lists them too. A flow that another part lists
+  as a root can still run nested in this part's run, when one of this
+  part's roots calls it.

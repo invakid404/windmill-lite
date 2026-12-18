@@ -126,7 +126,8 @@ checks fails:
    bundle without parts (`ErrPart`, [Parts](#parts)). The part's program
    is that part's.
 4. For a bundle with steps, `opts.HarnessRuntime` is the harness runtime
-   that the bundle was built for.
+   that the bundle was built for. For a bundle with parts, the runtime
+   serves parts ([Parts](#parts)).
 5. `opts.Providers` has every [provider](../docs/glossary.md#provider)
    that the [host contract](../docs/glossary.md#host-contract) names
    (`ErrMissingProvider`). A [host plugin](../docs/glossary.md#host-plugin)'s
@@ -1263,22 +1264,28 @@ defer rt.Close()
 
 - **The part's program alone.** `Open` checks that the program is the
   part's, by its contract and its roots, before any process starts.
-- **Its roots alone.** A run starts only at one of the part's roots. A run
-  of another part's root, or of a flow that a root calls, fails as a run
-  of a path that names no root, before anything of the run starts. Inside
-  a run, the flows that a root calls run as before.
+- **Its roots alone.** A run starts only at one of the roots that the part
+  lists. Any other path fails as one that names no root, before anything
+  of the run starts. Inside a run, the flows that a root calls run nested,
+  as before.
 - **Its cached results.** The result cache's keys hold the part, so a
   `Results` store that two parts' runtimes share keeps their entries
   apart. One part's runtimes share theirs.
 - **Its processes** register the part's host-provided modules alone, and
   call the plugin's function of the part's plugin part alone. Another
   part's hooks, providers, `around` wrappers and setup never run in them.
-  Each process's handshake names the part, and a harness runtime that
-  names none, as one of an earlier release does, is refused.
+  Each process's handshake names the part, and the engine refuses one
+  that names another part or none.
+- **Its harness runtime.** Before any process starts, `Open` checks that
+  the runtime's `capabilities.json` lists `parts`. A runtime of an earlier
+  release, which lacks it, would load every part's host-provided modules.
 - **`Options.Plugin`** is refused beside the part's plugin part. A part
   without a plugin part takes it, as a bundle without a plugin does,
   unless it is the bundle's own plugin module, by its path, a link or a
   copy. That is refused before any process starts.
+- **One path.** `Open` makes `Options.Plugin` absolute and clean once,
+  checks that path, and passes it to the harness. A plugin file that it
+  cannot read, for that check, is refused.
 - **A bundle without parts** refuses `Options.Part`, and opens and runs as
   before.
 
@@ -1495,7 +1502,8 @@ build helper's dependencies, and skip without them unless
 | `bundledplugin_test.go` | A bundle's own plugin. Its `around` wrapper and the step share a host-provided module in 16 concurrent runs (`TestBundledPluginSharesHostModule`), and a bundle with no step starts processes for it (`TestBundledPluginWithoutSteps`). `Open` refuses it with `Options.Plugin` and in `fresh` (`TestOpenRefusesTwoPlugins`), and refuses a manifest that names a module outside the bundle (`TestOpenRefusesUnverifiedPlugin`). A `fetch` wrapper it installs at load reaches an ordinary step and not a native one (`TestPluginFetchWrapperOrder`) | Yes |
 | `parts_test.go` | `TestOpenParts`: each part of a bundle of three runs its root with its own providers, `around` wrapper, `onRunEnd` and host-provided module. Its plugin setup, a `fetch` wrapper and a module that it imports, run in its processes alone. A part without a plugin part never loads the plugin module. A run of another part's root is refused as one of an unknown path. | Yes |
 | `parts_test.go`, the refusals | `TestOpenPartRefusals`: every refusal of `Options.Part`, and the checks per part. They are `Options.Plugin` beside a plugin part, providers in both places or in neither, a plugin part that the module does not define, and a plugin of parts without a part. A part without a plugin runs a step in `fresh` mode. | Yes |
-| `parts_test.go`, before any start | `TestOpenPartRefusesBeforeStart`: `Options.Plugin` that is the bundle's own plugin, by path, link or copy, for a part without a plugin part; and a part whose file holds another part's program, under matching digests. Neither starts a harness process. | Yes |
+| `parts_test.go`, before any start | `TestOpenPartRefusesBeforeStart`, for a part without a plugin part: `Options.Plugin` that is the bundle's own plugin, by path, a path through a missing directory, link or copy, and one that cannot be read. Also a part whose file holds another part's program, under matching digests. None starts a harness process. | Yes |
+| `parts_test.go`, an earlier runtime | `TestOpenPartRefusesRuntimeWithoutParts`: a bundle with parts built for, and opened with, a harness runtime without `capabilities.json` is refused, and starts no process. | Yes |
 | `parts_test.go`, recycling | `TestOpenPartsRecycle`: a process that the pool recycles is replaced by one of the same part, with its plugin part and modules. | Yes |
 | `parts_test.go`, roots and cache | `TestPartRootsAndCache`: a flow that a part's root calls runs inside that root's run, and is refused as a run of its own; a bundle without parts runs it. A result cache that two parts share keeps their entries apart. | Yes |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. In 16 concurrent runs, each step reads the value that the plugin's `around` wrapper put into a host-provided module for its run, made with the entry's path alias, `define` and asset (`TestBundledCodebasePluginSharesHostModule`) | Yes |
