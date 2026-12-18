@@ -181,7 +181,8 @@ YAML or JSON file that lists the [roots](#root), the
 [provided sites](#provided-site) and the
 [host-provided modules](#host-provided-module)
 ([IR and loader ADR](design/0002-ir-and-loader.md#host-contract-and-mandatory-host-provided-call-sites)).
-Without a host contract, every flow and script of the folder is a root.
+Without a host contract, every flow and script of the folder is a root. A
+host contract can instead list them in named [parts](#part).
 
 ### host mode
 
@@ -200,6 +201,9 @@ the plugin is the `plugin` option of the host's `connect()`. Otherwise,
 `wl`'s `Options.Plugin` names its module, which every `warm` harness
 process loads. A bundle may also carry its own, which the host contract's
 `plugin` field names and both load when neither option gives a plugin.
+
+A bundle's plugin module can define a part of the plugin for each
+[part](#part), and a process loads its own part's alone.
 
 ### host-provided module
 
@@ -262,6 +266,17 @@ An unmodified image of Windmill Community Edition at the
 [pinned version](#pinned-version), which public CI runs to record the
 behaviour that windmill-lite must match
 ([differential testing ADR](design/0011-differential-testing.md)).
+
+### part
+
+A named piece of a bundle that one [host](#host) opens: its own
+[roots](#root), [provided sites](#provided-site) and
+[host-provided modules](#host-provided-module), and one part of the
+bundle's [host plugin](#host-plugin), or none. The
+[host contract](#host-contract) declares the parts, and each compiles as a
+[program](#program) of its own. A process of the part runs the part's roots
+and loads the part's setup alone
+([parts ADR](design/0014-parts.md)).
 
 ### pinned run
 

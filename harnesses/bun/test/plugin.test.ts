@@ -4,9 +4,12 @@
 // (host mode) run conformance/plugins/hooks.yaml through the real harness.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { decodeAll, encode, FrameReader, frame, Raw } from "../runtime/frame.ts";
-import { declaration, dispatch, HostCallFailure, type Plugin, replyText, type SpawnedPlugin } from "../runtime/plugin.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { declaration, dispatch, HostCallFailure, loadPlugin, type Plugin, replyText, type SpawnedPlugin } from "../runtime/plugin.ts";
 import { Runtime } from "../runtime/runtime.ts";
 
 const site = { path: "m:a", flow: "f/x", module: "a", script: "f/x/a" };
@@ -626,5 +629,122 @@ describe("the runtime", () => {
     expect(reply?.error?.code).toBe("plugin_error");
     expect(reply?.error?.message).toContain("observer down");
     failing.runtime.onClose();
+  });
+});
+
+describe("loadPlugin", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wl-plugin-parts-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const g = globalThis as Record<string, unknown>;
+  // A module of the parts a and b: its top level, and each part's function,
+  // count their runs in globalThis.
+  const partsModule = (name: string) => {
+    const path = join(dir, name);
+    writeFileSync(
+      path,
+      `const g = globalThis;\ng.wlTop = (g.wlTop ?? 0) + 1;\n` +
+        `export default { parts: {\n` +
+        `  a: async () => { g.wlA = (g.wlA ?? 0) + 1; return { providers: { p: () => ({ result: 1 }) } }; },\n` +
+        `  b: () => { g.wlB = (g.wlB ?? 0) + 1; return { onRunEnd: () => [] }; },\n` +
+        `  c: 1,\n` +
+        `  d: () => null,\n` +
+        `} };\n`,
+    );
+    return path;
+  };
+
+  test("of a plugin of parts, runs the selected part's function alone, once, and returns its plugin", async () => {
+    const path = partsModule("parts.ts");
+    try {
+      const first = await loadPlugin(path, "a");
+      expect(declaration(first)).toEqual({ providers: ["p"] });
+      // A second load, as a host's second connect(), makes no new plugin.
+      expect(await loadPlugin(path, "a")).toBe(first);
+      expect([g.wlTop, g.wlA, g.wlB]).toEqual([1, 1, undefined]);
+    } finally {
+      delete g.wlTop;
+      delete g.wlA;
+    }
+  });
+
+  test("refuses a part that the plugin does not define, none for a plugin of parts, and a part for a plugin without parts, naming the parts", async () => {
+    const path = partsModule("refusals.ts");
+    const plain = join(dir, "plain.ts");
+    writeFileSync(plain, `export default { onRunEnd: () => [], parts: { a: () => ({}) } };\n`);
+    try {
+      await expect(loadPlugin(path)).rejects.toThrow(`${path} defines the parts a, b, c, d, and none is selected`);
+      await expect(loadPlugin(path, "x")).rejects.toThrow(`${path} defines no part "x"; its parts are a, b, c, d`);
+      await expect(loadPlugin(path, "c")).rejects.toThrow(`${path}: parts.c is not a function`);
+      await expect(loadPlugin(path, "d")).rejects.toThrow(`${path}: the part d returned no plugin`);
+      expect([g.wlA, g.wlB]).toEqual([undefined, undefined]);
+      // A plugin with hooks beside a member named parts is a plugin
+      // without parts, as before.
+      expect(declaration(await loadPlugin(plain))).toEqual({ on_run_end: true });
+      await expect(loadPlugin(plain, "a")).rejects.toThrow(`${plain} defines no parts, and the part "a" is selected`);
+    } finally {
+      delete g.wlTop;
+    }
+  });
+
+  test("takes only a plain object whose one own key is parts as a plugin of parts", async () => {
+    const write = (name: string, text: string) => {
+      const path = join(dir, name);
+      writeFileSync(path, text);
+      return path;
+    };
+    // A hook beside parts that is not enumerable: a plugin without parts,
+    // as in earlier releases.
+    const hidden = write("hidden.ts", `export default Object.defineProperty({ parts: { a: () => ({}) } }, "onRunEnd", { value: () => [] });\n`);
+    // parts and a symbol key alone, which a test of the string keys alone
+    // would take for a plugin of parts: a plugin without parts and without
+    // hooks.
+    const symbol = write("symbol.ts", `export default { parts: { a: () => ({ onRunEnd: () => [] }) }, [Symbol("x")]: 1 };\n`);
+    // A class instance with an own field parts and its hooks on its
+    // prototype: a plugin without parts.
+    const instance = write(
+      "instance.ts",
+      `class P { parts = { a: () => ({}) }; onRunEnd() { return []; } }\nexport default new P();\n`,
+    );
+    // A sole parts key that is not enumerable, and one of an object of no
+    // prototype: plugins of parts.
+    const sole = write("sole.ts", `export default Object.defineProperty({}, "parts", { value: { a: () => ({ onRunEnd: () => [] }) } });\n`);
+    const bare = write("bare.ts", `export default Object.assign(Object.create(null), { parts: { a: () => ({ onRunEnd: () => [] }) } });\n`);
+    for (const path of [hidden, instance]) {
+      expect(declaration(await loadPlugin(path))).toEqual({ on_run_end: true });
+      await expect(loadPlugin(path, "a")).rejects.toThrow(`${path} defines no parts, and the part "a" is selected`);
+    }
+    expect(declaration(await loadPlugin(symbol))).toEqual({});
+    await expect(loadPlugin(symbol, "a")).rejects.toThrow(`${symbol} defines no parts, and the part "a" is selected`);
+    for (const path of [sole, bare]) {
+      await expect(loadPlugin(path)).rejects.toThrow(`${path} defines the parts a, and none is selected`);
+      expect(declaration(await loadPlugin(path, "a"))).toEqual({ on_run_end: true });
+    }
+  });
+
+  test("runs a part's function once for loads that overlap, reading the parts once", async () => {
+    const path = join(dir, "overlap.ts");
+    writeFileSync(
+      path,
+      `const g = globalThis;\n` +
+        `export default { get parts() { g.wlReads = (g.wlReads ?? 0) + 1; return { a: async () => { g.wlCalls = (g.wlCalls ?? 0) + 1; await g.wlGate; return { onRunEnd: () => [] }; } }; } };\n`,
+    );
+    let open!: () => void;
+    g.wlGate = new Promise<void>((resolve) => (open = resolve));
+    try {
+      const first = loadPlugin(path, "a");
+      const second = loadPlugin(path, "a");
+      // Both loads wait on the one call, which the gate holds.
+      await Bun.sleep(20);
+      expect([g.wlReads, g.wlCalls]).toEqual([1, 1]);
+      open();
+      const [a, b] = await Promise.all([first, second]);
+      expect(a).toBe(b);
+      expect(declaration(a)).toEqual({ on_run_end: true });
+      expect([g.wlReads, g.wlCalls]).toEqual([1, 1]);
+    } finally {
+      delete g.wlGate;
+      delete g.wlReads;
+      delete g.wlCalls;
+    }
   });
 });

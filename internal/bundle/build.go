@@ -71,7 +71,10 @@ type Result struct {
 	// Digest is the bundle digest: the Digest of manifest.json.
 	Digest   string
 	Manifest *Manifest
-	Program  *ir.Program
+	// Program is the compiled program of a bundle without parts; Parts
+	// holds instead each part's program, by part name (ADR 0014).
+	Program *ir.Program
+	Parts   map[string]*ir.Program
 	// Warnings are the folder's and the Bun build's diagnostics.
 	Warnings []string
 }
@@ -131,11 +134,11 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 			return nil, err
 		}
 	}
-	prog, err := ir.Compile(folder, contract, ir.Options{Strict: cfg.Strict})
+	plan, err := compilePlan(folder, contract, ir.Options{Strict: cfg.Strict})
 	if err != nil {
 		return nil, err
 	}
-	res.Program = prog
+	res.Program, res.Parts = plan.program, plan.parts
 	data, secrets, err := readData(folder)
 	if err != nil {
 		return nil, err
@@ -155,7 +158,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	var hosts []HostModule
 	var viaEsbuild []EsbuildHostModule
 	listedCodebase := map[string]string{} // Windmill path → key, of listed codebase scripts
-	for _, key := range prog.Contract.HostModules {
+	for _, key := range plan.hostModules {
 		p, ok := byFile[key]
 		if !ok {
 			// A file of a codebase entry outside the folder, which its
@@ -202,7 +205,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	// (cplugin).
 	var plugin *BunPlugin
 	var cplugin *codebasePlugin
-	if key := prog.Contract.Plugin; key != "" {
+	if key := plan.plugin; key != "" {
 		var p *ItemProblem
 		if plugin, cplugin, p = resolvePlugin(root, key, scripts, byFile, folder.Config.Codebases); p != nil {
 			problems = append(problems, *p)
@@ -212,8 +215,8 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	for p, s := range scripts {
 		files[p] = s.File
 	}
-	ids := make([]string, 0, len(prog.Scripts))
-	for id := range prog.Scripts {
+	ids := make([]string, 0, len(plan.scripts))
+	for id := range plan.scripts {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
@@ -221,7 +224,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	var codebase []CodebaseScript
 	names := map[string]string{} // script id → how problems name it
 	for _, id := range ids {
-		s := prog.Scripts[id]
+		s := plan.scripts[id]
 		names[id] = ScriptItem(s)
 		if s.Bundling == ir.BundlingCodebase {
 			// esbuild bundles it with its entry's settings.
@@ -362,7 +365,50 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		if meta == nil {
 			continue
 		}
-		problems = append(problems, scriptProblems(names[id], prog.Scripts[id], meta, listed)...)
+		problems = append(problems, scriptProblems(names[id], plan.scripts[id], meta, listed)...)
+	}
+	problems = append(problems, partHostModuleProblems(plan.parts, names, func(id string) *ScriptMeta {
+		if meta := bres.Scripts[id]; meta != nil {
+			return meta
+		}
+		return cres.Scripts[id]
+	}, byKey)...)
+	if plan.parts != nil && (plugin != nil || cplugin != nil) {
+		// A bundle with parts keeps its plugin's module to the plugin.
+		var pluginFile string
+		switch {
+		case plugin != nil:
+			pluginFile = plugin.File
+		case cplugin.Path != "":
+			pluginFile = scripts[cplugin.Path].File
+		default:
+			pluginFile = cplugin.Key
+		}
+		// A Bun copy's Imports are Windmill paths; their files are the
+		// scripts'.
+		filesOf := func(out, imports []string) []string {
+			for _, p := range imports {
+				if f, ok := files[p]; ok {
+					out = append(out, f)
+				}
+			}
+			return out
+		}
+		bunScripts, bunModules, read := map[string][]string{}, map[string][]string{}, map[string][]string{}
+		for id, meta := range bres.Scripts {
+			bunScripts[id] = filesOf(nil, meta.Imports)
+		}
+		for _, m := range hosts {
+			// The module's own file first.
+			bunModules[m.Key] = filesOf([]string{m.File}, bres.HostModules[m.ID].Imports)
+		}
+		for id, meta := range cres.Scripts {
+			read[id] = readInputs(meta.Metafile)
+		}
+		for key, files := range ores.Read {
+			read["host module "+key] = files
+		}
+		problems = append(problems, partPluginProblems(root, pluginFile, plan.scripts, names, bunScripts, bunModules, read)...)
 	}
 	if len(problems) > 0 {
 		slices.SortStableFunc(problems, func(a, b ItemProblem) int { return strings.Compare(a.Item, b.Item) })
@@ -454,13 +500,16 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, err
 	}
 
-	// ir.json, data/, then the manifest, last.
-	irJSON, err := prog.MarshalIndent()
-	if err != nil {
-		return nil, err
-	}
-	if err := writeFile(filepath.Join(stage, "ir.json"), irJSON); err != nil {
-		return nil, err
+	// The programs, ir.json or each part's, data/, then the manifest,
+	// last.
+	for file, prog := range plan.programs() {
+		irJSON, err := prog.MarshalIndent()
+		if err != nil {
+			return nil, err
+		}
+		if err := writeFile(filepath.Join(stage, filepath.FromSlash(file)), irJSON); err != nil {
+			return nil, err
+		}
 	}
 	for name, v := range data {
 		if err := writeJSON(filepath.Join(stage, "data", name), v); err != nil {
@@ -490,8 +539,8 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 		ModuleState:          cfg.ModuleState,
 		SharedCode:           cfg.SharedCode,
 		NoArgsFileReader:     noReader,
-		Deviations:           manifestDeviations(prog.Deviations, cfg.ModuleState, cfg.SharedCode),
-		Contract:             prog.Contract,
+		Deviations:           manifestDeviations(plan.deviations, cfg.ModuleState, cfg.SharedCode),
+		Contract:             plan.contract,
 		HostModules:          []HostModuleEntry{},
 		HarnessRuntimes:      map[string]string{string(ir.ClassBun): runtime},
 		Sources:              sources,
@@ -518,6 +567,7 @@ func Build(ctx context.Context, cfg Config) (*Result, error) {
 	for _, id := range ores.Order {
 		m.HostModules = append(m.HostModules, HostModuleEntry{Key: ores.HostModules[id].Key, ID: id})
 	}
+	m.Parts = plan.manifestParts(m.HostModules, cfg.ModuleState, cfg.SharedCode)
 	manifest, err := m.Canonical()
 	if err != nil {
 		return nil, err

@@ -282,6 +282,17 @@ const (
 	// export names are its exports object's properties, known only when it
 	// runs, so a shim cannot take them by name (ADR 0001 §5a).
 	ProblemHostModuleCommonJS = "host_module_commonjs"
+	// ProblemPartHostModule: a part of the bundle (ADR 0014) reaches a
+	// script, or lists a host-provided module, that imports a host-provided
+	// module that the part does not list. The build makes one copy of each
+	// script and module, in which every module that any part lists is a
+	// shim, and a part's processes register only the part's modules.
+	ProblemPartHostModule = "part_host_module"
+	// ProblemPartPlugin: in a bundle with parts (ADR 0014), a script is the
+	// host plugin's module, or a script or host-provided module imports it.
+	// Its copy would run the plugin's top level in a process of every part
+	// that loads it, outside the selection of plugin parts.
+	ProblemPartPlugin = "part_plugin"
 )
 
 // ItemProblem is a Problem of one script or host-provided module.

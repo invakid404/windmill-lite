@@ -267,25 +267,41 @@ shape with `bundle` ([Errors and refusals](#errors-and-refusals)):
    (`workdir_not_writable`), and already this process's working directory,
    once both are resolved without symbolic links (`workdir_mismatch`).
    Then it checks the fields of the `collect` option (`options`).
-2. It reads the bundle's manifest (`bundle`). For a bundle with a plugin
-   of its own, it refuses the `plugin` option (`options`). It checks the
-   bundle's plugin (`bundle`): a key, a module of `plugins/` that the
-   manifest lists, reached through no symbolic link, with the manifest's
-   digest.
+2. It reads the bundle's manifest (`bundle`), from the `bundle` directory
+   that it resolved once, before it awaited anything: every later step
+   reads that directory. For a bundle with a plugin of its own, or a part
+   that uses it, it refuses the `plugin` option (`options`).
+   - **A bundle with [parts](../../docs/glossary.md#part).** It takes the
+     `part` option's modules and plugin part
+     ([Plugins of parts](#plugins-of-parts)). It refuses a missing or
+     unknown part, a module of `hostModules` that the part does not list,
+     and a part that differs from what the process serves (`options`).
+   - **The bundle's plugin.** It checks the bundle's plugin (`bundle`): a
+     key, a module of `plugins/` that the manifest lists, reached through
+     no symbolic link, with the manifest's digest.
    - **Other bytes from the same path** are refused while another
      `connect` in progress holds that path, or once this process has copied
      a plugin from it (`bundle`). An attempt that fails before its copy
      gives the path back when no other attempt holds it.
 3. It registers the host's instances of the bundle's
    [host-provided modules](../../docs/glossary.md#host-provided-module)
-   (`hostModules`), before any step loads. It writes a diagnostic for a
-   key that the bundle does not list, and for a listed module that the host
-   left out: a step that imports it fails when it loads.
+   (`hostModules`), or of the part's, before any step loads. It writes a
+   diagnostic for a key that the bundle does not list, and for a listed
+   module that the host left out: a step that imports it fails when it
+   loads. Of a bundle with parts, step 2 has refused a key that the part
+   does not list.
+   - **Values are read last.** `connect` reads the modules' values, and
+     calls a getter, only once step 2 has checked the bundle's plugin and
+     bound the process, which stays bound if a getter throws. Of a bundle
+     without parts it reads them as `Object.entries` does. Of a bundle with
+     parts it checks the keys first, so a lazy module that the part does
+     not list, or that this process may not serve, never loads.
 4. It extracts the bundle's codebase assets into `workdir` (`assets`).
 5. It starts the engine as `<engine> host --bundle <bundle> --workdir
-   <workdir> --kill-after <ms>ms`, then `-read-cache`, `-skip-args-file`,
-   `-result-polls-for-all-jobs`, a `-foreign-windmill` flag for each
-   origin, the `-remote-windmill` flags of `remoteWindmill`, and
+   <workdir> --kill-after <ms>ms`, then `-part` and, for a bundle with
+   parts, `-host-parts`, then `-read-cache`,
+   `-skip-args-file`, `-result-polls-for-all-jobs`, a `-foreign-windmill`
+   flag for each origin, the `-remote-windmill` flags of `remoteWindmill`, and
    `engineFlags`, as the options ask (`engine_start`). The
    [`host` command](../../cmd/windmill-lite/README.md#host) describes
    those flags. For a bundle with a plugin of its own, it first runs the
@@ -322,11 +338,12 @@ sees them.
 |---|---|---|---|
 | `engine` | `string` | Required | The path of the `windmill-lite` engine binary |
 | `bundle` | `string` | Required | The bundle directory, which the engine and this process both load. Give an absolute path: from version 0.2.0 on, `connect()` fails on a relative one. |
+| `part` | `string` | None | The part of a bundle with parts that this host serves ([Plugins of parts](#plugins-of-parts)). A bundle with parts needs it, and a bundle without parts refuses it. A process serves one part of one bundle. |
 | `workdir` | `string` | Required | A writable directory that is already this process's working directory. The assets go there, and the engine writes each step's `args.json` there. |
 | `engineArgs` | `string[]` | `[]` | Arguments before the engine's `host` command |
-| `engineFlags` | `string[]` | `[]` | Flags after the `host` command's own, such as `-variables`, `-resources` or `-cpuprofile` |
+| `engineFlags` | `string[]` | `[]` | Flags after the `host` command's own, such as `-variables`, `-resources` or `-cpuprofile`. The engine reads them. It takes `-part` once, so flags that set the part again fail its check of the bundle (`rejected`): give the `part` option. |
 | `hostModules` | `Record<string, object>` | None | The host's instances of the bundle's host-provided modules, by the keys that the host contract gives them |
-| `plugin` | `Plugin` | None, or the bundle's own | The host's plugin ([Host plugins](#host-plugins)). Leave it out for a bundle built with a plugin of its own, which `connect()` then loads; it refuses both with `HostError` `options`. |
+| `plugin` | `Plugin` | None, or the bundle's own, or the part's plugin part | The host's plugin ([Host plugins](#host-plugins)). Leave it out for a bundle built with a plugin of its own, or a part that uses it, which `connect()` then loads; it refuses both with `HostError` `options`. |
 | `watchdog` | `{ killAfter: number }` | `{ killAfter: 30000 }` | The engine kills this process when no frame has come from it for `killAfter` ms. `0` turns the watchdog off. |
 | `readCache` | `boolean` | `false` | Each run keeps the answer of its first read of a host's or bundle's resource or variable, the plugin's `resource` and `variable` hooks included, and answers its later reads of that path from it. An error is not kept, and a variable that a step updates and a stored state are read again ([the read cache](../../internal/platform/README.md#the-read-cache)). Windmill reads them for each job, so this is a named deviation of the [equivalence contract](../../docs/design/0001-equivalence-contract.md#5-named-deviations). |
 | `resourceStore` | `{ kind: "memory" }` or `{ kind: "redis"; url: string; prefix?: string; allowEviction?: boolean }` | `{ kind: "memory" }` | The store of the resources that steps write through the job API, such as the stock client's state ([The resource store](#the-resource-store)). Available from version 0.4.0. |
@@ -727,6 +744,8 @@ the rules of each hook.
   a plugin, even one that fails to load, other bytes from its path are
   refused, and an unchanged file keeps its module: restart the host for a
   release.
+- **Of a bundle with parts,** a process loads the part of the bundle's
+  plugin that its part uses ([Plugins of parts](#plugins-of-parts)).
 - **A codebase plugin.** The plugin may be a codebase script, or a file of
   a codebase entry outside the folder, which esbuild bundles with its
   entry's settings, path alias, `define` and assets included
@@ -917,6 +936,77 @@ resource that it still holds after that resource's run ended.
   one line to the process's standard error. In a spawned harness, a
   `heldAge` that is not a function refuses the plugin.
 
+### Plugins of parts
+
+A bundle with [parts](../../docs/glossary.md#part) can have one plugin
+module, which defines a part of the plugin for each part that uses one
+([parts ADR](../../docs/design/0014-parts.md)). The module's default
+export, or its export `plugin`, is a `PluginParts`: a plain object whose
+one own key is `parts`. It maps each part's name to a function that
+returns that part's `Plugin`, at once or as a promise:
+
+```ts
+import type { PluginParts } from "windmill-lite/bun";
+
+const shared = { onRunEnd: () => [] };
+
+export default {
+  parts: {
+    // Runs in the processes of the part ingest alone.
+    ingest: async () => {
+      // A module that wraps globalThis.fetch when it loads.
+      await import("./ingest_setup.ts");
+      return { ...shared, providers: { fetchRecords: () => ({ result: [] }) } };
+    },
+    notify: () => shared,
+  },
+} satisfies PluginParts;
+```
+
+The host contract names the module in `plugin`, and each part names its
+plugin part in `plugin_part`
+([internal/ir](../../internal/ir/README.md#parts)).
+
+- **One part per process.** A spawned harness, or a host's `connect()`,
+  calls the function of its runtime's plugin part alone, once, where it
+  loads a plugin without parts. No other part's function runs in the
+  process. A second `connect()` gets the same plugin back, also while the
+  first one loads it.
+- **Setup goes in the function.** The module's top level runs in every
+  process that loads the plugin. Put a part's setup in its function: a
+  `fetch` wrapper, an `import()` of a module with load-time effects, or a
+  client that it opens.
+- **A part without a plugin part.** Its processes never load the module,
+  and a host may give its own `plugin` option.
+- **A host serves one part.** `connect({ part })` registers the part's
+  host-provided modules and loads its plugin part. `hostModules` holds
+  only modules that the part lists.
+- **The process is bound.** The first `connect()` binds the process to the
+  bundle's digest, the part and its plugin part, or to bundles without
+  parts. Every copy of the SDK in the process shares the binding. A later
+  `connect()` that differs is refused (`options`): connect it from another
+  process.
+- **The plugin part loads once.** The binding holds the load of the
+  part's plugin. A later `connect()` to the same part takes it, from any
+  directory with the same bundle or any copy of the SDK, also while the
+  first one loads it. The module's top level and the part's function run
+  once in the process.
+- **The handshake names the part.** The host's `hello`, and a spawned
+  harness's, names its part, and the engine refuses one that names
+  another part or none (`bundle_mismatch`).
+- **Providers.** A plugin part's providers are known once its function has
+  run, so the engine checks the part's providers after the part's setup,
+  as for a plugin without parts.
+- **Refusals.** A plugin of parts fails to load with no part selected,
+  or with a part that it does not define; both errors name its parts. It
+  also fails with a part that is not a function or that returns no
+  plugin. A plugin without parts fails with a part selected.
+- **Compatibility.** Only a plain object, of `Object.prototype` or of no
+  prototype, whose one own key by `Reflect.ownKeys` is `parts` is a plugin
+  of parts. An object with a hook beside `parts`, enumerable or not, or
+  with a symbol key, and a class instance are plugins without parts, as
+  before.
+
 ## Errors and refusals
 
 `connect()` and `run()` reject with a `HostError` for the causes in the
@@ -936,7 +1026,10 @@ error that has no `code`:
 | `workdir_not_writable` | `connect`, or the engine | `workdir` is not a directory that this process can write. | Pass a writable directory. |
 | `workdir_mismatch` | `connect`, or the engine | `workdir` is not the process's working directory. | `process.chdir(workdir)` before `connect`, or pass `process.cwd()`. |
 | `options` | `connect` | The `collect` option has an `rss` that is not above 0 (missing, 0, negative or `NaN`), a `cooldown` or a `quiet` that is negative, `NaN` or infinite, or a `policy` other than `"idle"` and `"heartbeat"`. The `rss` check compares values and does not test the type, so a numeric string such as `"1"` passes it; pass a number, as the type says. `cooldown` and `quiet` must be finite numbers, so a string is refused. | Fix the option. The message names the rule that failed. |
-| `options` | `connect` | The bundle has a host plugin of its own, and the `plugin` option gives another. | Leave the option out, or build the bundle without the contract's `plugin`. |
+| `options` | `connect` | The bundle has a host plugin of its own, or the part uses the bundle's plugin, and the `plugin` option gives another. | Leave the option out, or build the bundle without the contract's `plugin`. |
+| `options` | `connect` | The `part` option is missing for a bundle with parts, or names no part of the bundle; the message names the bundle's parts. Or it is not a string, or is given for a bundle without parts. | Name one of the bundle's parts, or none for a bundle without parts. |
+| `options` | `connect` | This process serves another part, a part of another bundle or with another plugin part, or bundles without parts. The message names both. | Serve it from another process. |
+| `options` | `connect` | `hostModules` has a module that the part does not list. | Give the part's own modules alone. |
 | `bundle` | `connect` | The bundle's `manifest.json` does not read. Or the bundle's own host plugin is not a module of `plugins/` that the manifest lists, does not have the manifest's digest, fails the engine's check, cannot be copied, does not load or has a wrong shape. | Pass the bundle directory, as an absolute path. Rebuild the bundle, or fix the plugin, whose message the error carries. |
 | `assets` | `connect` | The bundle's assets do not extract into `workdir`. | Check the directory's space and permissions. |
 | `engine_start` | `connect` | The engine binary does not start, for the check of a bundle with its own plugin or for the host command. | Check `engine`'s path and its execute permission. |
@@ -944,7 +1037,7 @@ error that has no `code`:
 | `runtime_mismatch` | The engine | The host does not run on Bun 1.4.3. | Run the host on Bun 1.4.3. |
 | `engine_refused` | The engine | The bundle does not open: another engine version built it, or it does not verify. Or a file that `engineFlags` names does not open. | Build the bundle with this engine. The message gives the reason. |
 | `plugin_mismatch` | The engine | The plugin's declaration has a malformed or ambiguous selector, or lacks a provider that the host contract names. | Fix the plugin. The message names the selector or provider. |
-| `bundle_mismatch` | The engine | The bundle that the host loaded is not the engine's. | Pass the same directory as `bundle`. |
+| `bundle_mismatch` | The engine | The bundle that the host loaded is not the engine's, or the host serves another part than the engine. | Pass the same directory as `bundle`, and the part as the `part` option. |
 | `pid_mismatch` | The engine | The host that greets the engine is not its parent process. | Start the engine through `connect`. |
 | `proto_mismatch`, `harness_mismatch` | The engine | The SDK speaks another protocol, or is no host. | Take the SDK and the engine from the same release. |
 | `rejected` | `connect` | The connection ended before a welcome, without a code. Or, for a bundle with its own plugin, the engine's check exited with a status other than 0 and 1, such as a usage error in `engineFlags`. | Read the engine's stderr. |
@@ -989,9 +1082,10 @@ This part is for contributors who change the runtime or the SDK.
 | `runtime/context.ts` | The per-invocation context: the environment, fetch and log views, the timer fence, child-process wrapping, the process-level error handlers, the `process.exit` interception, the registry and the process scope |
 | `runtime/wrapper.ts` | Windmill's wrapper rules: binding, `Date` hydration, the result and the error's serialisation |
 | `runtime/native.ts` | The native boundary mode: a realm for each invocation, the boundary between it and the web APIs, the preamble, imports and the embedded client, binding, the result, the error shapes and a stack's source line |
-| `runtime/plugin.ts` | Host plugins: the `Plugin` type, its declaration, the answer to each `host_call`, and `loadPlugin` |
+| `runtime/plugin.ts` | Host plugins: the `Plugin` and `PluginParts` types, its declaration, the answer to each `host_call`, and `loadPlugin`, which calls a plugin part's function |
 | `runtime/frame.ts` | The codec and the send queue: canonical envelopes, the decoding rules and error codes of the Go side, the frame reader, part streams, and the order of messages about one invocation |
 | `runtime/version.ts` | The harness version and `versionsPair` |
+| `runtime/capabilities.json` | What this runtime serves beside the protocol: `parts`, bundles with parts. `wl` checks it before it starts a process of a bundle with parts |
 | `host/index.ts` | The Bun host SDK: `connect`, `checkWorkdir`, `HostError`, `HOST_MODULES` and the types |
 | `host/testing.ts` | The test entry |
 | `test/*.test.ts`, `test/caseplugin.ts`, `test/heartbeatengine.ts`, `test/typecheck/` | The tests ([Tests](#tests)) and the type check ([Type check](#type-check)). `test/heartbeatengine.ts` stands in for the engine in the collect trigger's tests and the run deadlines' test. It welcomes the host with a heartbeat of `WL_TEST_HEARTBEAT_MS` ms, and answers each run at once, once a file exists, or after it has sent an invocation of a step. It can also answer with the run frame's deadlines, or with a canceled run's cause. |
@@ -1005,8 +1099,21 @@ two, in `test/typecheck` and `test/typecheck/oldest`.
 The engine starts a harness (`internal/harness`'s `BunCommand`) as:
 
 ```sh
-bun harnesses/bun/runtime/main.ts --bundle <bundle dir> [--plugin <module>] [--umask <octal>] [--process-only]
+bun harnesses/bun/runtime/main.ts --bundle <bundle dir> [--plugin <module>] [--part <name>] [--plugin-part <name>] [--umask <octal>] [--process-only]
 ```
+
+Of a bundle with parts, `--part` names the runtime's part, whose
+host-provided modules the harness registers alone, and `--plugin-part`
+names the part of the `--plugin` module whose function it calls
+([Plugins of parts](#plugins-of-parts)). A bundle with parts needs
+`--part`, and a bundle without parts refuses it.
+
+Before it imports anything, the harness checks the plugin. With
+`--plugin-part`, the plugin part must be the one that the manifest gives
+the part. Without it, for a bundle with parts, `--plugin` must not be the
+bundle's own plugin module: the same file, through a link or not, or a
+file of its bytes. Its hello names the part, and the engine refuses a
+hello that names another part or none.
 
 With `--umask`, such as `--umask 0022`, the harness sets that umask before
 it reads the bundle, so the files that it and its steps create get it.
@@ -1896,7 +2003,7 @@ cd harnesses/bun && bun test
 
 | File | What it checks |
 |---|---|
-| `test/frames.test.ts` | The codec, against the golden frames that the Go tests write, `conformance/protocol/frames.json`. An empty or null `foreign_windmill_origins` or `process_only_env` decodes as none, and so does a false or null `process_only` capability; a wrong type of either is refused |
+| `test/frames.test.ts` | The codec, against the golden frames that the Go tests write, `conformance/protocol/frames.json`, a hello that names its part among them. An empty or null `foreign_windmill_origins` or `process_only_env` decodes as none, and so does a false or null `process_only` capability; a wrong type of either is refused |
 | `test/wrapper.test.ts` | The wrapper's rules |
 | `test/native.test.ts` | The native boundary mode: the build's native form, the realm's globals, the fetch user agent, settlement, the error shapes and which are generated. Also the boundary for every listed class, untracked counts, a pending entrypoint that nothing can settle, and the preamble's names and variants. |
 | `test/fit.test.ts` | How a warning's message is cut to fit `max_message` |
@@ -1908,11 +2015,14 @@ cd harnesses/bun && bun test
 | `test/processonly.cases.ts` | Process-only variables (`hideProcessOnly`), run by `test/processonly.test.ts`. Without names, the view and the `Worker` constructors are unchanged. With them, every path hides a name that the invocation has no value of its own for, its own value, write and delete read as usual, and outside every invocation the process's value answers. A web `Worker` started in an invocation without `env` gets its view, also through the prototype's `constructor`, a `worker_threads` one no process-only value, and one given `env` keeps it |
 | `test/fence.test.ts` | The settle-time fence: timers and `refresh()`, the fetch view and the evidence that ends a transfer, the log view, the `Bun.env` write trap, children's environment, and their process groups |
 | `test/plugin.test.ts` | Host plugins: the declaration, its trace detail, each hook's answer, the `unknown_hook` and `plugin_error` refusals, and the answer in the run's scope. What `onRunEnd` may return, values outside a `RunEnd`, an answer read and serialised once, a reply over `max_message`, and `run_done`'s answer in a run's outcome. A run's data as `wl.run.data` until `run_released`: two runs of one id apart, a continuation's late read, and the end of the connection. `heldAge` in health reports, and its failures |
+| `test/plugin.test.ts`, plugins of parts | `loadPlugin` calls the selected part's function alone, once, also for loads that overlap. It refuses a part that the plugin does not define, one that is not a function or returns no plugin, no part for a plugin of parts, and a part for a plugin without parts. A hidden hook, a symbol key or a class instance makes a plugin without parts |
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. |
 | `test/host.test.ts`, the engine's flags and environment | `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` and `remoteWindmill` pass, and whether its `WL_REDIS_URL` and `WL_REMOTE_WINDMILL_TOKEN` are set and equal the expected values. The URL, with its variable unset and set in the test, and the token reach the engine's environment, never its arguments. The flags keep the values that `connect()` checked, and a `remoteWindmill` that is not usable is refused with `options`, without its value. |
+| `test/host.test.ts`, connect with parts | `connect()` on manifests of parts: flag-like engine flag values pass on, and another part's module is refused before any registers. A lazy module is read only after the plugin's check, for a part that lists it, in a process that may serve it, and a getter that throws leaves the process bound. A Proxy's module is the one its property read gives. The process is bound to its first part, bundle and plugin part, or to bundles without parts. |
 | `test/host.test.ts`, a plugin's `heldAge` | A bundle's host plugin whose `heldAge` is an accessor that throws connects, and the accessor never runs: host mode does not read it. |
 | `test/host.test.ts`, the collect trigger | Hosts that `test/heartbeatengine.ts` welcomes, mostly with a 10 ms heartbeat, with a stand-in for `Bun.gc`. The tests check the mark, the cooldown, the counters, failed collections and the `options` refusals. For the default policy, `"idle"`, they check its waits for runs, steps and the quiet period, and how `close()` and an engine exit clear its timer. They also check `"heartbeat"`, the recycle triggers left as they are, and when the heartbeat observer runs. |
-| `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the view that a copy exports as `windmill-lite.exports` as its one export, whose reads follow a binding that the module reassigns. A copy that exports that name beside others is registered by its namespace |
+| `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the view that a copy exports as `windmill-lite.exports` as its one export, whose reads follow a binding that the module reassigns. A copy that exports that name beside others is registered by its namespace. Of a bundle with parts, the part's modules alone, and no other part's loads; a missing, unknown or superfluous part is refused |
+| `test/hostmodules.test.ts`, the plugin part | `runtime/main.ts` refuses, before it imports the plugin, a `--plugin-part` that is not the selected part's in the manifest. Without one, it refuses the bundle's own plugin, by path, link or copy, and a path that it cannot read |
 | `test/load.test.ts` | How a step module is evaluated: the caller's context at an ES module's top level, its static imports and a CommonJS module, after a top-level `await`, `import()`'s namespace, one evaluation, and a failure's own error |
 | `test/testing.test.ts` | The test entry against the runtime: timers by kind, the process scope and its control, sequential, nested and concurrent steps, a returned thenable, the invocation query, a throw, other async-context stores, and the step API |
 | `test/build.test.ts` | The build helper's scans and parse |

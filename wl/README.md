@@ -43,10 +43,10 @@ The `windmill-lite run` and `windmill-lite host` commands
 
 The engine version of your program is `wl.Version()`. It is the version
 of the module `github.com/invakid404/windmill-lite` in the program's build
-information, such as `v0.11.1` when your `go.mod` requires that version.
+information, such as `v0.12.0` when your `go.mod` requires that version.
 Build the bundle with the engine of the same version: the release's
 `windmill-lite` binary, or the command that
-`go install github.com/invakid404/windmill-lite/cmd/windmill-lite@v0.11.1`
+`go install github.com/invakid404/windmill-lite/cmd/windmill-lite@v0.12.0`
 installs. Go fetches the module from 0.8.1 on: in earlier versions, a file
 name that Go refuses in a module zip makes `go get` and `go install` fail
 ([File names that Go refuses](../conformance/README.md#file-names-that-go-refuses)).
@@ -59,7 +59,7 @@ name that Go refuses in a module zip makes `go get` and `go install` fail
    This example uses the synthetic [fixture](../docs/glossary.md#fixture) of
    [Quick start](../README.md#quick-start), built to `fixture.wlb`.
 2. Add the module to your program:
-   `go get github.com/invakid404/windmill-lite@v0.11.1`.
+   `go get github.com/invakid404/windmill-lite@v0.12.0`.
 3. Open the bundle, run its flow `f/app/main`, and print the outcome:
 
 ```go
@@ -122,14 +122,29 @@ checks fails:
    extracts an archive into the data directory.
 2. This engine version built the bundle (`ErrEngineVersion`), and its
    compiled program is of the version that this engine reads.
-3. For a bundle with steps, `opts.HarnessRuntime` is the harness runtime
-   that the bundle was built for.
-4. `opts.Providers` has every [provider](../docs/glossary.md#provider)
+3. `opts.Part` selects a part of a bundle with parts, and is empty for a
+   bundle without parts (`ErrPart`, [Parts](#parts)). The part's program
+   is that part's.
+4. For a bundle with steps, `opts.HarnessRuntime` is the harness runtime
+   that the bundle was built for. For a bundle with parts, the runtime
+   serves parts ([Parts](#parts)).
+5. `opts.Providers` has every [provider](../docs/glossary.md#provider)
    that the [host contract](../docs/glossary.md#host-contract) names
    (`ErrMissingProvider`). A [host plugin](../docs/glossary.md#host-plugin)'s
    providers count too.
-5. The engine runs every feature that the bundle's flows use
+6. The engine runs every feature that the bundle's flows use
    (`ErrUnsupported`).
+
+**An open bundle does not change.** `Open` verifies the bundle and the
+harness runtime once, when it opens them.
+
+- Harness processes that start later, at a first step or in place of one
+  that ended, load the files that are there then.
+- So a directory bundle and the harness runtime tree must not change while
+  a runtime has them open. Deploy each release to a new directory, or as
+  an archive, which `Open` extracts into the data directory.
+- A file changed in place can run code that no check saw. In a bundle with
+  parts, that can be another part's modules or the bundle's plugin.
 
 Harness processes start on the first step, and a bundle with no step
 starts none. In `warm` mode, `Open` starts them earlier in two cases:
@@ -155,6 +170,7 @@ The zero value of each field is its default.
 | `DataDir` | The directory that the runtime writes into: an extracted archive, the object store (`objects/`) and the harness processes' working directories | A temporary directory, which `Close` removes | To keep the object store after `Close` |
 | `ModuleState` | The [module state](../docs/glossary.md#module-state): `ModuleStateWarm` or `ModuleStateFresh` | The bundle's | To run the bundle in the other module state |
 | `Digest` | The digest that the bundle must have | None | To open only one exact bundle |
+| `Part` | The [part](../docs/glossary.md#part) of a bundle with parts that the runtime opens: its roots, providers, host-provided modules and plugin part alone ([Parts](#parts)) | None | For every bundle with parts, which needs it; a bundle without parts refuses it |
 | `EngineVersion` | The runtime's engine version, which must be the version that built the bundle | `Version()` | When the program's build information does not carry the engine version, such as a build that links its own version in |
 | `Resources`, `Variables` | The host's resources and variables. They replace the bundle's at the same paths. | The bundle's `data/` | To give secrets, which a bundle never holds, and values that differ by deployment |
 | `Results` | The store of the results of steps that have a `cache_ttl` (a `ResultCache`) | One in memory for each runtime | To share cached results between runtimes |
@@ -163,7 +179,7 @@ The zero value of each field is its default.
 | `ExpressionSlots` | The number of evaluation slots of the expression engine | `min(GOMAXPROCS, 8)` | To change how many expressions can evaluate at once |
 | `QuickJSOnly` | Turns off the engine's Go evaluator of templates, arithmetic, comparisons and predicates over JSON values. Every expression that the shortcuts and the member paths do not answer then runs in QuickJS-ng. Nothing observable changes. | Off | To compare the two evaluators, or to rule the Go evaluator out when a result looks wrong |
 | `Providers` | The named providers of the bundle's [provided sites](../docs/glossary.md#provided-site) | None | When the host contract names providers ([Providers](#providers)) |
-| `Plugin` | The path of a [host plugin](../docs/glossary.md#host-plugin) module, which every `warm` harness process loads | None, or the bundle's own plugin | To give [hooks](../docs/glossary.md#hook) in TypeScript ([Host plugins](#host-plugins)) |
+| `Plugin` | The path of a [host plugin](../docs/glossary.md#host-plugin) module, which every `warm` harness process loads | None, or the bundle's own plugin; of a bundle with parts, the part's plugin part, if any | To give [hooks](../docs/glossary.md#hook) in TypeScript ([Host plugins](#host-plugins)) |
 | `PluginTimeout` | How long each call to the host plugin waits for its reply | `DefaultPluginTimeout`, 60 s | To change that bound |
 | `Pool` | The pool of `warm` harness processes: its size, cap, lag threshold, recycle timeout, recycle triggers, bound on live processes, warm start and pinned runs ([The harness pool](#the-harness-pool)) | One process, no cap, started on the first step or earlier for a host plugin | To run CPU-bound steps beside others, to replace processes that grow, to start processes before the first run, or to keep each run on one process |
 | `Limits` | `Bytes`: a total of bytes that every run's reservations share ([Budgets](#budgets)) | None | To bound what all runs' steps reserve together |
@@ -1082,6 +1098,7 @@ as a missing `HarnessRuntime` or one of another digest.
 | Error | Where | What it means | What to do |
 |---|---|---|---|
 | `ErrEngineVersion` | `Open` | Another engine version built the bundle. | Build the bundle with the engine of your `wl` version ([What you need](#what-you-need)). |
+| `ErrPart` | `Open` | `Options.Part` names no part of the bundle, names none of a bundle with parts, or names one of a bundle without parts. The error names the bundle's parts. | Select one of the bundle's parts, or none for a bundle without parts. |
 | `ErrUnsupported` | `Open` | A flow uses a feature that the engine does not run yet. The error names it. | Change the flow, or run it on Windmill. |
 | `ErrMissingProvider` (`missing_provider`) | `Open` | The host contract names a provider that neither `Options.Providers` nor the host plugin has. | Register the provider. |
 | `ErrClosed` | `Run` | `Close` has begun. | Open a new runtime. |
@@ -1120,8 +1137,9 @@ that error.
 | `HarnessRuntimes` | The digests of the harness runtimes that the bundle was built for, by harness class |
 | `ModuleState` | The module state in effect |
 | `SharedCode` | Whether the steps run the bundle's shared code: the bundle has it, and the steps run `warm` ([shared module code ADR](../docs/design/0013-shared-module-code.md)). A run's trace records it too (`Trace.SharedCode`). |
-| `Contract` | The host contract that the bundle was built with, as JSON |
-| `Deviations` | The deviations in effect: the manifest's, with those of the module state in effect |
+| `Contract` | The host contract that the bundle was built with, as JSON, with all its parts |
+| `Part` | The part that the runtime opened, or empty for a bundle without parts |
+| `Deviations` | The deviations in effect: the manifest's, or the opened part's, with those of the module state in effect |
 | `NonconformantRuntime` | The bundle was built on a Bun other than 1.4.3. |
 
 - `PlatformOrigin()` is the origin at which the steps reach the runtime's
@@ -1159,6 +1177,7 @@ to write another such engine.
 | `Workdir` | The working directory that the host passed. It must be a directory that the runtime can write, and already the host's working directory. Required. |
 | `SkipArgsFile` | The host's statement that its own code never reads `args.json` in `Workdir`. For a bundle none of whose scripts can read the file, the runtime then writes none. |
 | `KillAfter` | The time without a frame from the host after which the runtime kills the host with `SIGKILL`. Zero means 30 s, and a negative value turns the watchdog off. |
+| `Parts` | The host's statement that it serves bundles with parts: it registers the part's host-provided modules alone, and loads the bundle's plugin only for the part's plugin part. `Open` refuses a bundle with parts without it, before the handshake. The Bun host SDK makes it with the `host` command's `-host-parts`. |
 
 The [Bun host SDK](../harnesses/bun/README.md#host-mode-and-the-host-sdk)
 describes host mode from the host's side, and the
@@ -1180,6 +1199,10 @@ to write one.
   loads it as if `Options.Plugin` named it, a bundle with no step
   included. `Open` refuses such a bundle when `Options.Plugin` names
   another, and in a `fresh` runtime.
+- **A bundle with parts.** The opened part's processes load the part of
+  the bundle's plugin that the part names, and no other part's. A part
+  that names none never loads the plugin module, and may take
+  `Options.Plugin` ([Parts](#parts)).
 - A process loads its plugin after the native realms have taken the web
   APIs: a `fetch` wrapper that the plugin installs at load reaches ordinary
   steps, and no native step.
@@ -1233,6 +1256,58 @@ to write one.
 - A Go hook always gets the whole trace. A plugin's run-end hooks get the
   trace in the form that its declaration asks for.
 
+## Parts
+
+A bundle built from a host contract with
+[parts](../docs/glossary.md#part) holds several parts, and a runtime opens
+one, which `Options.Part` names
+([parts ADR](../docs/design/0014-parts.md)):
+
+```go
+rt, err := wl.Open("app.wlb", wl.Options{HarnessRuntime: "harness-runtime", Part: "ingest"})
+if errors.Is(err, wl.ErrPart) {
+	log.Fatal(err) // it names the bundle's parts
+}
+if err != nil {
+	log.Fatal(err)
+}
+defer rt.Close()
+```
+
+- **The part's program alone.** `Open` checks that the program is the
+  part's, by its contract and its roots, before any process starts.
+- **Its roots alone.** A run starts only at one of the roots that the part
+  lists. Any other path fails as one that names no root, before anything
+  of the run starts. Inside a run, the flows that a root calls run nested,
+  as before.
+- **Its cached results.** The result cache's keys hold the part, so a
+  `Results` store that two parts' runtimes share keeps their entries
+  apart. One part's runtimes share theirs.
+- **Its processes** register the part's host-provided modules alone, and
+  call the plugin's function of the part's plugin part alone. Another
+  part's hooks, providers, `around` wrappers and setup never run in them.
+  Each process's handshake names the part, and the engine refuses one
+  that names another part or none.
+- **Its harness runtime.** Before any process starts, `Open` checks that
+  the runtime's `capabilities.json` lists `parts`. A runtime of an earlier
+  release, which lacks it, would load every part's host-provided modules.
+- **`Options.Plugin`** is refused beside the part's plugin part. A part
+  without a plugin part takes it, as a bundle without a plugin does,
+  unless it is the bundle's own plugin module, by its path, a link or a
+  copy. That is refused before any process starts.
+- **One path.** `Open` makes `Options.Plugin` absolute and clean once,
+  checks that path, and passes it to the harness. A plugin file that it
+  cannot read, for that check, is refused.
+- **A bundle without parts** refuses `Options.Part`, and opens and runs as
+  before.
+
+`Open` checks the part's providers: each is in `Options.Providers` or in
+the part's plugin part, not both, and each is in one of them. For a part
+without a plugin part, and with no `Options.Plugin`, the check runs before
+any process starts. A plugin's providers are known only once it has
+loaded. So with a plugin part, the check runs after the part's function
+has run, as for a plugin without parts.
+
 ## Garbage collection
 
 A Go program that embeds `wl` runs the engine in its own process, so the
@@ -1268,7 +1343,7 @@ This section is for contributors who change `wl`.
 |---|---|
 | `foreign.go` | The check of `Options.ForeignWindmillOrigins`, and the one form of each origin that the welcome carries |
 | `remote.go` | `RemoteWindmill`, and the checks of `Options.RemoteWindmill`: those without the bundle, and the target patterns against its roots |
-| `wl.go` | `Options`, `PoolOptions`, `RecycleTriggers`, `DefaultHarnessHelloTimeout`, `Resource`, `Variable`, `ResultCache`, `ResourceStore`, `MemoryResourceStore`, `NewMemoryResourceStore`, `Runtime`, `Open`, `BuildInfo`, `PlatformOrigin`, `Processes`, `ProcessHealth`, `Close`, `Version`, and `ErrUnsupported`, `ErrEngineVersion`, `ErrClosed` |
+| `wl.go` | `Options`, `PoolOptions`, `RecycleTriggers`, `DefaultHarnessHelloTimeout`, `Resource`, `Variable`, `ResultCache`, `ResourceStore`, `MemoryResourceStore`, `NewMemoryResourceStore`, `Runtime`, `Open`, `BuildInfo`, `PlatformOrigin`, `Processes`, `ProcessHealth`, `Close`, `Version`, and `ErrUnsupported`, `ErrEngineVersion`, `ErrClosed`, `ErrPart` |
 | `run.go` | `RunOptions`, `RunPlatform`, `Result`, `Run`; the causes of a canceled run; the clock and jitter types; `ErrPreWriteDeadline`, `ErrRunInFlight`; the trace types, which alias the engine's; the executor that collects each run's platform calls |
 | `hooks.go` | `Hooks` and the types of their callbacks, `Selector`, `Site`, `FatalError` and the selector and provider errors; selector matching, and the adapter to the engine's hook interface |
 | `host.go` | `Host`, `Runtime.Done`, `Host.Refuse`, `HandshakeError` and the reject codes: host mode, its handshake, and the runs that it serves |
@@ -1437,6 +1512,13 @@ build helper's dependencies, and skip without them unless
 | `harnessenv_test.go` | `Options.HarnessEnv` on real processes, `warm` and `fresh`: what a step, a native step and a host plugin read (`TestHarnessEnvReachesStep`, `TestHarnessEnvReachesPlugin`), the refused names, host mode and a script's own `envs` (`TestHarnessEnvReserved`), and the whole process environment (`TestHarnessEnvDefault`). One read serves entries that name one variable (`TestHarnessEnvReferenceReadOnce`). The `TestHarnessEnvSecret…` tests mask secrets in each text and error that leaves the engine, and keep them out of a shared cache; `TestHarnessEnvResultErrors` checks where a result's errors are. | Yes, but for the refusals, `TestHarnessEnvSecretRefusals` and `TestHarnessEnvSecretErrorPartsKeepData` |
 | `plugincases_test.go` | The cases of `conformance/plugins/hooks.yaml`, through the TypeScript case plugin, named by `Options.Plugin` and built into the bundle, and through Go callbacks built from the same plugins | Yes |
 | `bundledplugin_test.go` | A bundle's own plugin. Its `around` wrapper and the step share a host-provided module in 16 concurrent runs (`TestBundledPluginSharesHostModule`), and a bundle with no step starts processes for it (`TestBundledPluginWithoutSteps`). `Open` refuses it with `Options.Plugin` and in `fresh` (`TestOpenRefusesTwoPlugins`), and refuses a manifest that names a module outside the bundle (`TestOpenRefusesUnverifiedPlugin`). A `fetch` wrapper it installs at load reaches an ordinary step and not a native one (`TestPluginFetchWrapperOrder`) | Yes |
+| `parts_test.go` | `TestOpenParts`: each part of a bundle of three runs its root with its own providers, `around` wrapper, `onRunEnd` and host-provided module. Its plugin setup, a `fetch` wrapper and a module that it imports, run in its processes alone. A part without a plugin part never loads the plugin module. A run of another part's root is refused as one of an unknown path. | Yes |
+| `parts_test.go`, the refusals | `TestOpenPartRefusals`: every refusal of `Options.Part`, and the checks per part. They are `Options.Plugin` beside a plugin part, providers in both places or in neither, a plugin part that the module does not define, and a plugin of parts without a part. A part without a plugin runs a step in `fresh` mode. | Yes |
+| `parts_test.go`, before any start | `TestOpenPartRefusesBeforeStart`, for a part without a plugin part: `Options.Plugin` that is the bundle's own plugin, by path, a path through a missing directory, link or copy, and one that cannot be read. Also a part whose file holds another part's program, under matching digests. None starts a harness process. | Yes |
+| `parts_test.go`, an earlier runtime | `TestOpenPartRefusesRuntimeWithoutParts`: a bundle with parts built for, and opened with, a harness runtime without `capabilities.json` is refused, and starts no process. | Yes |
+| `parts_test.go`, an earlier host | `TestOpenPartRefusesHostWithoutParts`: in host mode, a bundle with parts is refused to a host without `Host.Parts`, before the handshake, with the host told why. A host with it gets to its hello. | Yes |
+| `parts_test.go`, recycling | `TestOpenPartsRecycle`: a process that the pool recycles is replaced by one of the same part, with its plugin part and modules. | Yes |
+| `parts_test.go`, roots and cache | `TestPartRootsAndCache`: a flow that a part's root calls runs inside that root's run, and is refused as a run of its own; a bundle without parts runs it. A result cache that two parts share keeps their entries apart. | Yes |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. In 16 concurrent runs, each step reads the value that the plugin's `around` wrapper put into a host-provided module for its run, made with the entry's path alias, `define` and asset (`TestBundledCodebasePluginSharesHostModule`) | Yes |
 | `aroundcontext_test.go` | An `around` wrapper that calls `next()` from a process scope that it captured at load still has the step's module evaluate, and its entrypoint run, in the step's invocation: both read the run's `WM_FLOW_JOB_ID`, and `wl.signal()` finds the invocation. A wrapper that calls `next()` in its own context keeps the store that it set around the call (`TestAroundNextKeepsInvocation`) | Yes |
 | `processonly_test.go` | Process-only entries on the synthetic root `testdata/processonly`, `warm` and `fresh`, with a loopback stand-in for the real Windmill, which the host-provided module and the plugin reach (`TestHarnessEnvProcessOnly`). In the step's invocation, kept for `next()` from a process scope and a timer set at load, no path shows the entries, the inlined client keeps the facade, and a native realm is as without them. The refusals, host mode, and a runtime without the `process_only` capability, refused at each spawn (`TestHarnessEnvProcessOnlyRefusals`, `TestHarnessEnvProcessOnlyNeedsTheCapability`) | Yes, and `WL_WINDMILL_CLIENT`, but for the refusals |

@@ -127,7 +127,11 @@ type Options struct {
 	// plugin has). A fresh runtime takes none: its processes live for one
 	// step. In host mode the plugin is the host's. A bundle built with a
 	// plugin (its host contract's plugin field) loads that plugin the same
-	// way when Plugin is empty, and Open refuses a runtime given both.
+	// way when Plugin is empty, and Open refuses a runtime given both. Of a
+	// bundle with parts, the processes load the part of the bundle's
+	// plugin that the selected part uses (Part), and only that part; a
+	// part that uses none loads no plugin of the bundle's, and may take
+	// this one, which is then a plugin without parts.
 	Plugin string
 	// PluginTimeout bounds each host_call: a hook whose reply does not come
 	// within it fails with ErrHostCallTimeout, which latches the run. Zero
@@ -283,6 +287,16 @@ type Options struct {
 	// DefaultHarnessHelloTimeout. Open refuses a negative value, and host
 	// mode, which spawns no harness process, refuses one that is not zero.
 	HarnessHelloTimeout time.Duration
+	// Part selects the part of a bundle with parts (ADR 0014) that the
+	// runtime opens: the part's roots are the runtime's roots, its provided
+	// sites, host-provided modules and part of the bundle's host plugin
+	// are the runtime's, and a run of a root of another part is refused as
+	// a path that names no root. A bundle with parts needs a part; Open
+	// refuses a bundle with parts and no Part, a Part that the bundle does
+	// not have, and a Part for a bundle without parts, with an ErrPart
+	// error that names the bundle's parts. Empty, the default, selects no
+	// part.
+	Part string
 	// Host, when set, opens the runtime in host mode (ADR 0004 host mode,
 	// ADR 0009): its steps run in the host process that started it, which
 	// submits the runs. The bundle must then be a directory, which the
@@ -560,6 +574,12 @@ var ErrUnsupported = engine.ErrUnsupported
 // ErrEngineVersion marks a bundle that another engine version built.
 var ErrEngineVersion = errors.New("wl: the bundle was built by another engine version")
 
+// ErrPart marks Open's refusal of Options.Part (ADR 0014): a bundle with
+// parts and no part selected, a part that the bundle does not have, or a
+// part selected for a bundle without parts. The error names the bundle's
+// parts. errors.Is reports it.
+var ErrPart = bundle.ErrPart
+
 // ErrClosed is Run's error once Close has begun.
 var ErrClosed = errors.New("wl: the runtime is closed")
 
@@ -651,6 +671,14 @@ type Runtime struct {
 	// process is reported to (wlext.OnPoolStartFailure); nil while none is
 	// set.
 	poolFailure atomic.Pointer[func(error)]
+
+	// part is Options.Part, the part of a bundle with parts that the
+	// runtime opened (ADR 0014), and partEntry its manifest entry; ""
+	// and nil for a bundle without parts. pluginPart is the part of the
+	// bundle's plugin that its processes load, "" for none.
+	part       string
+	partEntry  *bundle.PartEntry
+	pluginPart string
 
 	host      *harness.Process // host mode's connection (Options.Host)
 	hostProc  atomic.Pointer[harness.Process]
@@ -891,11 +919,52 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if got := rt.manifest.Engine.Version; got != rt.version {
 		return nil, fmt.Errorf("%w: engine %s built it, and this runtime is %s", ErrEngineVersion, got, rt.version)
 	}
-	prog, err := readProgram(filepath.Join(rt.dir, "ir.json"))
+	if rt.manifest.Parts != nil && opts.Host != nil && !opts.Host.Parts {
+		return nil, errors.New("wl: the bundle has parts, and the host does not serve bundles with parts (Host.Parts, the host command's -host-parts): use a host SDK that does")
+	}
+	// The program of the part the host selects (ADR 0014), or of the
+	// bundle without parts.
+	file, part, err := rt.manifest.Program(opts.Part)
+	if err != nil {
+		return nil, fmt.Errorf("wl: Options.Part: %w", err)
+	}
+	rt.part = opts.Part
+	bundlePlugin := rt.manifest.Plugin
+	if part != nil {
+		rt.partEntry = part
+		if bundlePlugin != nil && part.PluginPart == "" {
+			// The part uses no plugin, so its processes load none of the
+			// bundle's.
+			bundlePlugin = nil
+		}
+	}
+	prog, err := readProgram(filepath.Join(rt.dir, filepath.FromSlash(file)))
 	if err != nil {
 		return nil, err
 	}
+	// The program of a part is that part's: another part's program, under
+	// its digest, verifies too.
+	if err := rt.manifest.CheckProgram(opts.Part, prog); err != nil {
+		return nil, fmt.Errorf("wl: %w", err)
+	}
 	rt.prog = prog
+	if opts.Plugin != "" && opts.Host == nil {
+		// One absolute path, clean, which the check below reads and the
+		// harness loads, whatever the working directory becomes.
+		abs, err := filepath.Abs(opts.Plugin)
+		if err != nil {
+			return nil, fmt.Errorf("wl: Options.Plugin: %w", err)
+		}
+		opts.Plugin = abs
+	}
+	if part != nil && part.PluginPart == "" && rt.manifest.Plugin != nil && opts.Plugin != "" && opts.Host == nil {
+		// The part uses none of the bundle's plugin, so its processes never
+		// load that module, under any path: its top level would run before
+		// the plugin of parts is refused.
+		if err := notBundlePlugin(opts.Plugin, rt.dir, rt.manifest, opts.Part); err != nil {
+			return nil, err
+		}
+	}
 	if remoteConfig != nil {
 		if err := checkRemoteRoots(*remoteConfig, prog); err != nil {
 			return nil, err
@@ -908,15 +977,22 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	switch {
 	case opts.Plugin != "" && opts.Host != nil:
 		return nil, errors.New("wl: in host mode the host plugin is the host's, not Options.Plugin")
-	case opts.Host == nil && rt.manifest.Plugin != nil:
+	case opts.Host == nil && bundlePlugin != nil:
 		// The bundle's own host plugin (ADR 0004, host plugins) loads as
 		// the module that Options.Plugin names does, and a runtime given
 		// both refuses to open. In host mode the plugin is the host's: the
-		// Bun host SDK loads the bundle's.
+		// Bun host SDK loads the bundle's. Of a bundle with parts, the
+		// processes take the part of it that the selected part uses.
 		if opts.Plugin != "" {
-			return nil, fmt.Errorf("wl: the bundle has its own host plugin, %s, and Options.Plugin names another; give one of them", rt.manifest.Plugin.Key)
+			if part != nil {
+				return nil, fmt.Errorf("wl: the part %s uses the bundle's own host plugin, %s, and Options.Plugin names another; give one of them", opts.Part, bundlePlugin.Key)
+			}
+			return nil, fmt.Errorf("wl: the bundle has its own host plugin, %s, and Options.Plugin names another; give one of them", bundlePlugin.Key)
 		}
-		opts.Plugin = filepath.Join(rt.dir, filepath.FromSlash(rt.manifest.Plugin.File))
+		opts.Plugin = filepath.Join(rt.dir, filepath.FromSlash(bundlePlugin.File))
+		if part != nil {
+			rt.pluginPart = part.PluginPart
+		}
 	case opts.Plugin == "" && opts.Host == nil:
 		// A plugin's providers count too, once it has declared them.
 		if err := checkProviders(prog, opts.Providers); err != nil {
@@ -1007,7 +1083,7 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if rt.js, err = quickjs.New(quickjs.Options{Slots: opts.ExpressionSlots}); err != nil {
 		return nil, err
 	}
-	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
+	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, Part: rt.part, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
 		Cacheable: cacheable, MaskDispatched: maskDispatched}); err != nil {
 		return nil, err
 	}
@@ -1058,6 +1134,23 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	return rt, nil
 }
 
+// servesParts checks, before any process of a bundle with parts starts,
+// that the harness runtime serves parts: its capabilities.json, a JSON
+// array of strings, lists "parts". A runtime of an earlier release has no
+// such file. It would load every part's host-provided modules before its
+// hello, which the handshake refuses only then.
+func servesParts(runtimeDir string) error {
+	var caps []string
+	data, err := os.ReadFile(filepath.Join(runtimeDir, "capabilities.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &caps)
+	}
+	if err != nil || !slices.Contains(caps, "parts") {
+		return fmt.Errorf("wl: the harness runtime %s does not serve bundles with parts: its capabilities.json does not list parts; build the bundle with a harness runtime that does", runtimeDir)
+	}
+	return nil
+}
+
 // harness checks the harness runtime against the manifest and makes the
 // pool of Bun harness processes, in the runtime's module state.
 func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
@@ -1074,6 +1167,11 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 	}
 	if want := rt.manifest.HarnessRuntimes[string(ir.ClassBun)]; got != want {
 		return nil, fmt.Errorf("wl: the harness runtime %s has digest %s, and the bundle was built for %s", runtimeDir, got, want)
+	}
+	if rt.manifest.Parts != nil {
+		if err := servesParts(runtimeDir); err != nil {
+			return nil, err
+		}
 	}
 	bun := opts.Bun
 	if bun == "" {
@@ -1094,12 +1192,20 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 		// refused.
 		args = append(args, "--process-only")
 	}
+	if rt.part != "" {
+		// The process registers the part's host-provided modules only.
+		args = append(args, "--part", rt.part)
+	}
 	if opts.Plugin != "" {
 		extra, err := pluginArgs(opts.Plugin)
 		if err != nil {
 			return nil, err
 		}
 		args = append(args, extra...)
+		if rt.pluginPart != "" {
+			// The process calls this part of the plugin alone.
+			args = append(args, "--plugin-part", rt.pluginPart)
+		}
 	}
 	cfg := opts.Pool.harnessConfig()
 	cfg.OnStartFailure = func(err error) {
@@ -1110,7 +1216,7 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 	cfg.Key = harness.Key{Class: string(ir.ClassBun), Runtime: harness.PinnedBun, Deps: rt.digest, ModuleState: rt.state}
 	cfg.Process = harness.ProcessConfig{
 		Path: path, Args: args, WorkRoot: work, Kind: string(ir.ClassBun), Runtime: harness.PinnedBun,
-		Bundle: rt.digest, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, ProcessOnlyEnv: rt.harnessProcessOnly, Secrets: rt.harnessSecrets,
+		Bundle: rt.digest, Part: rt.part, EngineVersion: rt.version, ExtraEnv: rt.harnessEnv, ProcessOnlyEnv: rt.harnessProcessOnly, Secrets: rt.harnessSecrets,
 		Diagnostics: opts.Diagnostics, Facade: rt.PlatformOrigin(), Platform: rt.fac.Platform(),
 		ForeignWindmillOrigins: rt.foreign,
 		// The pool spawns every process from this template: its own, a
@@ -1118,6 +1224,27 @@ func (rt *Runtime) harness(opts Options) (*harness.Pool, error) {
 		HandshakeTimeout: harnessHelloTimeout(opts), HandshakeTimeoutSetting: harnessHelloSetting,
 	}
 	return harness.NewPool(cfg)
+}
+
+// notBundlePlugin refuses Options.Plugin, file, an absolute and clean
+// path, when it is the bundle's own host plugin module, for a part that
+// uses none of it: the same file, through a link or not, or a file of the
+// same bytes. It also refuses a file that it cannot read, since it cannot
+// tell then which module the harness would load.
+func notBundlePlugin(file, dir string, m *bundle.Manifest, part string) error {
+	given, err := os.Stat(file)
+	var data []byte
+	if err == nil {
+		data, err = os.ReadFile(file)
+	}
+	if err != nil {
+		return fmt.Errorf("wl: Options.Plugin %s cannot be checked against the bundle's own host plugin, which the part %s does not use: %w", file, part, err)
+	}
+	own, err := os.Stat(filepath.Join(dir, filepath.FromSlash(m.Plugin.File)))
+	if err == nil && os.SameFile(given, own) || bundle.Digest(data) == m.Files[m.Plugin.File] {
+		return fmt.Errorf("wl: Options.Plugin is the bundle's own host plugin, %s, which the part %s does not use: give a plugin of the host's own", m.Plugin.Key, part)
+	}
+	return nil
 }
 
 // readProgram reads ir.json, the compiled program, which must be of the
@@ -1188,12 +1315,17 @@ type BuildInfo struct {
 	ModuleState string
 	SharedCode  bool
 	// Contract is the host contract the bundle was compiled against, as
-	// the manifest holds it (JSON).
+	// the manifest holds it (JSON): of a bundle with parts, the whole
+	// contract, every part included.
 	Contract json.RawMessage
+	// Part is the part of a bundle with parts that the runtime opened
+	// (Options.Part, ADR 0014); empty for a bundle without parts.
+	Part string
 	// Deviations are the deviations of ADR 0001 in effect for the bundle:
-	// those its manifest lists, with the module state's in place of the
-	// manifest's mode's when Options overrode it (ADR 0006); those that
-	// depend on a run-time setting are each run's trace's.
+	// those its manifest lists, or of a bundle with parts those it lists
+	// for the part, with the module state's in place of the manifest's
+	// mode's when Options overrode it (ADR 0006); those that depend on a
+	// run-time setting are each run's trace's.
 	Deviations []string
 	// NonconformantRuntime says that the bundle was built on a Bun other
 	// than the pin.
@@ -1208,6 +1340,10 @@ func (rt *Runtime) BuildInfo() BuildInfo {
 	for k, v := range rt.manifest.HarnessRuntimes {
 		runtimes[k] = v
 	}
+	deviations := rt.manifest.Deviations
+	if rt.partEntry != nil {
+		deviations = rt.partEntry.Deviations
+	}
 	return BuildInfo{
 		BundleDigest:         rt.digest,
 		EngineVersion:        rt.version,
@@ -1217,7 +1353,8 @@ func (rt *Runtime) BuildInfo() BuildInfo {
 		ModuleState:          string(rt.state),
 		SharedCode:           rt.sharedCode(),
 		Contract:             contract,
-		Deviations:           bundle.ModeDeviations(rt.manifest.Deviations, rt.state, rt.manifest.SharedCode),
+		Part:                 rt.part,
+		Deviations:           bundle.ModeDeviations(deviations, rt.state, rt.manifest.SharedCode),
 		NonconformantRuntime: rt.manifest.NonconformantRuntime,
 	}
 }

@@ -86,9 +86,10 @@ share one vocabulary.
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
 | `New` | func | Opens a program: checks every flow, compiles every expression once. Returns an error wrapping `ErrUnsupported` for a feature it does not run. Other errors are plain: a missing program or expression engine, an unknown module state, shared code outside warm mode, a malformed module, a root script missing from the inventory, or an uncompiled expression (an `ir.json` of version 1) | `wl`, `wltest check` |
-| `Config` | struct | The program, the bundle's digest, the default `StepExecutor`, the expression engine, the host's job environment, `InstanceTimeout`, `TransitionTimeout`, `Platform`, `ModuleState`, `SharedCode`, `Provide`, `RunServices`, `Cacheable`, `MaskDispatched`, `QuickJSOnly` | `wl`, `wltest check` |
+| `Config` | struct | The program, the bundle's digest, its part (`Part`), the default `StepExecutor`, the expression engine, the host's job environment, `InstanceTimeout`, `TransitionTimeout`, `Platform`, `ModuleState`, `SharedCode`, `Provide`, `RunServices`, `Cacheable`, `MaskDispatched`, `QuickJSOnly` | `wl`, `wltest check` |
 | `Engine` | struct | An opened program. Safe for concurrent use | `wl` holds one per bundle |
 | `Engine.Run` | method | Runs one flow to its end and returns its `*Trace`. An error means the run could not start | `wl` (and through it `wltest check`) |
+| `Engine.CheckTarget`, `CheckProgramTarget` | method, func | Whether a host may start a run of a path: a flow, among a part's roots for a program of a part, or a root script. The error wraps `ErrNoTarget` | `wl`, `cmd/windmill-lite` |
 | `RunRequest` | struct | One run: `ID`, `Path`, `Args`, `Hooks`, `Exec`, `ParentJob`, `RootJob`, `ParentPath`, `Seed`, `Clock`, `Jitter`, `Platform`, `PreWriteDeadline`, `Around`, `Started`, `Deviations`, `Limits` | `wl` |
 | `RunLimits` | struct | A run's own limits ([Limits per run](#limits-per-run)): `MaxInFlight`, `MaxHeldBytes`, `Bytes`, `ByteTotal` | `wl` |
 | `ErrPinnedProcessLost`, `ErrRunMemoryLimit` | var | The latches `pinned_process_lost`, which an executor returns for a pinned run whose process has ended, and `run_memory_limit` | `wl`, `internal/harness` (`ErrPinnedProcessLost`) |
@@ -410,6 +411,10 @@ call can run no more code. `Reporter.Settled` says so exactly once per
   arguments that are not a JSON object or that jsonb refuses, or no step
   executor. `errors.Is(err, ErrNoTarget)` reports an unknown flow, and an
   unknown root script of `RunScript`, whose error text names the path.
+- **A part's roots.** For a program of a part, `Config.Part` set, `Run`
+  starts only a flow among the program's roots. `CheckTarget`, and
+  `CheckProgramTarget` on a program alone, make the check of `Run` and
+  `RunScript` for a host's run before anything of it starts.
 - **Concurrency.** An `Engine` is safe for concurrent use. Its runs share
   the program, the expression pipeline, the step executor (unless
   `RunRequest.Exec` gives a run its own), the platform services (unless
@@ -1842,9 +1847,10 @@ services keeps one of its own, per engine (`New` makes it), a
   with 0 hits an entry that a job with a positive TTL stored under the same
   key. Only a positive TTL stores, since an entry stored with 0 has already
   expired (`jobTTL`).
-- **The key** is a SHA-256 over the bundle's digest, the job's kind
-  (`flowscript`, `script` or `flow`), its runnable, and each argument in
-  sorted key order as its name and stored text. The runnable is an inline
+- **The key** is a SHA-256 over the bundle's digest, the part
+  (`Config.Part`) when the bundle has parts, the job's kind (`flowscript`,
+  `script` or `flow`), its runnable, and each argument in sorted key order
+  as its name and stored text. The runnable is an inline
   step's inventory id (which the collapsed iterations of its loop share), a
   path script's path, or a flow's path.
 - **The key's workspace.** A run of another workspace than `windmill-lite`

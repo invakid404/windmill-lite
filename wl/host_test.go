@@ -126,7 +126,9 @@ func openPluginHost(t *testing.T, dir string, opts Options, hostCwd, plugin stri
 	// The watchdog stays off: the pid the engine would signal is this
 	// test's parent.
 	opts.Host.KillAfter = -1
-	opts.EngineVersion = "test-engine"
+	if opts.EngineVersion == "" {
+		opts.EngineVersion = "test-engine"
+	}
 	type opened struct {
 		rt  *Runtime
 		err error

@@ -1,12 +1,13 @@
 // Positive and negative examples of the Bun host SDK's public types, which
 // check.sh type-checks with the SDK: a RunEnd has warnings, answer or both,
 // and nothing else; a host's Plugin keeps a member of its own named
-// heldAge, of any type, and a SpawnedPlugin's heldAge is a function. Each
+// heldAge, of any type, and a SpawnedPlugin's heldAge is a function; a
+// PluginParts maps each part to a function that returns its plugin. Each
 // line under @ts-expect-error must fail to compile, in strict and in
 // non-strict mode. check.sh copies this file beside host/ and runtime/,
 // where its import resolves.
 
-import type { ConnectOptions, Plugin, RunEnd, SpawnedPlugin, Warning } from "./host/index.ts";
+import type { ConnectOptions, Plugin, PluginParts, RunEnd, SpawnedPlugin, Warning } from "./host/index.ts";
 
 const w: Warning = { code: "c", message: "m" };
 
@@ -45,3 +46,15 @@ export const spawned: SpawnedPlugin = { heldAge: () => 0, onRunEnd: () => [w] };
 
 // @ts-expect-error: a spawned harness's heldAge is a function.
 export const spawnedAge: SpawnedPlugin = { heldAge: 5 };
+
+// A plugin module of parts: each part's function returns its plugin, at
+// once or as a promise.
+export const parted: PluginParts = {
+  parts: {
+    ingest: async () => ({ providers: { fetchRecords: () => ({ result: 1 }) } }),
+    notify: () => ({ onRunEnd: () => [w] }),
+  },
+};
+
+// @ts-expect-error: a part is a function that returns its plugin.
+export const partPlugin: PluginParts = { parts: { notify: { onRunEnd: () => [w] } } };

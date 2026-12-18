@@ -153,6 +153,204 @@ async function connectIn(dir: string, o: Partial<ConnectOptions>): Promise<strin
   }
 }
 
+// A bundle directory of the parts a and b (ADR 0014), whose manifest is
+// all that connect() reads before it starts the engine: a lists the
+// host-provided module KEY, b lists none, and neither uses a plugin. extra
+// is merged into the manifest, so two calls with different extra make
+// bundles of different digests.
+const PARTS_MODULE = "f/parts-test/m.ts";
+function partsBundle(extra: Record<string, unknown> = {}) {
+  const dir = tempDir("wl-host-parts-");
+  const manifest = {
+    host_modules: [{ key: PARTS_MODULE, id: "f/parts-test/m" }],
+    files: {},
+    parts: { a: { host_modules: [PARTS_MODULE], deviations: [] }, b: { host_modules: [], deviations: [] } },
+    ...extra,
+  };
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  return dir;
+}
+
+// Runs f with no part served in this process (the SDK's process-wide
+// SERVED), and puts back what was served before, so that tests of parts
+// and tests of bundles without parts each start unbound.
+const SERVED = Symbol.for("windmill-lite.servedPart");
+async function unbound<T>(f: () => Promise<T>): Promise<T> {
+  const g = globalThis as Record<symbol, unknown>;
+  const had = g[SERVED];
+  delete g[SERVED];
+  try {
+    return await f();
+  } finally {
+    if (had === undefined) delete g[SERVED];
+    else g[SERVED] = had;
+  }
+}
+
+function registry(): Map<string, object> {
+  return ((globalThis as Record<symbol, unknown>)[Symbol.for("windmill-lite.hostModules")] ??= new Map()) as Map<string, object>;
+}
+
+describe("connect with parts", () => {
+  afterEach(() => {
+    registry().delete(PARTS_MODULE);
+  });
+
+  test("passes engineFlags on to the engine, which takes the part once: a value that reads like the flag is another flag's", () =>
+    unbound(async () => {
+      const plain = tempDir("wl-host-plain-");
+      writeFileSync(join(plain, "manifest.json"), JSON.stringify({ host_modules: [], files: {} }));
+      expect(await connectIn(plain, { engineFlags: ["-data", "-part"] })).toBe("engine_start");
+      expect(await connectIn(plain, { engineFlags: ["-variables", "--part=b"] })).toBe("engine_start");
+    }), 20_000);
+
+  test("refuses a host-provided module that the part does not list, before it registers any", () =>
+    unbound(async () => {
+      const dir = partsBundle();
+      expect(await connectIn(dir, { part: "b", hostModules: { [PARTS_MODULE]: { tag: "a" } } })).toBe("options");
+      expect(registry().has(PARTS_MODULE)).toBe(false);
+      // The part that lists it registers it.
+      expect(await connectIn(dir, { part: "a", hostModules: { [PARTS_MODULE]: { tag: "a" } } })).toBe("engine_start");
+      expect(registry().get(PARTS_MODULE)).toEqual({ tag: "a" });
+    }), 20_000);
+
+  test("reads a lazy host-provided module only once the part lists it and the process may serve it", () =>
+    unbound(async () => {
+      const g = globalThis as Record<string, unknown>;
+      let reads = 0;
+      // A map whose entry loads its module on first use, as a lazy
+      // require does; the module marks the process.
+      const lazy = () =>
+        Object.defineProperty({}, PARTS_MODULE, {
+          enumerable: true,
+          get() {
+            reads++;
+            g.wlLazyModule = "a";
+            return { tag: "a" };
+          },
+        });
+      const dir = partsBundle();
+      // The process serves the part b, which lists no module.
+      expect(await connectIn(dir, { part: "b" })).toBe("engine_start");
+      // The part b again with a's module, and the part a, which lists it,
+      // in this process bound to b: both are refused, the getter unread.
+      expect(await connectIn(dir, { part: "b", hostModules: lazy() })).toBe("options");
+      expect(await connectIn(dir, { part: "a", hostModules: lazy() })).toBe("options");
+      expect(reads).toBe(0);
+      expect(g.wlLazyModule).toBeUndefined();
+      expect(registry().has(PARTS_MODULE)).toBe(false);
+      // A process that serves the part a reads it once, and registers it.
+      await unbound(async () => {
+        expect(await connectIn(dir, { part: "a", hostModules: lazy() })).toBe("engine_start");
+      });
+      expect(reads).toBe(1);
+      expect(registry().get(PARTS_MODULE)).toEqual({ tag: "a" });
+      delete g.wlLazyModule;
+    }), 20_000);
+
+  test("checks the bundle's plugin before it reads any host-provided module, with parts or without", () =>
+    unbound(async () => {
+      let reads = 0;
+      const lazy = () =>
+        Object.defineProperty({}, PARTS_MODULE, {
+          enumerable: true,
+          get() {
+            reads++;
+            return { tag: "a" };
+          },
+        });
+      // A plugin whose bytes are not the manifest's, of a bundle without
+      // parts and of a part that uses it.
+      const stale = "sha256:" + "0".repeat(64);
+      const plain = pluginBundle("export default {};\n", { digest: stale });
+      expect(await connectIn(plain, { hostModules: lazy() })).toBe("bundle");
+      const parted = pluginBundle("export default { parts: { x: () => ({}) } };\n", { digest: stale });
+      const manifest = JSON.parse(readFileSync(join(parted, "manifest.json"), "utf8"));
+      manifest.host_modules = [{ key: PARTS_MODULE, id: "f/parts-test/m" }];
+      manifest.parts = { a: { host_modules: [PARTS_MODULE], plugin_part: "x", deviations: [] } };
+      writeFileSync(join(parted, "manifest.json"), JSON.stringify(manifest));
+      expect(await connectIn(parted, { part: "a", hostModules: lazy() })).toBe("bundle");
+      expect(reads).toBe(0);
+      expect(registry().has(PARTS_MODULE)).toBe(false);
+      expect((globalThis as Record<symbol, unknown>)[SERVED]).toBeUndefined();
+    }), 20_000);
+
+  test("keeps the process bound to a part whose module's getter had an effect and threw", () =>
+    unbound(async () => {
+      const g = globalThis as Record<string, unknown>;
+      const throwing = Object.defineProperty({}, PARTS_MODULE, {
+        enumerable: true,
+        get() {
+          g.wlLazyEffect = "a";
+          throw new Error("a dependency of the module failed");
+        },
+      });
+      const dir = partsBundle();
+      try {
+        expect(await connectIn(dir, { part: "a", hostModules: throwing })).toBe("Error: a dependency of the module failed");
+        expect(g.wlLazyEffect).toBe("a");
+        // The getter's effects are the part a's: the part b is refused.
+        expect(await connectIn(dir, { part: "b" })).toBe("options");
+      } finally {
+        delete g.wlLazyEffect;
+      }
+    }), 20_000);
+
+  test("registers the module that reading the host's property gives, of a bundle with parts or without", async () => {
+    // A registry that loads its modules on access, by a Proxy whose
+    // properties hold placeholders.
+    const placeholder = { loaded: false };
+    const real = { loaded: true };
+    const lazy = () => new Proxy({ [PARTS_MODULE]: placeholder }, { get: (t, k) => (k === PARTS_MODULE ? real : Reflect.get(t, k)) });
+    const plain = tempDir("wl-host-plain-");
+    writeFileSync(join(plain, "manifest.json"), JSON.stringify({ host_modules: [{ key: PARTS_MODULE, id: "f/parts-test/m" }], files: {} }));
+    await unbound(async () => {
+      expect(await connectIn(plain, { hostModules: lazy() })).toBe("engine_start");
+    });
+    expect(registry().get(PARTS_MODULE)).toBe(real);
+    registry().delete(PARTS_MODULE);
+    await unbound(async () => {
+      expect(await connectIn(partsBundle(), { part: "a", hostModules: lazy() })).toBe("engine_start");
+    });
+    expect(registry().get(PARTS_MODULE)).toBe(real);
+  }, 20_000);
+
+  test("binds the process to one part of one bundle, with its plugin part, from its first connect", () =>
+    unbound(async () => {
+      const first = partsBundle();
+      expect(await connectIn(first, { part: "b" })).toBe("engine_start");
+      // The same part of the same bundle again.
+      expect(await connectIn(first, { part: "b" })).toBe("engine_start");
+      // Another part, the same name in another bundle, the same name with
+      // another plugin part, and a bundle without parts.
+      expect(await connectIn(first, { part: "a" })).toBe("options");
+      expect(await connectIn(partsBundle({ deviations: [] }), { part: "b" })).toBe("options");
+      const mapped = partsBundle({
+        plugin: { key: "f/app/plugin.ts", file: "plugins/f/app/plugin.mjs" },
+        parts: { a: { host_modules: [], deviations: [] }, b: { host_modules: [], plugin_part: "notify", deviations: [] } },
+      });
+      expect(await connectIn(mapped, { part: "b" })).toBe("options");
+      const plain = tempDir("wl-host-plain-");
+      writeFileSync(join(plain, "manifest.json"), JSON.stringify({ host_modules: [], files: {} }));
+      expect(await connectIn(plain, {})).toBe("options");
+      let message = "";
+      await connect({ engine: "/nonexistent", bundle: first, workdir: process.cwd(), part: "a" }).catch((e: Error) => (message = e.message));
+      expect(message).toContain("this process serves the part b of the bundle sha256:");
+      expect(message).toContain("so it cannot serve the part a of the bundle sha256:");
+    }), 20_000);
+
+  test("serves bundles without parts as before, and then no part", () =>
+    unbound(async () => {
+      const plain = tempDir("wl-host-plain-");
+      writeFileSync(join(plain, "manifest.json"), JSON.stringify({ host_modules: [], files: {} }));
+      const other = tempDir("wl-host-plain-");
+      writeFileSync(join(other, "manifest.json"), JSON.stringify({ host_modules: [], files: {}, deviations: [] }));
+      expect(await connectIn(plain, {})).toBe("engine_start");
+      expect(await connectIn(other, {})).toBe("engine_start");
+      expect(await connectIn(partsBundle(), { part: "b" })).toBe("options");
+    }), 20_000);
+});
+
 test("connect refuses a plugin option for a bundle with a plugin of its own, before it starts the engine", async () => {
   const dir = pluginBundle("export default {};\n");
   expect(await connectIn(dir, { plugin: {} })).toBe("options");

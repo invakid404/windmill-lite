@@ -3,6 +3,7 @@ package wl_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -64,6 +65,20 @@ func ExampleRemoteWindmill_reads() {
 			Reads: true,
 		},
 	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rt.Close()
+}
+
+// This example is the one in the README's Parts section: a runtime of the
+// part ingest of a bundle with parts. go test compiles it and does not run
+// it.
+func ExampleOptions_part() {
+	rt, err := wl.Open("app.wlb", wl.Options{HarnessRuntime: "harness-runtime", Part: "ingest"})
+	if errors.Is(err, wl.ErrPart) {
+		log.Fatal(err) // it names the bundle's parts
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
