@@ -28,7 +28,8 @@ import (
 //     itself, wraps globalThis.fetch and imports f/app/ingest_setup.ts,
 //     which marks the process.
 //   - notify runs f/app/notify, with the plugin part push, which records
-//     itself and nothing else.
+//     itself, and then waits for globalThis.wlPushGate when a host set
+//     one.
 //   - report runs f/app/report, whose site total the provider countRecords
 //     answers, and uses no plugin.
 //
@@ -74,8 +75,10 @@ export default {
         onRunEnd: () => [{ code: "pull_end", message: "the plugin part pull's hook" }],
       };
     },
-    push: () => {
+    push: async () => {
       g.wlPluginLoads.push("push");
+      // A host may hold the part's setup on a gate of its own.
+      await g.wlPushGate;
       return {
         around: around("push"),
         onRunEnd: () => [{ code: "push_end", message: "the plugin part push's hook" }],
@@ -325,31 +328,67 @@ func TestHostPartDirs(t *testing.T) {
 	plain := partsBundle(t, bun, "roots: [{flow: f/app/notify}]\n")
 	var report struct {
 		Reads    int      `json:"reads"`
+		Checks   int      `json:"checks"`
 		Statuses []string `json:"statuses"`
 		First    struct {
 			Loads  []string `json:"loads"`
 			Around *string  `json:"around"`
 		} `json:"first"`
+		Held  []string `json:"held"`
 		Loads []string `json:"loads"`
 	}
 	runPluginHost(t, bun, &report, "WL_SCENARIO=part-dirs", "WL_BUNDLE="+dir, "WL_PLAIN="+plain)
 	if report.Reads != 1 {
 		t.Errorf("the bundle option was read %d times", report.Reads)
 	}
-	if !slices.Equal(report.Statuses, []string{"success", "success", "success", "success"}) {
+	if report.Checks != 2 {
+		t.Errorf("the engine checked the bundle %d times before the gate opened, want 2", report.Checks)
+	}
+	if !slices.Equal(report.Statuses, []string{"success", "success", "success"}) {
 		t.Errorf("statuses %v", report.Statuses)
 	}
 	if !slices.Equal(report.First.Loads, []string{"module", "push"}) || report.First.Around == nil || *report.First.Around != "push" {
 		t.Errorf("the first run: %+v", report.First)
+	}
+	if !slices.Equal(report.Held, []string{"module", "push"}) {
+		t.Errorf("while the part's setup was held, the plugin module and its part ran %v", report.Held)
 	}
 	if !slices.Equal(report.Loads, []string{"module", "push"}) {
 		t.Errorf("the plugin module and its part ran %v", report.Loads)
 	}
 }
 
+// TestHostPartLegacyCheck: a host SDK of an earlier release checks a
+// bundle with its own plugin with the engine, the part among its flags,
+// and on success imports the plugin, whichever part it serves. The engine
+// refuses its check, which has no -host-parts, so the plugin module never
+// loads. With -host-parts, the same check passes and the import runs.
+func TestHostPartLegacyCheck(t *testing.T) {
+	bun := bunForTest(t)
+	dir := partsBundle(t, bun, partsContract)
+	type outcome struct {
+		Code   int      `json:"code"`
+		Stderr string   `json:"stderr"`
+		Loads  []string `json:"loads"`
+	}
+	for _, part := range []string{"report", "notify"} {
+		var got outcome
+		runPluginHost(t, bun, &got, "WL_SCENARIO=legacy-check", "WL_BUNDLE="+dir, "WL_PART="+part)
+		if got.Code != 1 || !strings.Contains(got.Stderr, "the bundle has parts, and the host does not serve bundles with parts (-host-parts)") || len(got.Loads) != 0 {
+			t.Errorf("the part %s without -host-parts: %+v", part, got)
+		}
+	}
+	var got outcome
+	runPluginHost(t, bun, &got, "WL_SCENARIO=legacy-check", "WL_BUNDLE="+dir, "WL_PART=report", "WL_HOST_PARTS=1")
+	if got.Code != 0 || !slices.Equal(got.Loads, []string{"module"}) {
+		t.Errorf("the part report with -host-parts: %+v", got)
+	}
+}
+
 // TestHostCheckBundleParts: host -check-bundle checks -part as wl.Open
 // checks Options.Part, so the host SDK learns of a part that the engine
-// refuses before it loads the bundle's plugin.
+// refuses before it loads the bundle's plugin. For a bundle with parts it
+// needs -host-parts, which a host SDK of an earlier release does not pass.
 func TestHostCheckBundleParts(t *testing.T) {
 	bun := bunForTest(t)
 	dir := partsBundle(t, bun, partsContract)
@@ -367,12 +406,16 @@ func TestHostCheckBundleParts(t *testing.T) {
 		code  int
 		says  string
 	}{
-		{dir, []string{"-part", "ingest"}, 0, ""},
-		{dir, []string{"-part", "report"}, 0, ""},
-		{dir, nil, 1, "-part: bundle: the bundle has the parts ingest, notify, report, and none is selected"},
-		{dir, []string{"-part", "other"}, 1, `-part: bundle: the bundle has no part "other"; its parts are ingest, notify, report`},
+		{dir, []string{"-host-parts", "-part", "ingest"}, 0, ""},
+		{dir, []string{"-host-parts", "-part", "report"}, 0, ""},
+		{dir, []string{"-host-parts"}, 1, "-part: bundle: the bundle has the parts ingest, notify, report, and none is selected"},
+		{dir, []string{"-host-parts", "-part", "other"}, 1, `-part: bundle: the bundle has no part "other"; its parts are ingest, notify, report`},
+		// A host that does not serve parts, with a part of the bundle's.
+		{dir, []string{"-part", "report"}, 1, "the bundle has parts, and the host does not serve bundles with parts (-host-parts): use a host SDK that does"},
+		{dir, []string{"-part", "ingest"}, 1, "(-host-parts)"},
 		{plain, []string{"-part", "ingest"}, 1, `-part: bundle: the part "ingest" is selected, and the bundle has no parts`},
 		{plain, nil, 0, ""},
+		{plain, []string{"-host-parts"}, 0, ""},
 	} {
 		var stdout, stderr bytes.Buffer
 		args := append([]string{"host", "--bundle", c.dir, "--workdir", t.TempDir(), "-check-bundle", digest(c.dir)}, c.flags...)
@@ -443,18 +486,18 @@ func TestRunCommandParts(t *testing.T) {
 		}
 	}
 	// A check that fails, here because the archive does not extract into
-	// a directory that cannot be written, refuses the run, which Open
+	// a directory beneath a regular file, refuses the run, which Open
 	// could still extract into the data directory.
-	locked := filepath.Join(t.TempDir(), "locked")
-	if err := os.Mkdir(locked, 0o555); err != nil {
+	regular := filepath.Join(t.TempDir(), "regular")
+	if err := os.WriteFile(regular, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(locked, 0o755)
 	was := checkDir
-	checkDir = func() (string, error) { return locked, nil }
+	t.Cleanup(func() { checkDir = was })
+	checkDir = func() (string, error) { return filepath.Join(regular, "check"), nil }
 	code, out, errOut = runIt("f/app/ingest", "-part", "notify", "-bun", wrapper)
 	checkDir = was
-	if code == 0 || !strings.Contains(errOut, "permission denied") {
+	if code == 0 || !strings.Contains(errOut, "not a directory") {
 		t.Errorf("a check that fails: exit code %d, stdout %s, stderr %q", code, out, errOut)
 	}
 	if data, err := os.ReadFile(starts); err == nil {
@@ -466,6 +509,31 @@ func TestRunCommandParts(t *testing.T) {
 	}
 	if data, err := os.ReadFile(starts); err != nil || !strings.Contains(string(data), "start") {
 		t.Errorf("the wrapper counted no process of a run: %q, %v", data, err)
+	}
+	// Without a part, the run checks its kind where it always has, after
+	// Open: the bundle's own refusal, here of its digest, comes first.
+	plainContract := filepath.Join(dir, "plain.yaml")
+	if err := os.WriteFile(plainContract, []byte("roots: [{flow: f/app/notify}]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pb := filepath.Join(dir, "plain.wlb")
+	if code := run([]string{"build", folder, "-contract", plainContract, "-o", pb, "-bun", bun, "-helper", helper}, &stdout, &stderr); code != 0 {
+		t.Fatalf("build exit code %d: %s", code, stderr.String())
+	}
+	zero := "sha256:" + strings.Repeat("0", 64)
+	for _, c := range []struct {
+		flags []string
+		says  string
+	}{
+		{[]string{"-kind", "typo", "-digest", zero}, "want " + zero},
+		{[]string{"-kind", "typo"}, `wl: run kind "typo" is neither flow nor script`},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		args := append([]string{"run", "f/app/notify", "--bundle", pb, "-harness-runtime", runtime, "-bun", bun}, c.flags...)
+		if code := run(args, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), c.says) {
+			t.Errorf("a bundle without parts, %v: exit code %d, stderr %q; want it to say %q", c.flags, code, stderr.String(), c.says)
+		}
 	}
 }
 

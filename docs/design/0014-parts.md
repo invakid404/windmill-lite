@@ -209,7 +209,7 @@ A host selects a part wherever it opens a bundle:
 - **The CLI's `run -part`** checks the run's kind and its target against
   the part's roots before it starts any process, and then opens the
   bundle that it checked, by its digest. A check that fails refuses the
-  run.
+  run. A run without a part checks its kind as before.
 - **The result cache** keys of a bundle with parts hold the part, so a
   cache that two parts' runtimes share keeps their entries apart. The keys
   of a bundle without parts are unchanged.
@@ -235,6 +235,10 @@ A host selects a part wherever it opens a bundle:
   another part, or none.
 - **The engine takes the part once.** A second `-part`, such as one among
   the host SDK's `engineFlags` after its `part` option, is a usage error.
+- **The host says that it serves parts.** For a bundle with parts, the
+  engine's check of the bundle and its host mode need `-host-parts`, which
+  the host SDK passes. A host SDK of an earlier release passes none, so
+  its check fails before it would load the plugin for any part.
 - **A host-mode process serves one part of one bundle.** Its first
   `connect()` binds the process to the bundle's digest, the part and the
   plugin part, or to bundles without parts. Every copy of the SDK in the
@@ -245,7 +249,8 @@ A host selects a part wherever it opens a bundle:
   copy of the SDK: the digest fixes its bytes, so its setup runs once.
 - **The host-mode SDK** reads its bundle directory and its part-related
   options once, before it awaits anything. `hostModules` holds only the
-  part's own modules.
+  part's own modules. It reads a module's value, a getter's included, only
+  once the part and the process are checked.
 
 ### Compatibility
 
@@ -273,6 +278,12 @@ as before, and a host that selects no part sees no change.
   setup with effects moves into the part functions.
 - **Each part's deviations** are its own: `wl`'s `BuildInfo` gives the
   part's, and the manifest's top-level deviations cover every part.
+- **Bundles are verified when opened.** A runtime verifies a bundle and
+  its harness runtime once, when it opens them, and a harness process that
+  starts later loads the files that are there then. So a directory bundle
+  or runtime tree changed in place can load another part's files or the
+  plugin, as it can load unverified files of any bundle. Deploy each
+  release to a new directory, or as an archive.
 - **Another part's roots** cannot be started or dispatched by a part's
   runtime, unless the part lists them too. A flow that another part lists
   as a root can still run nested in this part's run, when one of this

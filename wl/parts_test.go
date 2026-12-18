@@ -327,6 +327,30 @@ func TestOpenPartRefusals(t *testing.T) {
 	}
 }
 
+// TestOpenPartRefusesHostWithoutParts: in host mode, a bundle with parts
+// is refused, before the handshake and with the host told why, to a host
+// that does not serve parts (Host.Parts), as a host SDK of an earlier
+// release, which loads the bundle's plugin for any part, does not.
+func TestOpenPartRefusesHostWithoutParts(t *testing.T) {
+	bun := bunOrSkip(t)
+	out, _ := buildContractBundle(t, bun, partsFiles, partsContract)
+	want := "wl: the bundle has parts, and the host does not serve bundles with parts (Host.Parts, the host command's -host-parts): use a host SDK that does"
+	for _, part := range []string{"report", "notify"} {
+		work := t.TempDir()
+		_, err, _, w := openHost(t, out, Options{Host: &Host{Workdir: work}, Part: part, EngineVersion: Version()}, work)
+		if err == nil || err.Error() != want || w.Reject == nil || !strings.Contains(w.Reject.Message, want) {
+			t.Errorf("the part %s for a host without parts: %v, welcome %+v", part, err, w.Reject)
+		}
+	}
+	// A host that serves parts gets past it, to its hello, which names no
+	// part here.
+	work := t.TempDir()
+	_, err, _, _ := openHost(t, out, Options{Host: &Host{Workdir: work, Parts: true}, Part: "report", EngineVersion: Version()}, work)
+	if err == nil || !strings.Contains(err.Error(), `bundle_mismatch: the harness serves the part "" of the bundle, and the engine the part "report"`) {
+		t.Errorf("the part report for a host with parts: %v", err)
+	}
+}
+
 // countingBun returns a command that runs bun, and the file in which it
 // writes a line each time it starts a harness process (main.ts): a test
 // reads it to count the processes that a runtime started.

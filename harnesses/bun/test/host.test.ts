@@ -214,6 +214,40 @@ describe("connect with parts", () => {
       expect(registry().get(PARTS_MODULE)).toEqual({ tag: "a" });
     }), 20_000);
 
+  test("reads a lazy host-provided module only once the part lists it and the process may serve it", () =>
+    unbound(async () => {
+      const g = globalThis as Record<string, unknown>;
+      let reads = 0;
+      // A map whose entry loads its module on first use, as a lazy
+      // require does; the module marks the process.
+      const lazy = () =>
+        Object.defineProperty({}, PARTS_MODULE, {
+          enumerable: true,
+          get() {
+            reads++;
+            g.wlLazyModule = "a";
+            return { tag: "a" };
+          },
+        });
+      const dir = partsBundle();
+      // The process serves the part b, which lists no module.
+      expect(await connectIn(dir, { part: "b" })).toBe("engine_start");
+      // The part b again with a's module, and the part a, which lists it,
+      // in this process bound to b: both are refused, the getter unread.
+      expect(await connectIn(dir, { part: "b", hostModules: lazy() })).toBe("options");
+      expect(await connectIn(dir, { part: "a", hostModules: lazy() })).toBe("options");
+      expect(reads).toBe(0);
+      expect(g.wlLazyModule).toBeUndefined();
+      expect(registry().has(PARTS_MODULE)).toBe(false);
+      // A process that serves the part a reads it once, and registers it.
+      await unbound(async () => {
+        expect(await connectIn(dir, { part: "a", hostModules: lazy() })).toBe("engine_start");
+      });
+      expect(reads).toBe(1);
+      expect(registry().get(PARTS_MODULE)).toEqual({ tag: "a" });
+      delete g.wlLazyModule;
+    }), 20_000);
+
   test("binds the process to one part of one bundle, with its plugin part, from its first connect", () =>
     unbound(async () => {
       const first = partsBundle();

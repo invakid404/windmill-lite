@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,7 @@ func runHost(args []string, stderr io.Writer) int {
 	data := fs.String("data", "", "the data `directory` the runtime writes into (default: a temporary one, removed afterwards)")
 	digest := fs.String("digest", "", "the bundle `digest` the bundle must have")
 	part := partFlag(fs, "the `part` of a bundle with parts that the host serves, which a bundle with parts needs, given once (ADR 0014)")
+	hostParts := fs.Bool("host-parts", false, "the host serves bundles with parts: it registers the part's host-provided modules alone, and loads the bundle's plugin only for the part's plugin part; a bundle with parts needs it (the Bun host SDK passes it, ADR 0014)")
 	variables := fs.String("variables", "", "a JSON `file` of host variables, keyed by path, as in a bundle's data/variables.json; secrets go here")
 	resources := fs.String("resources", "", "a JSON `file` of host resources, keyed by path, as in a bundle's data/resources.json")
 	pluginTimeout := fs.Duration("plugin-timeout", 0, "how long a host_call to the host's plugin waits for its reply (default 1m)")
@@ -60,7 +62,7 @@ func runHost(args []string, stderr io.Writer) int {
 		return 1
 	}
 	if *checkBundle != "" {
-		return checkHostBundle(*bundlePath, *digest, *checkBundle, *part, fail)
+		return checkHostBundle(*bundlePath, *digest, *checkBundle, *part, *hostParts, fail)
 	}
 	// The host passes the side channel of its steps' child groups as
 	// file descriptor 4 (WR-55); a host that passes none announces them on
@@ -71,7 +73,7 @@ func runHost(args []string, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	host := &wl.Host{Conn: conn, Workdir: *workdir, KillAfter: *killAfter, SkipArgsFile: *skipArgsFile}
+	host := &wl.Host{Conn: conn, Workdir: *workdir, KillAfter: *killAfter, SkipArgsFile: *skipArgsFile, Parts: *hostParts}
 	if *killAfter == 0 {
 		host.KillAfter = -1
 	}
@@ -131,10 +133,14 @@ func runHost(args []string, stderr io.Writer) int {
 // command reads them. The bundle must be a directory, and verify against
 // its manifest and the -digest pin, if any; its digest must be want, the
 // digest of the manifest that the host read; and this engine version must
-// have built it; and part must select a part of it, as Options.Part does
-// (ADR 0014), whose program is the part's (Manifest.CheckProgram). The host SDK runs it before it loads a bundle's own plugin,
-// which runs before the handshake could report a refusal.
-func checkHostBundle(dir, pin, want, part string, fail func(error) int) int {
+// have built it. For a bundle with parts, the host must serve parts
+// (hostParts, -host-parts, as Host.Parts), and part must select a part of
+// it, as Options.Part does (ADR 0014), whose program is the part's
+// (Manifest.CheckProgram). The host SDK runs it before it loads a bundle's
+// own plugin, which runs before the handshake could report a refusal: a
+// host SDK of an earlier release, which passes no -host-parts, would load
+// the plugin for any part.
+func checkHostBundle(dir, pin, want, part string, hostParts bool, fail func(error) int) int {
 	// Host mode opens a bundle directory, which the host loads too, and
 	// never an archive.
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -149,6 +155,9 @@ func checkHostBundle(dir, pin, want, part string, fail func(error) int) int {
 	}
 	if engine := resolveVersion(); v.Manifest.Engine.Version != engine {
 		return fail(fmt.Errorf("engine %s built the bundle; this engine is %s", v.Manifest.Engine.Version, engine))
+	}
+	if v.Manifest.Parts != nil && !hostParts {
+		return fail(errors.New("the bundle has parts, and the host does not serve bundles with parts (-host-parts): use a host SDK that does"))
 	}
 	file, _, err := v.Manifest.Program(part)
 	if err != nil {

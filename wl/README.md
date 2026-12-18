@@ -135,6 +135,17 @@ checks fails:
 6. The engine runs every feature that the bundle's flows use
    (`ErrUnsupported`).
 
+**An open bundle does not change.** `Open` verifies the bundle and the
+harness runtime once, when it opens them.
+
+- Harness processes that start later, at a first step or in place of one
+  that ended, load the files that are there then.
+- So a directory bundle and the harness runtime tree must not change while
+  a runtime has them open. Deploy each release to a new directory, or as
+  an archive, which `Open` extracts into the data directory.
+- A file changed in place can run code that no check saw. In a bundle with
+  parts, that can be another part's modules or the bundle's plugin.
+
 Harness processes start on the first step, and a bundle with no step
 starts none. In `warm` mode, `Open` starts them earlier in two cases:
 
@@ -1166,6 +1177,7 @@ to write another such engine.
 | `Workdir` | The working directory that the host passed. It must be a directory that the runtime can write, and already the host's working directory. Required. |
 | `SkipArgsFile` | The host's statement that its own code never reads `args.json` in `Workdir`. For a bundle none of whose scripts can read the file, the runtime then writes none. |
 | `KillAfter` | The time without a frame from the host after which the runtime kills the host with `SIGKILL`. Zero means 30 s, and a negative value turns the watchdog off. |
+| `Parts` | The host's statement that it serves bundles with parts: it registers the part's host-provided modules alone, and loads the bundle's plugin only for the part's plugin part. `Open` refuses a bundle with parts without it, before the handshake. The Bun host SDK makes it with the `host` command's `-host-parts`. |
 
 The [Bun host SDK](../harnesses/bun/README.md#host-mode-and-the-host-sdk)
 describes host mode from the host's side, and the
@@ -1504,6 +1516,7 @@ build helper's dependencies, and skip without them unless
 | `parts_test.go`, the refusals | `TestOpenPartRefusals`: every refusal of `Options.Part`, and the checks per part. They are `Options.Plugin` beside a plugin part, providers in both places or in neither, a plugin part that the module does not define, and a plugin of parts without a part. A part without a plugin runs a step in `fresh` mode. | Yes |
 | `parts_test.go`, before any start | `TestOpenPartRefusesBeforeStart`, for a part without a plugin part: `Options.Plugin` that is the bundle's own plugin, by path, a path through a missing directory, link or copy, and one that cannot be read. Also a part whose file holds another part's program, under matching digests. None starts a harness process. | Yes |
 | `parts_test.go`, an earlier runtime | `TestOpenPartRefusesRuntimeWithoutParts`: a bundle with parts built for, and opened with, a harness runtime without `capabilities.json` is refused, and starts no process. | Yes |
+| `parts_test.go`, an earlier host | `TestOpenPartRefusesHostWithoutParts`: in host mode, a bundle with parts is refused to a host without `Host.Parts`, before the handshake, with the host told why. A host with it gets to its hello. | Yes |
 | `parts_test.go`, recycling | `TestOpenPartsRecycle`: a process that the pool recycles is replaced by one of the same part, with its plugin part and modules. | Yes |
 | `parts_test.go`, roots and cache | `TestPartRootsAndCache`: a flow that a part's root calls runs inside that root's run, and is refused as a run of its own; a bundle without parts runs it. A result cache that two parts share keeps their entries apart. | Yes |
 | `codebaseplugin_test.go` | A bundle whose plugin esbuild built from `internal/bundle`'s fixture `testdata/codebaseplugin`: a codebase script, and a file of a codebase entry outside the folder. In 16 concurrent runs, each step reads the value that the plugin's `around` wrapper put into a host-provided module for its run, made with the entry's path alias, `define` and asset (`TestBundledCodebasePluginSharesHostModule`) | Yes |

@@ -736,7 +736,12 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // directory, whatever o.bundle or the working directory become.
   const given = o.bundle;
   const bundle: string = typeof given === "string" ? resolve(given) : given;
-  const hostModules: [string, object][] = Object.entries(o.hostModules ?? {});
+  // The host's modules as their own enumerable properties' descriptors,
+  // whose values are read only once their keys are checked against the
+  // part and the process (below): a getter, such as a lazy require, of a
+  // module that this process does not register never runs.
+  const moduleSource = o.hostModules ?? {};
+  const moduleEntries = Object.entries(Object.getOwnPropertyDescriptors(moduleSource)).filter(([, d]) => d.enumerable);
   // The engine takes -part once, so engineFlags that set it again are its
   // usage error; a value that reads like the flag is the other flag's.
   const engineFlags = [...(o.engineFlags ?? [])];
@@ -848,7 +853,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     else bundled = undefined;
     // The registry is the process's: a module of another part, which
     // this part's processes never register, is not put in it.
-    for (const [key] of hostModules) {
+    for (const [key] of moduleEntries) {
       if (!listed.includes(key)) {
         throw new HostError("options", `hostModules has the module ${JSON.stringify(key)}, which the part ${part} does not list; its modules are ${listed.length > 0 ? listed.join(", ") : "none"}`);
       }
@@ -864,6 +869,9 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     }
     throw new HostError("options", `the bundle has its own host plugin, ${String(bundled.key)}, and the plugin option gives another; give one of them`);
   }
+  // The keys and the process are checked: the modules' values now, a
+  // getter's once.
+  const hostModules = moduleEntries.map(([key, d]): [string, object] => [key, (d.get !== undefined ? d.get.call(moduleSource) : d.value) as object]);
   // This process evaluates the bundle's own plugin before the engine's
   // handshake reports whether the bundle verified, so it checks the
   // module first and takes it, before it publishes any process-wide state:
@@ -918,6 +926,11 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   const hostFlags = [
     ...["--bundle", bundle, "--workdir", workdir, "--kill-after", `${killAfter}ms`],
     ...(part !== undefined ? ["-part", part] : []),
+    // This SDK serves bundles with parts, and says so: the engine refuses
+    // a bundle with parts to a host that does not, such as an SDK of an
+    // earlier release, whose check would let it load the plugin for any
+    // part.
+    ...(parts !== undefined ? ["-host-parts"] : []),
     ...(o.readCache ? ["-read-cache"] : []),
     ...(o.skipArgsFile ? ["-skip-args-file"] : []),
     ...(o.resultPollsForAllJobs ? ["-result-polls-for-all-jobs"] : []),

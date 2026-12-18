@@ -55,6 +55,14 @@ type Host struct {
 	// stopped, the runtime sends it SIGKILL and its connection ends. Zero
 	// means 30 s; a negative value disables the watchdog.
 	KillAfter time.Duration
+	// Parts is the host's statement that it serves bundles with parts
+	// (ADR 0014): it registers the selected part's host-provided modules
+	// alone, and loads the bundle's plugin only for a part with a plugin
+	// part. Open refuses a bundle with parts without it, before the
+	// handshake. A host of an earlier release, which would load the
+	// bundle's plugin for any part, does not make it. The Bun host SDK
+	// makes it, with the host command's -host-parts.
+	Parts bool
 }
 
 // The reject codes with which Open refuses a host (ADR 0004 host mode):

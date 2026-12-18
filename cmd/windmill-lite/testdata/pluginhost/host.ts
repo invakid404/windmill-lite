@@ -59,17 +59,28 @@
 //     reports each HostError's code and message, and whether the plugin
 //     module loaded.
 //   - part-dirs: serves the part notify of WL_BUNDLE, a bundle with parts,
-//     and runs f/app/notify, four times in one process. First through
-//     options whose bundle is WL_BUNDLE at its first read and WL_PLAIN, a
-//     bundle without parts, at every later one; then from a copy of the
-//     bundle in another directory; then from a second copy of this SDK on
-//     WL_BUNDLE and from this one on the copy, at once. It reports how
-//     often the bundle option was read, each run's status, the first
-//     run's result, and what the plugin module recorded in the process.
+//     and runs f/app/notify, three times in one process. It holds the
+//     part's setup on globalThis.wlPushGate, and connects twice at once:
+//     through options whose bundle is WL_BUNDLE at its first read and
+//     WL_PLAIN, a bundle without parts, at every later one; and from a
+//     second copy of this SDK on a copy of the bundle in another
+//     directory. Once the engine has checked the bundle for both, it
+//     records what the plugin module has recorded, opens the gate, and
+//     runs on both; then it connects again on the copy. It reports how
+//     often the bundle option was read, the checks before the gate
+//     opened, each run's status, the first run's result, and what the
+//     plugin module recorded while held and at the end.
+//   - legacy-check: what a host SDK of an earlier release does before it
+//     loads a bundle's own plugin: the engine's check of WL_BUNDLE, a
+//     bundle with parts, with the part WL_PART among the host command's
+//     flags, and without -host-parts unless WL_HOST_PARTS is set; on its
+//     success, the import of the bundle's plugin module, for any part. It
+//     reports the check's exit code and output, and what the plugin module
+//     recorded.
 //
 // Environment: WL_ENGINE (the engine binary) and the scenario's variables.
 
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, HostError } from "../../../../harnesses/bun/host/index.ts";
@@ -288,10 +299,20 @@ switch (env.WL_SCENARIO) {
     break;
   }
   case "part-dirs": {
-    const engine = env.WL_ENGINE!;
+    const g = globalThis as any;
     const workdir = process.cwd();
-    const copy = mkdtempSync(join(tmpdir(), "wl-part-dirs-"));
+    const scratch = mkdtempSync(join(tmpdir(), "wl-part-dirs-"));
+    const copy = join(scratch, "bundle");
     cpSync(env.WL_BUNDLE!, copy, { recursive: true });
+    // The engine, wrapped to count the checks of the bundle that end.
+    const checks = join(scratch, "checks");
+    const engine = join(scratch, "engine");
+    writeFileSync(
+      engine,
+      `#!/bin/sh\ncase "$2" in -check-bundle) '${env.WL_ENGINE}' "$@"; c=$?; echo done >> '${checks}'; exit $c;; esac\nexec '${env.WL_ENGINE}' "$@"\n`,
+    );
+    chmodSync(engine, 0o755);
+    const checked = () => (existsSync(checks) ? readFileSync(checks, "utf8").split("\n").filter(Boolean).length : 0);
     // Another instance of the SDK's module, as a second install gives.
     const sdk2 = (await import("../../../../harnesses/bun/host/index.ts?copy")) as typeof import("../../../../harnesses/bun/host/index.ts");
     let reads = 0;
@@ -310,12 +331,33 @@ switch (env.WL_SCENARIO) {
       await h.close();
       return r.result;
     };
-    const first = await runOn(await connect(changing));
+    // The part's setup waits for the gate.
+    let open!: () => void;
+    g.wlPushGate = new Promise<void>((r) => (open = r));
+    const pending = [connect(changing), sdk2.connect({ engine, bundle: copy, workdir, part: "notify" })];
+    // Both connects have passed the engine's check, after which each
+    // would load the plugin, and the factory has been called.
+    for (let i = 0; i < 600 && (checked() < 2 || !(g.wlPluginLoads ?? []).includes("push")); i++) await Bun.sleep(50);
+    await Bun.sleep(500);
+    const checks2 = checked();
+    const held = [...(g.wlPluginLoads ?? [])];
+    open();
+    const [a, b] = await Promise.all(pending);
+    const first = await runOn(a);
+    await runOn(b);
     await runOn(await connect({ engine, bundle: copy, workdir, part: "notify" }));
-    const both = await Promise.all([sdk2.connect({ engine, bundle: env.WL_BUNDLE!, workdir, part: "notify" }), connect({ engine, bundle: copy, workdir, part: "notify" })]);
-    for (const h of both) await runOn(h);
-    rmSync(copy, { recursive: true, force: true });
-    report = { reads, statuses, first, loads: (globalThis as any).wlPluginLoads ?? [] };
+    rmSync(scratch, { recursive: true, force: true });
+    report = { reads, checks: checks2, statuses, first, held, loads: g.wlPluginLoads ?? [] };
+    break;
+  }
+  case "legacy-check": {
+    const bundle = env.WL_BUNDLE!;
+    const manifest = readFileSync(join(bundle, "manifest.json"));
+    const digest = "sha256:" + new Bun.CryptoHasher("sha256").update(manifest).digest("hex");
+    const flags = ["--bundle", bundle, "--workdir", process.cwd(), "--kill-after", "30000ms", "-part", env.WL_PART!, ...(env.WL_HOST_PARTS ? ["-host-parts"] : [])];
+    const check = Bun.spawnSync([env.WL_ENGINE!, "host", "-check-bundle", digest, ...flags], { stdout: "ignore", stderr: "pipe" });
+    if (check.exitCode === 0) await import(join(bundle, JSON.parse(manifest.toString()).plugin.file));
+    report = { code: check.exitCode, stderr: check.stderr.toString(), loads: (globalThis as any).wlPluginLoads ?? [] };
     break;
   }
   default:

@@ -381,6 +381,11 @@ recomputes the digest of every file, and checks them against a manifest.
   manifest proves that it is intact, not that it is the one released. A
   changed file with a manifest rewritten to match passes alone, and fails
   against the release manifest or the digest.
+- **Intact when read.** `Verify` checks the files as it reads them, and a
+  runtime verifies a bundle when it opens it. A directory bundle must not
+  change while a runtime has it open, because processes that start later
+  load what is there then ([wl](../../wl/README.md#open)). Deploy each
+  release to a new directory, or as an archive.
 
 `Extract(archive, dir, VerifyOptions)` writes a `.wlb` into `dir`, which
 must not exist or must be empty:
@@ -417,7 +422,9 @@ host opens alone ([parts](../../docs/design/0014-parts.md)).
   hard link to the module is the module.
 - **The imports.** The build reads a Bun copy's imports from the helper,
   and an esbuild copy's from its metafile (`EsbuildHostResult.Read` for
-  the host-provided modules that esbuild builds).
+  the host-provided modules that esbuild builds). It checks every file
+  that esbuild read, a package's under `node_modules` included, though the
+  bundle's sources leave packages out.
 
 `ParseManifest` checks a bundle's parts:
 
@@ -971,8 +978,8 @@ The build has these steps:
 The manifest registers these modules after the Bun build's, which cannot
 import them. `Build` adds the files of the folder that the groups' builds
 read (`EsbuildHostResult.Inputs`) to the sources. `EsbuildHostResult.Read`
-gives, by module key, every file that a copy's build read, for the
-`part_plugin` check.
+gives, by module key, every file that a copy's build read, packages'
+files included, for the `part_plugin` check.
 
 ## The host plugin
 
@@ -1419,7 +1426,7 @@ finding with a case file is a case, or is listed in `deferred.json`.
 | `codebaseplugin_test.go` | `TestBuildCodebasePluginExternalListed` | An `external` rule of the plugin's entry that catches its import of the listed module (the alias, a wildcard, the file's path): the import still resolves to the shim, so the plugin's wrapper fills the registered instance | `WL_BUN` |
 | `codebaseplugin_test.go` | `TestBuildCodebasePluginAssetCollision` | The plugin's asset and a codebase script's asset at one path: different content collides, as the plugin's problem. The same content is shared, and both entries' files are sources | `WL_BUN` |
 | `parts_test.go` | `TestManifestProgram`, `TestParseManifestParts`, `TestCheckProgram` | `Manifest.Program` for each selection. Each refusal of a manifest's parts, with digests that match: none, others than the contract's, a part without its program, and a field of another name or type. A module not listed, listed twice, out of order, of no part, not its contract's, or with another's ID; a plugin part without a plugin or that the contract does not name; `ir.json` beside parts; a bad part name. `CheckProgram` on another part's program | |
-| `parts_test.go` | `TestBuildParts`, `TestBuildPartsRefusesUnlistedModules`, `TestBuildPartsRefusesPluginImports`, `TestBuildPartsRefusesPluginAliases`, `TestBuildPartsCompileErrors` | Two parts that share a script: each part's program and roots, the script, module and plugin stored once, the manifest's `parts` and deviations, and `Verify`. The `part_host_module` refusal, for a listed module and a script, and `part_plugin`, for the plugin as a script and a script or module that imports it, directly or not, under its name or a link. A part's compile errors named by its part, before any bundling | `WL_BUN` for the first four |
+| `parts_test.go` | `TestBuildParts`, `TestBuildPartsRefusesUnlistedModules`, `TestBuildPartsRefusesPluginImports`, `TestBuildPartsRefusesPluginAliases`, `TestBuildPartsRefusesPackagedPlugin`, `TestBuildPartsCompileErrors` | Two parts that share a script: each part's program and roots, the script, module and plugin stored once, the manifest's `parts` and deviations, and `Verify`. The `part_host_module` refusal, for a listed module and a script, and `part_plugin`, for the plugin as a script and a script or module that imports it, directly or not, under its name or a link. Also esbuild's copies that import it from `node_modules`. A part's compile errors named by its part, before any bundling | `WL_BUN` for the first five |
 | `verify_test.go` | `TestVerify`, `TestVerifyArchiveEntries`, `TestWriteArchive`, `TestExtract`, `TestParseManifest`, `TestTreeDigest`, `TestCanonicalize`, `TestManifestDeviations`, `TestFoldKey` | A changed, extra or missing file; a symbolic link; a forgery whose own manifest matches. Archive entries that repeat or escape; directory entries that collide with a file, lie below one, or that the bundle does not have. Links below a harness runtime's directory, the canonical form, `ModeDeviations` both ways, and the case-folding key against `strings.EqualFold`. An extracted archive verifies with the archive's digest, and a non-empty directory is refused | |
 | `env_test.go`, `shim_test.go` | `TestEnvRewriteGolden`, `TestShimGolden`, `TestLateShimGolden`, `TestShimBehaviour`, `TestEnvRewriteFormats`, `TestShimRefusals` | The define tables, the support module, generated shims and late shims, pinned in `testdata/`; shims run on Bun; the rewrite per format; the shim's refusals | `WL_BUN` for `TestShimBehaviour` |
 | `loadorder_test.go` | `TestLoadTimeHostModules`, `TestHostModuleOrder`, `TestHostModuleOrderWithoutLazyCycles`, `TestLazyImports` | Which imports of listed modules are lazy; the order, with its late imports and cycle errors. 6,000 random lists of up to 8 modules: each without lazy cycles gets the order that counting every import gives. The helper's `lazy` request on `import()` calls in functions, at top level and in class bodies, with literal and folded specifiers | `WL_BUN` for the last |

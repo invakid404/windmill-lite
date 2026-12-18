@@ -919,6 +919,9 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if got := rt.manifest.Engine.Version; got != rt.version {
 		return nil, fmt.Errorf("%w: engine %s built it, and this runtime is %s", ErrEngineVersion, got, rt.version)
 	}
+	if rt.manifest.Parts != nil && opts.Host != nil && !opts.Host.Parts {
+		return nil, errors.New("wl: the bundle has parts, and the host does not serve bundles with parts (Host.Parts, the host command's -host-parts): use a host SDK that does")
+	}
 	// The program of the part the host selects (ADR 0014), or of the
 	// bundle without parts.
 	file, part, err := rt.manifest.Program(opts.Part)

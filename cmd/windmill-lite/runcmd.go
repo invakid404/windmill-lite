@@ -107,11 +107,12 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	// Deferred first, so it runs after the runtime's Close.
 	defer closeStore()
 	opts.ResourceStore = resourceStore
-	// Open starts the plugin, so a kind that the run would refuse is
-	// refused before it, with the run's error. So is a target that is not
-	// one of the part's roots; the run is then of the bundle checked, by
-	// its digest.
-	if *kind != "" && *kind != wl.KindFlow && *kind != wl.KindScript {
+	// For a part, Open starts the part's plugin, so a kind that the run
+	// would refuse is refused before it, with the run's error. So is a
+	// target that is not one of the part's roots; the run is then of the
+	// bundle checked, by its digest. Without a part, the run refuses a kind
+	// after Open, as it always has.
+	if *part != "" && *kind != "" && *kind != wl.KindFlow && *kind != wl.KindScript {
 		return fail(fmt.Errorf("wl: run kind %q is neither %s nor %s", *kind, wl.KindFlow, wl.KindScript))
 	}
 	if opts.Digest, err = checkPartTarget(*bundlePath, opts.Digest, *part, *kind, pos[0]); err != nil {

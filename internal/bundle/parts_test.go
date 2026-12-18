@@ -564,3 +564,58 @@ parts:
 		t.Errorf("the refused build wrote %s: %v", cfg.Out, err)
 	}
 }
+
+// TestBuildPartsRefusesPackagedPlugin refuses the host plugin's module
+// where it lives under node_modules outside the folder, and esbuild builds
+// the copies that import it: a codebase script of the other part that
+// imports it, and a host-provided module outside the folder that the other
+// part lists and that imports it. Each copy would run the plugin's top
+// level in the other part's processes.
+func TestBuildPartsRefusesPackagedPlugin(t *testing.T) {
+	bun := bunPath(t)
+	dir := writeFolder(t, map[string]string{
+		"lib/node_modules/demo/hooks.mjs": "globalThis.hooksLoaded = true;\n" +
+			"export const tag = \"hooks\";\n" +
+			"export default { parts: { ingest: () => ({ onRunEnd: () => [] }) } };\n",
+		"lib/helper.ts": "import { tag } from \"./node_modules/demo/hooks.mjs\";\nexport const helper = tag;\n",
+		"windmill/wmill.yaml": "defaultTs: bun\nincludes: [\"f/**\"]\ncodebases:\n" +
+			"  - relative_path: ../lib\n    includes: [\"f/cb/**\"]\n",
+		"windmill/f/cb/plain.ts": "export async function main() { return 1; }\n",
+		"windmill/f/cb/use.ts": "import { tag } from \"../../../lib/node_modules/demo/hooks.mjs\";\n" +
+			"export async function main() { return tag; }\n",
+	})
+	cfg := partsConfig(t, bun, nil, `plugin: ../lib/node_modules/demo/hooks.mjs
+parts:
+  ingest:
+    roots: [{script: f/cb/plain}]
+    plugin_part: ingest
+  notify:
+    roots: [{script: f/cb/use}]
+    host_modules: [../lib/helper.ts]
+`)
+	cfg.Folder = filepath.Join(dir, "windmill")
+	_, err := Build(context.Background(), cfg)
+	var be *BuildError
+	if !errors.As(err, &be) {
+		t.Fatalf("Build: %v", err)
+	}
+	var got []string
+	for _, p := range be.Problems {
+		if p.Kind != ProblemPartPlugin {
+			t.Errorf("problem %+v", p)
+			continue
+		}
+		got = append(got, p.Item+": "+p.Message)
+	}
+	tail := " the host plugin's module ../lib/node_modules/demo/hooks.mjs: a part's processes load that module only as its plugin, so move what is shared into a module of its own"
+	want := []string{
+		"host module ../lib/helper.ts: the bundle has parts, and this copy includes" + tail,
+		"script f/cb/use: the bundle has parts, and this copy includes" + tail,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %q\nwant %q", got, want)
+	}
+	if _, err := os.Stat(cfg.Out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the refused build wrote %s: %v", cfg.Out, err)
+	}
+}

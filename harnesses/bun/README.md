@@ -290,9 +290,15 @@ shape with `bundle` ([Errors and refusals](#errors-and-refusals)):
    module that the host left out: a step that imports it fails when it
    loads. Of a bundle with parts, step 2 has refused a key that the part
    does not list.
+   - **Values are read last.** `connect` takes the option's own enumerable
+     properties without reading them. It reads a value, and calls a
+     getter, only once step 2 has checked the part, the process and the
+     `plugin` option. So a lazy module that the part does not list, or
+     that this process may not serve, never loads.
 4. It extracts the bundle's codebase assets into `workdir` (`assets`).
 5. It starts the engine as `<engine> host --bundle <bundle> --workdir
-   <workdir> --kill-after <ms>ms`, then `-part`, `-read-cache`,
+   <workdir> --kill-after <ms>ms`, then `-part` and, for a bundle with
+   parts, `-host-parts`, then `-read-cache`,
    `-skip-args-file`, `-result-polls-for-all-jobs`, a `-foreign-windmill`
    flag for each origin, the `-remote-windmill` flags of `remoteWindmill`, and
    `engineFlags`, as the options ask (`engine_start`). The
@@ -2011,7 +2017,7 @@ cd harnesses/bun && bun test
 | `test/plugin.test.ts`, plugins of parts | `loadPlugin` calls the selected part's function alone, once, also for loads that overlap. It refuses a part that the plugin does not define, one that is not a function or returns no plugin, no part for a plugin of parts, and a part for a plugin without parts. A hidden hook, a symbol key or a class instance makes a plugin without parts |
 | `test/host.test.ts` | The SDK: the shared working-directory cases (`conformance/protocol/host/workdir.json`) through `checkWorkdir`, the shared version cases (`versions.json`) through `versionsPair`, the refusals before the engine starts, the assets, a run's `onSettled` in its own scope, and the run frame's selectors, halts and deadlines. |
 | `test/host.test.ts`, the engine's flags and environment | `test/argsengine.ts`, a stand-in engine, records the flags that `resourceStore` and `remoteWindmill` pass, and whether its `WL_REDIS_URL` and `WL_REMOTE_WINDMILL_TOKEN` are set and equal the expected values. The URL, with its variable unset and set in the test, and the token reach the engine's environment, never its arguments. The flags keep the values that `connect()` checked, and a `remoteWindmill` that is not usable is refused with `options`, without its value. |
-| `test/host.test.ts`, connect with parts | `connect()` on manifests of parts: engine flags whose values read like `-part` are passed on, and a module of another part is refused before anything is registered. The process is bound to its first part, bundle and plugin part, or to bundles without parts. |
+| `test/host.test.ts`, connect with parts | `connect()` on manifests of parts: engine flags whose values read like `-part` are passed on, and a module of another part is refused before anything is registered. A lazy module is read only for a part that lists it, in a process that may serve it. The process is bound to its first part, bundle and plugin part, or to bundles without parts. |
 | `test/host.test.ts`, a plugin's `heldAge` | A bundle's host plugin whose `heldAge` is an accessor that throws connects, and the accessor never runs: host mode does not read it. |
 | `test/host.test.ts`, the collect trigger | Hosts that `test/heartbeatengine.ts` welcomes, mostly with a 10 ms heartbeat, with a stand-in for `Bun.gc`. The tests check the mark, the cooldown, the counters, failed collections and the `options` refusals. For the default policy, `"idle"`, they check its waits for runs, steps and the quiet period, and how `close()` and an engine exit clear its timer. They also check `"heartbeat"`, the recycle triggers left as they are, and when the heartbeat observer runs. |
 | `test/hostmodules.test.ts` | `registerHostModules`: a copy's namespace, or the view that a copy exports as `windmill-lite.exports` as its one export, whose reads follow a binding that the module reassigns. A copy that exports that name beside others is registered by its namespace. Of a bundle with parts, the part's modules alone, and no other part's loads; a missing, unknown or superfluous part is refused |

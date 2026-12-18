@@ -493,7 +493,9 @@ func partPluginProblems(root, file string, prog map[string]*ir.Script, names map
 
 // readInputs are the files that an esbuild bundle read, from its
 // metafile, inside the folder or outside it, by their paths from the sync
-// root: its inputs that are not esbuild's own or a package's.
+// root: every input that is a file, a package's under node_modules
+// included, and not esbuild's own. The part_plugin check reads them all;
+// the sources that a bundle records are chosen apart (folderInputs).
 func readInputs(metafile json.RawMessage) []string {
 	var mf struct {
 		Inputs map[string]json.RawMessage `json:"inputs"`
@@ -503,7 +505,7 @@ func readInputs(metafile json.RawMessage) []string {
 	}
 	var out []string
 	for p := range mf.Inputs {
-		if strings.HasPrefix(p, pluginNamespace+":") || strings.HasPrefix(p, "<") && strings.HasSuffix(p, ">") || slices.Contains(strings.Split(p, "/"), "node_modules") {
+		if strings.HasPrefix(p, pluginNamespace+":") || strings.HasPrefix(p, "<") && strings.HasSuffix(p, ">") {
 			continue
 		}
 		out = append(out, path.Clean(p))
