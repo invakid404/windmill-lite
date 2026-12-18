@@ -248,6 +248,73 @@ describe("connect with parts", () => {
       delete g.wlLazyModule;
     }), 20_000);
 
+  test("checks the bundle's plugin before it reads any host-provided module, with parts or without", () =>
+    unbound(async () => {
+      let reads = 0;
+      const lazy = () =>
+        Object.defineProperty({}, PARTS_MODULE, {
+          enumerable: true,
+          get() {
+            reads++;
+            return { tag: "a" };
+          },
+        });
+      // A plugin whose bytes are not the manifest's, of a bundle without
+      // parts and of a part that uses it.
+      const stale = "sha256:" + "0".repeat(64);
+      const plain = pluginBundle("export default {};\n", { digest: stale });
+      expect(await connectIn(plain, { hostModules: lazy() })).toBe("bundle");
+      const parted = pluginBundle("export default { parts: { x: () => ({}) } };\n", { digest: stale });
+      const manifest = JSON.parse(readFileSync(join(parted, "manifest.json"), "utf8"));
+      manifest.host_modules = [{ key: PARTS_MODULE, id: "f/parts-test/m" }];
+      manifest.parts = { a: { host_modules: [PARTS_MODULE], plugin_part: "x", deviations: [] } };
+      writeFileSync(join(parted, "manifest.json"), JSON.stringify(manifest));
+      expect(await connectIn(parted, { part: "a", hostModules: lazy() })).toBe("bundle");
+      expect(reads).toBe(0);
+      expect(registry().has(PARTS_MODULE)).toBe(false);
+      expect((globalThis as Record<symbol, unknown>)[SERVED]).toBeUndefined();
+    }), 20_000);
+
+  test("keeps the process bound to a part whose module's getter had an effect and threw", () =>
+    unbound(async () => {
+      const g = globalThis as Record<string, unknown>;
+      const throwing = Object.defineProperty({}, PARTS_MODULE, {
+        enumerable: true,
+        get() {
+          g.wlLazyEffect = "a";
+          throw new Error("a dependency of the module failed");
+        },
+      });
+      const dir = partsBundle();
+      try {
+        expect(await connectIn(dir, { part: "a", hostModules: throwing })).toBe("Error: a dependency of the module failed");
+        expect(g.wlLazyEffect).toBe("a");
+        // The getter's effects are the part a's: the part b is refused.
+        expect(await connectIn(dir, { part: "b" })).toBe("options");
+      } finally {
+        delete g.wlLazyEffect;
+      }
+    }), 20_000);
+
+  test("registers the module that reading the host's property gives, of a bundle with parts or without", async () => {
+    // A registry that loads its modules on access, by a Proxy whose
+    // properties hold placeholders.
+    const placeholder = { loaded: false };
+    const real = { loaded: true };
+    const lazy = () => new Proxy({ [PARTS_MODULE]: placeholder }, { get: (t, k) => (k === PARTS_MODULE ? real : Reflect.get(t, k)) });
+    const plain = tempDir("wl-host-plain-");
+    writeFileSync(join(plain, "manifest.json"), JSON.stringify({ host_modules: [{ key: PARTS_MODULE, id: "f/parts-test/m" }], files: {} }));
+    await unbound(async () => {
+      expect(await connectIn(plain, { hostModules: lazy() })).toBe("engine_start");
+    });
+    expect(registry().get(PARTS_MODULE)).toBe(real);
+    registry().delete(PARTS_MODULE);
+    await unbound(async () => {
+      expect(await connectIn(partsBundle(), { part: "a", hostModules: lazy() })).toBe("engine_start");
+    });
+    expect(registry().get(PARTS_MODULE)).toBe(real);
+  }, 20_000);
+
   test("binds the process to one part of one bundle, with its plugin part, from its first connect", () =>
     unbound(async () => {
       const first = partsBundle();

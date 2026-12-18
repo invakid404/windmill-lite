@@ -315,13 +315,14 @@ func TestHostPartFlagValue(t *testing.T) {
 	}
 }
 
-// TestHostPartDirs serves one part in one host process four times
-// (testdata/pluginhost/host.ts, part-dirs). connect() reads its bundle
-// option once, so options whose bundle changes after that read serve the
-// bundle read. A later connect() from a copy of the bundle in another
-// directory, from a second copy of the SDK, and two at once, take the
-// plugin part already loaded: its module and its function run once in the
-// process.
+// TestHostPartDirs serves one part in one host process three times
+// (testdata/pluginhost/host.ts, part-dirs). The first two connects start
+// at once, while the part's setup is held on a gate: one through options
+// whose bundle changes after its first read, which connect() reads once,
+// and one from a second copy of the SDK on a copy of the bundle in another
+// directory. Both take one load of the plugin part, pending until the gate
+// opens, and a third connect() on the copy takes it too: the plugin module
+// and its part's function run once in the process, while held and after.
 func TestHostPartDirs(t *testing.T) {
 	bun := bunForTest(t)
 	dir := partsBundle(t, bun, partsContract)

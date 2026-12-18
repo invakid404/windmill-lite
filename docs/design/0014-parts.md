@@ -250,7 +250,8 @@ A host selects a part wherever it opens a bundle:
 - **The host-mode SDK** reads its bundle directory and its part-related
   options once, before it awaits anything. `hostModules` holds only the
   part's own modules. It reads a module's value, a getter's included, only
-  once the part and the process are checked.
+  once the bundle's plugin, the part and the process are checked, and the
+  process stays bound to the part if a getter throws.
 
 ### Compatibility
 

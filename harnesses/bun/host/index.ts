@@ -736,12 +736,11 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // directory, whatever o.bundle or the working directory become.
   const given = o.bundle;
   const bundle: string = typeof given === "string" ? resolve(given) : given;
-  // The host's modules as their own enumerable properties' descriptors,
-  // whose values are read only once their keys are checked against the
-  // part and the process (below): a getter, such as a lazy require, of a
-  // module that this process does not register never runs.
+  // The host's modules, whose values are read only once the bundle's
+  // plugin is checked and, for a bundle with parts, the keys and the
+  // process too (below): a getter, such as a lazy require, then runs only
+  // for a module that this process registers.
   const moduleSource = o.hostModules ?? {};
-  const moduleEntries = Object.entries(Object.getOwnPropertyDescriptors(moduleSource)).filter(([, d]) => d.enumerable);
   // The engine takes -part once, so engineFlags that set it again are its
   // usage error; a value that reads like the flag is the other flag's.
   const engineFlags = [...(o.engineFlags ?? [])];
@@ -837,6 +836,8 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // The part this host serves (ADR 0014): its modules and its part of the
   // bundle's plugin, before anything loads.
   let pluginPart: string | undefined;
+  // Of a bundle with parts, the host's module keys, taken once.
+  let moduleKeys: string[] = [];
   if (part !== undefined && typeof part !== "string") throw new HostError("options", "part is the name of a part of the bundle");
   if (parts === undefined) {
     if (part !== undefined) throw new HostError("options", `the part option is ${JSON.stringify(part)}, and the bundle has no parts`);
@@ -853,7 +854,9 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     else bundled = undefined;
     // The registry is the process's: a module of another part, which
     // this part's processes never register, is not put in it.
-    for (const [key] of moduleEntries) {
+    // The keys alone: no value is read yet.
+    moduleKeys = Object.keys(moduleSource);
+    for (const key of moduleKeys) {
       if (!listed.includes(key)) {
         throw new HostError("options", `hostModules has the module ${JSON.stringify(key)}, which the part ${part} does not list; its modules are ${listed.length > 0 ? listed.join(", ") : "none"}`);
       }
@@ -869,9 +872,6 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     }
     throw new HostError("options", `the bundle has its own host plugin, ${String(bundled.key)}, and the plugin option gives another; give one of them`);
   }
-  // The keys and the process are checked: the modules' values now, a
-  // getter's once.
-  const hostModules = moduleEntries.map(([key, d]): [string, object] => [key, (d.get !== undefined ? d.get.call(moduleSource) : d.value) as object]);
   // This process evaluates the bundle's own plugin before the engine's
   // handshake reports whether the bundle verified, so it checks the
   // module first and takes it, before it publishes any process-wide state:
@@ -880,8 +880,15 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
   // the module is imported (below).
   const plugin = bundled === undefined ? undefined : verifiedPlugin(bundle, bundled, files);
   held.release = plugin?.release;
-  // From here on the part's modules and plugin are this process's.
+  // From here on the part's modules and plugin are this process's: the
+  // binding holds before any module's value is read, and stays if reading
+  // one throws, so a getter's effects never serve another part.
   g[SERVED] ??= serving;
+  // The modules' values, now that the plugin, the keys and the process are
+  // checked. Of a bundle without parts, as before parts; of a bundle with
+  // parts, by the keys checked, a getter's once.
+  const hostModules: [string, object][] =
+    parts === undefined ? Object.entries(moduleSource) : moduleKeys.map((key) => [key, (moduleSource as Record<string, object>)[key]]);
   // Before any step module loads: a step that imports a host-provided
   // module takes it from the registry when it loads.
   register(hostModules, listed, diag);
