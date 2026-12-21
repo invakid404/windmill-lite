@@ -1,0 +1,28 @@
+{
+ "summary": "env_exact",
+ "value": {
+  "modules": [
+   {
+    "id": "b",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "flow_env.S"
+      }
+     }
+    }
+   }
+  ],
+  "flow_env": {
+   "S": "$res:f/wl_refs/r"
+  }
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

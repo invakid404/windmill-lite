@@ -2747,7 +2747,8 @@ interface); `WA-Vn` findings come from the independent check of the draft.
     delegating it as a standalone script job (which gets
     `<script path>/<trigger>`).
   - **Scopes.** Deployed-path runs need path-scoped permissions; previews need
-    generic `jobs:run` ([WA-51](#wa-51)).
+    generic `jobs:run`. Since `v1.898.0`, references in the arguments also
+    need `resources:read` and `variables:read` ([WA-51](#wa-51)).
 - **Evidence:** `backend/windmill-api/src/jobs.rs:175-200`, `:250-266`;
   `backend/windmill-api-jobs/src/execution.rs:186-220` (cancel-on-drop guard),
   `:224-226`, `:263-372` (poll loop, timeout, early return), `:374-400`
@@ -2826,6 +2827,28 @@ interface); `WA-Vn` findings come from the independent check of the draft.
   - The Apache-2.0 Go client `github.com/windmill-labs/windmill-go-client` is
     generated from `openapi.yaml` with `oapi-codegen`, plus thin helpers that
     read `BASE_INTERNAL_URL`, `WM_WORKSPACE` and `WM_TOKEN`.
+- **Since Windmill `v1.898.0`** (not at the pin; measured on CE `v1.917.0`):
+  a run's scope is not enough for the references in its arguments. Each
+  `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_` reference in a
+  dispatched job's arguments resolves with the caller's own access.
+  - A token with every scope, or a session, resolves them as at the pin.
+  - A token scoped `jobs:run`, alone or with `jobs:read` or
+    `resources:read` alone, gets each reference **replaced by a text**,
+    such as `The following resource reference was not resolved: f/app/db`
+    (`variable` for `$var:`, `$jsonvar:` and `$WM_`,
+    `The following encrypted value was not resolved: …` for
+    `$encrypted:`). The job succeeds with that text, and its stored
+    arguments hold it.
+  - A missing resource is replaced the same way, so its job succeeds too,
+    where at the pin it fails as not found.
+  - A path-scoped `variables:read:f/shared/*` resolves a lone
+    `$var:f/shared/…`, but nothing in an argument that also holds a
+    `$res:`.
+  - So a dispatching token needs `resources:read` and `variables:read`
+    beside its run scope whenever the arguments can hold references.
+  - Evidence: measured with tokens of each scope on CE `v1.862.0` and
+    `v1.917.0`; the release notes of `v1.898.0` ("resolve job argument
+    references only with the caller's own access").
 - **Evidence:** `backend/windmill-api/src/jobs.rs:5834` (flows), `:5869`
   (scripts), `:6470`/`:6489` (`run_preview_script`), `:6570`/`:6585`
   (`run_inline_preview_script`), `:6822`/`:6837` (`run_bundle_preview_script`),
@@ -2843,8 +2866,9 @@ interface); `WA-Vn` findings come from the independent check of the draft.
   - **(b) Local platform**, with delegation restricted to steps that touch no
     platform data.
 
-  Delegation needs a token with `jobs:run` scope (path-scoped tokens for
-  deployed paths) and a workspace id. The Go client can be used as a
+  Delegation needs a workspace id and a token scoped `jobs:run`
+  (path-scoped for deployed paths), plus `resources:read` and
+  `variables:read` since `v1.898.0` if arguments hold references. The Go client can be used as a
   dependency, or windmill-lite can generate its own from `openapi.yaml`.
   Acceptance check for mode (a): a local step's `getVariable("u/x/v")` and a
   delegated step's `getVariable("u/x/v")` return the same value, and the facade

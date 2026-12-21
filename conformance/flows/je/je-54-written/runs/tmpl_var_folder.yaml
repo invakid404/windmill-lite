@@ -1,0 +1,40 @@
+# a:mk(k="name") b:echo(x=`$var:f/wl_refs/${results.a === 'r' ? 'v' : ''}`)
+# Windmill 1.862.0: ok, {"got": "plain"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "plain"}, scripts run: 1
+spec: [JE-54/b]
+target: f/wl_refs/tmpl_var_folder
+expect: {
+    "status": "success",
+    "result": {
+      "got": "plain"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "name"
+        },
+        "result": "r"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$var:f/wl_refs/v"
+        },
+        "result": {
+          "got": "plain"
+        },
+        "resolved_args": {
+          "x": "plain"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "plain"
+      }
+    ]
+  }

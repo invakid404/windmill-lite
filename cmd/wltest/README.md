@@ -128,10 +128,10 @@ the oracle harness's ([internal/oracle](../../internal/oracle/README.md#a-sessio
 | `--regenerate-metadata` | off | Run `folder add-missing` and `generate-metadata` in each fixture's sync tree, in place, before the push, so that CI can diff the tree ([OR-8](../../docs/semantics/oracle.md#or-8)). A fixture with `oracle: {deploy: api}` is never regenerated, and a generated tree always is |
 | `--workers N` | 1 | Worker containers, 1 or 2 ([OR-5](../../docs/semantics/oracle.md#or-5)) |
 | `--skip-unmet-workers` | off | Report the runs of a fixture that needs more workers as `skipped`, instead of refusing them |
-| `--session NAME` | `""` | The oracle configuration: `native`, `long`, `result_size` or `flow_script_off`; empty is the reference configuration. Only the fixtures whose `oracle.session` names it are recorded; an unknown name is refused ([internal/oracle](../../internal/oracle/README.md#oracle-configurations)) |
+| `--session NAME` | `""` | The oracle configuration: `native`, `long`, `result_size`, `flow_script_off` or `windmill_1917`; empty is the reference configuration. Only the fixtures whose `oracle.session` names it are recorded; an unknown name is refused ([internal/oracle](../../internal/oracle/README.md#oracle-configurations)) |
 | `--skip-unmet-session` | off | Report the runs of a fixture that needs another configuration as `skipped`, instead of refusing them |
 | `--listen-interval N` | 0, which means the oracle's 1 | The oracle's `LISTEN_NEW_EVENTS_INTERVAL_SEC`, which is in every recording's provenance ([OR-7](../../docs/semantics/oracle.md#or-7)) |
-| `--cli CMD` | `npx -y windmill-cli@1.862.0` | The command that runs the CLI. Its `--version` must report exactly `1.862.0`; a pre-release such as `1.862.0-beta` is refused |
+| `--cli CMD` | `npx -y windmill-cli@<version>`, the session's | The command that runs the CLI. Its `--version` must report exactly the session's version: `1.862.0`, or `1.917.0` for `windmill_1917`. A pre-release such as `1.862.0-beta` is refused |
 | `--docker-data-root DIR` | Docker's data root | The directory whose filesystem the disk preflight measures |
 | `--sink-listen ADDR` | `0.0.0.0:0` | The effect sink's address. The oracle reaches it through `host.docker.internal`, which on Linux is the Docker bridge gateway, so the default listens beyond loopback. On a shared network, pass a narrower address |
 | `--run-timeout D` | `5m`; `0` also means 5 minutes | Bounds a run's wait for its job to complete, and a run and wait's response and poll; the asynchronous submissions and the walk use the session's context. A value below 60 s is raised to 60 s ([OR-10](../../docs/semantics/oracle.md#or-10)). When it passes, the session tries to cancel the job, and waits up to 30 s for that |
@@ -270,6 +270,7 @@ any other kind is refused (exit 2).
 | `-shared-code` | off | Build every bundle with shared code ([Shared module code](../../docs/design/0013-shared-module-code.md)): `warm` and `host` run the scripts' shared-layout modules, and `fresh` their per-script bundles. This is a [named deviation](../../docs/design/0001-equivalence-contract.md#5-named-deviations) |
 | `-quickjs-only` | off | Evaluate every expression that the shortcuts and member paths do not answer on QuickJS-ng, without the expression pipeline's Go evaluator (`wl.Options.QuickJSOnly`) |
 | `-resource-store S` | `memory` | The resource store of each flow fixture's runtime: `memory`, or `redis` on the Redis that `WL_REDIS_URL` names, under a key prefix of the fixture's own, `wltest-<random>:` ([Run check on Redis](#run-check-on-redis)) |
+| `-refuse-computed-references` | off | Open every flow fixture's runtime with `RefuseComputedReferences` ([wl](../../wl/README.md#options)), the reference rule of Windmill `v1.901.0` and later. A fixture's `refuse_computed_references` turns it on for that fixture alone |
 
 Go's flag package accepts each flag with one dash or two.
 

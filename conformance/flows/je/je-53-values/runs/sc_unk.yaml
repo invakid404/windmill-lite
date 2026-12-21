@@ -1,0 +1,37 @@
+# a:mk(k="unk") b:echo(x=results.a)
+# Windmill 1.862.0: ok, {"got": "$NAME"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$NAME"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/sc_unk
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$NAME"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "unk"
+        },
+        "result": "$NAME"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$NAME"
+        },
+        "result": {
+          "got": "$NAME"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$NAME"
+      }
+    ]
+  }

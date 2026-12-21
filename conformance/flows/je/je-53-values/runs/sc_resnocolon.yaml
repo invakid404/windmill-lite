@@ -1,0 +1,37 @@
+# a:mk(k="resnocolon") b:echo(x=results.a)
+# Windmill 1.862.0: ok, {"got": "$res"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$res"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/sc_resnocolon
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$res"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "resnocolon"
+        },
+        "result": "$res"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$res"
+        },
+        "result": {
+          "got": "$res"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$res"
+      }
+    ]
+  }

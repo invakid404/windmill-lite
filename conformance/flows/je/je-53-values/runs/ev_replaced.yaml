@@ -1,0 +1,37 @@
+# a:mk(k="res") b:echo(x=results.a.slice(5))
+# Windmill 1.862.0: ok, {"got": "f/wl_refs/r"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "f/wl_refs/r"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/ev_replaced
+expect: {
+    "status": "success",
+    "result": {
+      "got": "f/wl_refs/r"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "f/wl_refs/r"
+        },
+        "result": {
+          "got": "f/wl_refs/r"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "f/wl_refs/r"
+      }
+    ]
+  }

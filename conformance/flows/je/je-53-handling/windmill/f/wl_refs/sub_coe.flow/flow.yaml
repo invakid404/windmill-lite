@@ -1,0 +1,52 @@
+{
+ "summary": "sub_coe",
+ "value": {
+  "modules": [
+   {
+    "id": "a",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/mk",
+     "input_transforms": {
+      "k": {
+       "type": "static",
+       "value": "res"
+      }
+     }
+    }
+   },
+   {
+    "id": "c",
+    "value": {
+     "type": "flow",
+     "path": "f/wl_refs/a7_child",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "results.a"
+      }
+     }
+    },
+    "continue_on_error": true
+   },
+   {
+    "id": "z",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "results.c"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

@@ -579,6 +579,7 @@ type pluginConfig struct {
 	Providers              map[string]configProvider `json:"providers"`
 	PluginTimeoutMS        *int64                    `json:"plugin_timeout_ms"`
 	ReadCache              bool                      `json:"read_cache"`
+	RefuseComputedRefs     bool                      `json:"refuse_computed_references"`
 	Pool                   *configPool               `json:"pool"`
 	ResultPollsForAllJobs  bool                      `json:"result_polls_for_all_jobs"`
 	ForeignWindmillOrigins []string                  `json:"foreign_windmill_origins"`
@@ -968,16 +969,17 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 		return v, err
 	}
 	opts := wl.Options{
-		Bun:                    c.Bun,
-		HarnessRuntime:         c.HarnessRuntime,
-		DataDir:                c.DataDir,
-		Digest:                 c.Digest,
-		Part:                   c.Part,
-		EngineVersion:          resolveVersion(),
-		Diagnostics:            stderr,
-		ReadCache:              c.ReadCache,
-		ResultPollsForAllJobs:  c.ResultPollsForAllJobs,
-		ForeignWindmillOrigins: c.ForeignWindmillOrigins,
+		Bun:                      c.Bun,
+		HarnessRuntime:           c.HarnessRuntime,
+		DataDir:                  c.DataDir,
+		Digest:                   c.Digest,
+		Part:                     c.Part,
+		EngineVersion:            resolveVersion(),
+		Diagnostics:              stderr,
+		ReadCache:                c.ReadCache,
+		RefuseComputedReferences: c.RefuseComputedRefs,
+		ResultPollsForAllJobs:    c.ResultPollsForAllJobs,
+		ForeignWindmillOrigins:   c.ForeignWindmillOrigins,
 	}
 	if c.BytesTotal != nil {
 		opts.Limits.Bytes = *c.BytesTotal

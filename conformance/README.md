@@ -1,12 +1,13 @@
 # conformance
 
-**Current state:** working. The suite has eleven levels, from
+**Current state:** working. The suite has twelve levels, from
 [OpenFlow](../docs/semantics/openflow.md) decode cases to whole flow
-fixtures, and each runs in CI. The [oracle](../docs/glossary.md#oracle), an
+fixtures, each run in CI. The [oracle](../docs/glossary.md#oracle), an
 unmodified Windmill Community Edition `v1.862.0`, records the flow fixtures
 and the expression cases, but not a fixture with
 [provided sites](../docs/glossary.md#provided-site), which only
-windmill-lite runs. The cases of the other levels are written from the
+windmill-lite runs, or of the reference rule, which CE `v1.917.0`
+records. The cases of the other levels are written from the
 [semantics reference](../docs/semantics/README.md), or from windmill-lite's
 own design where a level tests its own rules.
 
@@ -50,6 +51,7 @@ defines the oracle's recordings and stub mode.
 | protocol | `protocol/frames.json`, `protocol/exchanges/<case>.json` with the bundle in `protocol/bundle/`, `protocol/host/workdir.json`, `protocol/host/versions.json` | [Protocol cases](#protocol-cases) | `go test ./internal/harness` (the exchanges on the [pinned](../docs/glossary.md#pinned-version) Bun, 1.4.3), and for the codec and host cases `bun test` in `harnesses/bun` | no |
 | plugins | `plugins/hooks.yaml` | [internal/conformance](../internal/conformance/README.md#host-plugin-cases) | `go test ./wl` and `go test ./cmd/windmill-lite`, on the pinned Bun | no: windmill-lite's rules |
 | build | `build/<finding>.json`, and `build/annotations.json` | [Build cases](#build-cases) | `go test ./internal/bundle`, through the Bun build helper on the pinned Bun; `bun test` in `harnesses/bun` for `annotations.json` | no |
+| refs | `refs/<finding>.yaml` | [Reference rule cases](#reference-rule-cases) | `go test ./internal/engine` | no: each observed case names the flow fixture run that recorded it |
 | hooks | `hooks/<topic>.yaml` | [Hook cases](#hook-cases) | `go test ./wl` (`TestHookCases`) | no: windmill-lite's rules |
 | flow | `flows/<area>/<case>/` | [internal/conformance](../internal/conformance/README.md#fixtures) | `wltest record` on the oracle; `go test ./internal/oracle` against the recordings; `wltest check` and `go test ./cmd/wltest` on windmill-lite; `go test ./internal/expr` for the runs' unit cases | yes, except a fixture with `provided` sites |
 | step | `steps/<lang>/<finding>.yaml` | [internal/conformance](../internal/conformance/README.md#step-cases) | `wltest check` and `go test ./cmd/wltest`, on the pinned Bun, in `warm` and `fresh` | no |
@@ -282,9 +284,16 @@ files, or give its directory a `go.mod` and a row in the table above.
   ([FX-52](../docs/semantics/execution.md#fx-52)).
 - **Another configuration.** A fixture that needs the oracle in another
   configuration names it in `oracle.session` (`native`, `long`,
-  `result_size`, `flow_script_off`). The Oracle workflow records it in the
-  session of that configuration, and every other session skips it
+  `result_size`, `flow_script_off`, `windmill_1917`). The Oracle workflow
+  records it in the session of that configuration, and every other session
+  skips it
   ([internal/oracle](../internal/oracle/README.md#oracle-configurations)).
+- **Another Windmill.** The `windmill_1917` session runs Windmill CE
+  `v1.917.0` in place of the pin, for the opt-in reference rule
+  ([JE-53](../docs/semantics/expressions.md#je-53)). The Oracle workflow has
+  no job for it, so its fixtures are recorded by hand with `wltest record
+  --session windmill_1917`, and their recordings are committed like any
+  other.
 
 ### Recording batches
 
@@ -393,6 +402,8 @@ findings are linked; the fixture's `spec` and each run's name the cases.
 | `je-20-providers` | [JE-20](../docs/semantics/expressions.md#je-20), [JE-42](../docs/semantics/expressions.md#je-42): `resource()` and the provider texts, with the resources and variables of `setup.yaml` |
 | `je-21-object`, `je-open` | [JE-21](../docs/semantics/expressions.md#je-21): a thrown object, whose address in the message is masked; the thrown primitives, the `typeof` list of [JE-1](../docs/semantics/expressions.md#je-1), and [JE-50](../docs/semantics/expressions.md#je-50) to [JE-52](../docs/semantics/expressions.md#je-52) end to end |
 | `je-49-deep` | [JE-49](../docs/semantics/expressions.md#je-49): a flow input nested 127 levels deep, read by a transform |
+| `je-53-values`, `je-53-inputs`, `je-53-sites`, `je-53-handling`, `je-53-sealed` | [JE-53](../docs/semantics/expressions.md#je-53), the opt-in reference rule of Windmill `v1.901.0` and later: which computed strings are references, the flow-input exception, the sites checked and not, and the refusal's handling. In the session `windmill_1917`, run by windmill-lite with `refuse_computed_references`, deployed through the API |
+| `je-54-written` | [JE-54](../docs/semantics/expressions.md#je-54): when a reference counts as written in its expression; as `je-53-values` |
 | `je-51-chain` | [JE-51](../docs/semantics/expressions.md#je-51): a job chain that never ends, at a module-0 transform, for about 70 s (the `long` configuration) |
 
 #### flows/languages
@@ -929,6 +940,28 @@ To add a hook case:
 2. Give the host's signals and the expectation, from the fields that the
    file's header lists.
 3. Run `go test -run '^TestHookCases$' ./wl`, which needs no Bun.
+
+## Reference rule cases
+
+`refs/je-53.yaml` and `refs/je-54.yaml` hold the direct cases of the opt-in
+reference rule ([JE-53](../docs/semantics/expressions.md#je-53),
+[JE-54](../docs/semantics/expressions.md#je-54), deviation
+[D27](../docs/design/0001-equivalence-contract.md#d27-the-reference-rule)).
+They define the rule's textual exception once: `TestReferenceCases` in
+`internal/engine` runs each case on the rule itself, with no flow.
+
+- A case has a `name`, a `spec`, a `provenance`, the expression as written
+  (`expr`), the JSON text it produced (`produced`), the `flow_input` (an
+  empty object when absent), and either `refuses`, the reference that the
+  rule names, or `passes: true`.
+- An `oracle-observed` case names its `run`, `<fixture>/<run>` under
+  `flows/`. The test checks that the run's expectation records the same
+  refusal, or none.
+- A `policy` case is windmill-lite's own choice where nothing was observed,
+  and names no run.
+
+To add one, add it to the finding's file, and run
+`go test -run '^TestReferenceCases$' ./internal/engine`, which needs no Bun.
 
 ## Step cases
 

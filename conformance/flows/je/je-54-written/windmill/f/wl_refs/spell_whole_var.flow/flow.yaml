@@ -1,0 +1,25 @@
+{
+ "summary": "spell_whole_var",
+ "value": {
+  "modules": [
+   {
+    "id": "b",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "\"$var:f/wl_refs/v\""
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

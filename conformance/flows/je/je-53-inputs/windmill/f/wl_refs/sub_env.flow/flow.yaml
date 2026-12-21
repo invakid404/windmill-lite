@@ -1,0 +1,23 @@
+{
+ "summary": "sub_env",
+ "value": {
+  "modules": [
+   {
+    "id": "c",
+    "value": {
+     "type": "flow",
+     "path": "f/wl_refs/a7_child_mk",
+     "input_transforms": {}
+    }
+   }
+  ],
+  "flow_env": {
+   "S": "$res:f/wl_refs/r"
+  }
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

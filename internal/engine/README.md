@@ -58,6 +58,7 @@ share one vocabulary.
 | `engine.go` | `Engine`, `Config`, `New`, `Run`, `ProvideFunc`, `ErrProviderDeclined`: opening a program, the checks of `New`, each run's registration |
 | `run.go` | A run: the module cursor, the decision list, the failure module, the completion of a flow |
 | `values.go` | The argument pipeline and the stored values of a module |
+| `refs.go` | The opt-in reference rule: which computed strings it refuses, and the refusal's text ([The reference rule](#the-reference-rule)) |
 | `frame.go` | A flow's frame: its results scope, its records, its retry state, its job identity |
 | `loop.go`, `branch.go`, `subflow.go` | For and while loops, branches, subflows by path |
 | `executor.go` | `StepExecutor`, `Invocation`, `StepOutcome`, `Reporter`, `CancelReason`, `SettleKind` |
@@ -858,6 +859,29 @@ design record defines the pipeline. The engine applies it so:
 - **Rewritten arguments.** Arguments that `RewriteArgs` rewrote are
   canonicalised from their bytes. The stored text depends on the bytes
   alone, so the stored arguments are the same either way.
+
+### The reference rule
+
+`Config.RefuseComputedReferences` turns on the reference rule of Windmill
+`v1.901.0` and later ([JE-53](../../docs/semantics/expressions.md#je-53),
+deviation
+[D27](../../docs/design/0001-equivalence-contract.md#d27-the-reference-rule)).
+It is off by default, and each run of an engine that has it on lists `D27`.
+
+- **Where.** After a javascript input transform's evaluation, and after a
+  for loop's iterator's, the engine walks the value's strings, never its
+  keys. The first reference that the expression does not write
+  ([JE-54](../../docs/semantics/expressions.md#je-54), `writtenIn`) and
+  that is no string of the frame's flow input (`iter` included) is refused.
+- **The refusal** is the error of a failed transform, and everything after
+  it follows. The module's stored arguments are `{}`, a retry runs the
+  script with them, and `continue_on_error`, the failure
+  module, `skip_failures` and `stop_after_if` treat it as any failure. A
+  collapsed loop body's refusal names the loop, and an iterator's is the
+  iterator's error ([JE-53](../../docs/semantics/expressions.md#je-53)).
+- **One definition.** `refusedReference` is the rule. `TestReferenceCases`
+  runs every case of `conformance/refs/` on it, and checks each observed
+  case's refusal against the run that recorded it on Windmill `v1.917.0`.
 
 ## Expression scopes
 
@@ -2442,6 +2466,7 @@ engine on the real Bun harness in `wltest check`
 | `dispatch_test.go` | The dispatcher: a script root and a flow root as separate runs, a failure's value, the arguments resolved and stored. The script job's identity, alone and with a dispatch's links; the refusals (`TestDispatchRefusesUnstorableArguments`). `Close`, a scheduled start, links that outlive the parent, a script job's own timeout, the records following their root, `flow_user_state()`, and a script root's own `cache_ttl` (`TestRunScriptCache`) |
 | | `TestDispatchedErrorsMasked`: a dispatched script's and flow's failure, and a failed job's record while its flow runs, are masked; a success, and the host's run, are not |
 | | `TestDispatchedToleratedErrorsMasked`: a tracked dispatched flow that ends successfully with its last module's tolerated failure shows it masked in its record and polls once ended, and so does a nested flow job's record while its run goes on |
+| `refs_test.go` | The reference rule: every case of `conformance/refs/` (`TestReferenceCases`), each refusal's text, and the string walk. With the setting off and on: a step's refusal and its empty stored arguments, written, static and flow-input references that pass, a collapsed body's and an iterator's refusal, the retry with empty arguments, and the while loop that never stops |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
 | `flowenv_test.go` | What input transforms store from `flow_env`, with the sealed values unmasked (`TestFlowEnvStoredArguments`): exact reads in both spellings, computed reads, a `$res:` entry, a chained reference, a computed key and the whole object. A subflow's input, a collapsed body, the failure module, a host-provided site and a failed secrecy lookup. A secret entry under the empty key (`TestFlowEnvEmptyKey`), and the texts that read an entry by name (`TestReadsByName`) |

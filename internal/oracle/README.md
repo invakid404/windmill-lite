@@ -81,7 +81,7 @@ the package's tests.
 | `ErrNoFixtures` | variable | The error `wltest record` reports when it finds no fixture to record; `Session.Run` does not return it | `wltest` |
 | `SessionConfigs`, `SessionEnvFile`, `ListenIntervalVar`, `OracleEnv` | variables, constants | The oracle's configurations and environment ([Oracle configurations](#oracle-configurations)) | the session, `TestComposeFile` |
 | `Provenance`, `OracleProvenance`, `HarnessInfo`, `HostInfo`, `RunTimings`, `JobTiming` | structs | A recording's provenance ([Recordings and provenance](#recordings-and-provenance)) | the session; `wltest` fills `HarnessInfo` |
-| `CheckRecordingIdentity` | function | Requires a recording's provenance to name the pinned oracle | the session, tests |
+| `CheckRecordingIdentity`, `Pin.CheckRecording` | functions | Require a recording's provenance to name the pinned oracle, or the image of the fixture's session | the session, tests |
 
 ### The pinned oracle
 
@@ -92,7 +92,8 @@ the package's tests.
 | `ProjectName`, `BaseURL` | constants | The compose project `wl-oracle`, and `http://localhost:8000`, where the oracle listens | the session; `wltest check` uses `BaseURL` |
 | `AdminEmail`, `AdminPassword` | constants | Windmill's public default seed of the superadmin, not secrets | the session |
 | `CancelAfterReason`, `CancelAfterCanceler` | constants | The reason a run's `cancel_after_ms` cancels it with, and the canceler that Windmill then names | the session, `wltest check` |
-| `Images`, `Pinned` (`CheckIdentity`) | variable, struct | The session's two images, and the check that an image carries its pinned digest | the session |
+| `Images`, `ImagesOf`, `Pinned` (`CheckIdentity`) | variable, function, struct | A session's two images, the reference configuration's or a pin's, and the check that an image carries its pinned digest | the session |
+| `Pin` (`Image`, `CLIPackage`), `ReferencePin`, `SessionPins`, `PinOf` | struct, variables, function | The Windmill image, version and CLI of a session: the pin's, or another release's for a configuration that `SessionPins` lists ([Oracle configurations](#oracle-configurations)) | the session, `wltest`, tests |
 | `ImageInfo`, `InspectImage` | struct, function | What `docker image inspect` reports | the session |
 
 ### Docker, compose and disk
@@ -101,7 +102,7 @@ the package's tests.
 |---|---|---|---|
 | `Docker`, `ExecDocker` | interface, struct | Runs the docker CLI; `ExecDocker` runs the binary on `PATH`, each call checked by `CheckDockerArgs` | `wltest` |
 | `CheckDockerArgs` | function | Refuses a docker command outside the allowlist ([Decisions](#decisions-where-the-reference-is-silent)) | `ExecDocker` |
-| `Compose` (`Up`, `Down`, `ContainerID`), `ComposeFile`, `WriteComposeFile` | struct, functions | The compose project and its file | the session; `ComposeFile` by `TestComposeFile` |
+| `Compose` (`Up`, `Down`, `ContainerID`), `ComposeFile`, `WriteComposeFile` | struct, functions | The compose project and its file, which `WriteComposeFile` writes with the session's Windmill image | the session; `ComposeFile` by `TestComposeFile` |
 | `DockerArch`, `DockerDataRoot`, `Leftovers`, `MemoryPeak` | functions | The server's architecture; the directory the disk policy measures; what a teardown left; a container's cgroup memory peak | the session |
 | `MinFreeToPull`, `Reserve`, `TransientMargin`, `GiB` | constants | The disk policy's figures ([The disk policy](#the-disk-policy)) | the session |
 | `FreeSpace`, `PullNeed`, `CheckPull`, `Watch`, `SettledFree` | type, functions | The disk policy's steps | the session |
@@ -114,12 +115,12 @@ the package's tests.
 | `APIError` | struct | A response with an unexpected status | the session |
 | `Capture`, `Exchange`, `RawCapture` | structs | Recorded exchanges, served again for a replay, and a run's raw capture | the session, tests |
 | `HTTPResponse` | struct | A run-and-wait response, whatever its status | the session |
-| `Health`, `Boot`, `WaitReady`, `Bootstrap`, `NewWorkspace` | types, functions | Wait for a fresh oracle, log in, and make a fixture's workspace | the session |
+| `Health`, `Boot`, `WaitReady`, `WaitReadyPin`, `CheckVersion`, `Bootstrap`, `NewWorkspace` | types, functions | Wait for a fresh oracle of a pin, log in, check the version that an authenticated request answers, and make a fixture's workspace | the session |
 | `Job`, `ResultMaybe`, `FlowStatus`, `FlowStatusModule`, `FlowStatusRetry`, `BranchChosen` | structs | What the walker reads of a job and its flow status | the walker |
 | `WaitJob` | function | Polls `get_result_maybe` until a job completes | the session |
 | `ScriptRef`, `NewScript` | structs | A deployed script, and the body of a script's creation | the gate (`ScriptRef`), the API deployment (`NewScript`) |
 | `RedactedToken` | constant | `<redacted-token>`, which replaces the session token ([The session token](#the-session-token)) | the session |
-| `CLI` (`Version`, `AddMissingFolders`, `GenerateMetadata`, `Push`, `Pull`), `Target`, `DefaultCLICommand` | struct, struct, variable | The published CLI, run as a tool, and the workspace it acts on | the session, `wltest` |
+| `CLI` (`Version`, `AddMissingFolders`, `GenerateMetadata`, `Push`, `Pull`), `Target`, `DefaultCLICommand` | struct, struct, variable | The published CLI, run as a tool, and the workspace it acts on; its `Pinned` field names the version that a session other than the pin's expects | the session, `wltest` |
 | `CopyTree` | function | Copies a directory or a file to a destination that should not exist yet | `wltest`'s tests |
 
 ### Deployment
@@ -377,12 +378,23 @@ the configuration it needs in `oracle.session`.
 | `long` | none | The reference configuration, for runs that wait a minute or more on the server's own monitors; the workflow gives them a longer run timeout |
 | `result_size` | `MAX_RESULT_SIZE_MB=3` | The result size limit ([OR-7](../../docs/semantics/oracle.md#or-7)) |
 | `flow_script_off` | `DISABLE_FLOW_SCRIPT=true` | Flows with flow scripts turned off ([OF-V5](../../docs/semantics/openflow.md#of-v5)) |
+| `windmill_1917` | none | Windmill CE `v1.917.0` in place of the pin, with `windmill-cli@1.917.0`, for the opt-in reference rule ([JE-53](../../docs/semantics/expressions.md#je-53), [OR-1](../../docs/semantics/oracle.md#or-1)) |
 
 An unknown name is refused (`unknown_session`). The Oracle workflow,
 [`.github/workflows/oracle.yml`](../../.github/workflows/oracle.yml), runs one
 session per configuration, the reference configuration with one and with two
 workers, and `long` with one and with two
-([docs/ci.md](../../docs/ci.md#oracle)).
+([docs/ci.md](../../docs/ci.md#oracle)). It has no session of
+`windmill_1917`, whose fixtures are recorded by hand.
+
+**Another release.** A configuration that `SessionPins` lists runs that
+release in place of the pin: `PinOf` gives its image, its version and its
+CLI. The session pulls and composes that image, checks its version, and
+writes it into each recording's provenance. `wltest` runs that CLI for the
+session unless `--cli` names another.
+
+A committed recording of a fixture of that configuration must name the
+same image.
 
 ### The disk policy
 
@@ -787,7 +799,8 @@ never compared ([OR-V5](../../docs/semantics/oracle.md#or-v5)). It holds:
   ([API deployment](#api-deployment)).
 
 `CheckRecordingIdentity` requires the provenance to name the pinned oracle,
-image and CLI. A recording holds neither carried values nor resolved
+image and CLI; `Pin.CheckRecording` does the same for a session's own
+pin, such as `windmill_1917`'s. A recording holds neither carried values nor resolved
 arguments, which the oracle does not expose.
 
 ## API deployment

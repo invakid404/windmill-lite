@@ -201,6 +201,7 @@ starts. SIGINT and SIGTERM cancel the run.
 | `-remote-windmill-token-env` | An environment variable's name | `WL_REMOTE_WINDMILL_TOKEN` | The variable that holds the token of `-remote-windmill`, which the command reads once and unsets |
 | `-trace` | None | Off | Adds a summary of the [trace](../../docs/glossary.md#trace) to the outcome |
 | `-quickjs-only` | None | Off | Turns the Go evaluator of [expressions](../../docs/glossary.md#expression) off: every expression that the shortcuts and member paths do not answer runs in QuickJS-ng |
+| `-refuse-computed-references` | None | Off | Refuses a computed step input or for loop iterator that holds a `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_` reference that its expression does not write and the flow's input does not hold. Windmill 1.901.0 and later do the same ([JE-53](../../docs/semantics/expressions.md#je-53)). Off, the default, such a reference resolves, as on the pinned Windmill 1.862.0. On, each run lists [deviation](../../docs/glossary.md#deviation) D27 of the [equivalence contract](../../docs/design/0001-equivalence-contract.md#d27-the-reference-rule). |
 | `-cpuprofile` | A file | None | Writes a CPU profile of the engine to the file ([Profiling](#profiling)) |
 
 The outcome's fields:
@@ -299,6 +300,11 @@ windmill-lite run f/app/main --bundle app.wlb -identity identity.json \
   unsets it before it opens the bundle or starts any process, so no
   process that it starts inherits it. No error, outcome or diagnostic
   line holds it.
+- **The token's scopes.** On Windmill 1.898.0 and later, the references in
+  a dispatched job's arguments resolve with the token's own access. Give it
+  `resources:read` and `variables:read` beside its run scope: otherwise
+  each reference becomes a "not resolved" text, and the job still succeeds
+  ([WA-51](../../docs/semantics/client-api.md#wa-51)).
 - **The workspace** of each request is the run's, so `-identity` sets the
   real Windmill's workspace, for `run` and `host` alike
   ([job identity](../../wl/README.md#job-identity)).
@@ -414,6 +420,7 @@ The host that starts it passes:
 | `-remote-windmill`, `-remote-windmill-target`, `-remote-windmill-reads`, `-remote-windmill-timeout`, `-remote-windmill-token-env` | As for `run` | As for `run` | A real Windmill on which the host's steps' dispatches of targets outside the bundle start, and which answers their reads that no local source holds, as for `run` ([Remote dispatch](#remote-dispatch), [Remote reads](#remote-reads)). The Bun host SDK's `remoteWindmill` sets them, and passes the token in `WL_REMOTE_WINDMILL_TOKEN`. |
 | `-result-polls-for-all-jobs` | None | Off | The host's steps' result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). |
 | `-quickjs-only` | None | Off | As for `run`: the Go evaluator of expressions is off |
+| `-refuse-computed-references` | None | Off | As for `run`: the reference rule of Windmill 1.901.0 and later |
 | `-check-bundle` | A digest | None | Checks the bundle directory as host mode opens it, before the handshake: a directory, not an archive, against its manifest, `-digest`, this digest, this engine's version, `-host-parts` and `-part`, whose program must be the part's. Then it exits, 0 or 1, without connecting. The Bun host SDK runs it, with its other flags, before it loads a bundle's own plugin. |
 | `-cpuprofile` | A file | None | Writes a CPU profile of the engine to the file ([Profiling](#profiling)) |
 
@@ -542,6 +549,7 @@ whose digest passed.
 | `read_cache` | `true` or `false` | `false` | As `host -read-cache` |
 | `pool` | An object of `min`, `max`, `cap`, `lag_threshold_ms`, `recycle_timeout_ms`, `recycle` (`rss`, `samples`, `modules`, `unsettled_run_ms`, `held_age_ms`), `max_live`, `pin_runs` and `warm_start` | One process, no cap | A warm runtime's pool (`Pool` in [wl](../../wl/README.md#options)), with its bound on live processes (`MaxLive`) and pinned runs for every run (`PinRuns`). Its settings in milliseconds lie between −9,223,372,036,854 and 9,223,372,036,854, and `unsettled_run_ms` and `held_age_ms` are 0 or more. A process that trips `unsettled_run_ms` or `held_age_ms` writes a line on standard error that names it and the bound. The line is best effort: one that would wait behind 64 others, of any pool, is dropped, and a later line counts it |
 | `result_polls_for_all_jobs` | `true` or `false` | `false` | As `host -result-polls-for-all-jobs` |
+| `refuse_computed_references` | `true` or `false` | `false` | As `host -refuse-computed-references` |
 | `foreign_windmill_origins` | An array of origins, such as `https://windmill.example.com` | None | As `host -foreign-windmill`: a step's dispatch to one of them loses windmill-lite's job ids (`ForeignWindmillOrigins` in `wl`) |
 | `remote_windmill` | `{"url", "token_env", "dispatch_targets", "reads", "timeout_ms"}` | None | A real Windmill for steps' dispatches and reads (`RemoteWindmill` in [wl](../../wl/README.md#remote-dispatch)). `url` and `token_env`, the variable of the engine's environment that holds the token, are required. `dispatch_targets`, an array of target patterns, is required unless `reads` is `true`, which turns on the [remote reads](../../wl/README.md#remote-reads). `timeout_ms` is from 0 to 9,223,372,036,854, 0 or none meaning 30000, and a `token` field refuses the start |
 | `max_message_bytes` | A positive number | 536870912 | The largest gRPC message that the engine sends or receives |
@@ -845,6 +853,7 @@ How these tests run:
 | `TestHostStaticIntercept` | The static form of the intercept hook, through the run frame |
 | `TestHostStepLatency` | Reports the latency of each step in host mode |
 | `TestHostReadCacheOption` | The SDK's `readCache` reaches the engine: the run lists the read-cache deviation, and without the option it does not. |
+| `TestHostRefuseComputedReferencesOption` | The SDK's `refuseComputedReferences` reaches the engine: the run lists the reference rule's deviation, D27, and without the option it does not. |
 | `TestHostResourceStoreOption` | The SDK's `resourceStore` of kind `memory` reaches the engine, and the run lists the memory store's deviation, as it does without the option. |
 | `TestReadCacheHostCalls` | On the plugin host, the read cache makes one call of the plugin's hook for each run and path, and every step sees the first read's value. Without it, each read is a call, as on Windmill. A value that holds `$WM_JOB_ID` resolves for each step's own job either way. |
 | `TestHostArgsFileSharedReader`, `TestHostArgsFileHookReader` | By default, a step that reads `args.json` while the eight-step chain runs reads the chain's latest arguments, and a plugin's `onRunEnd` reads the run's last invocation's arguments. |
@@ -901,6 +910,7 @@ signal it.
 | `TestPluginPoolRecycleTriggers` | `pool.recycle`'s two triggers reach the pool. With `held_age_ms`, once the bundle's plugin reports an age at the bound, the next runs reach a new process, and standard error says why the first left. With `unsettled_run_ms`, once a run's `onRunEnd` never returns past the plugin timeout, the next runs reach a new process. A negative value of either refuses the start, naming the field. |
 | `TestPluginSocketPrivate` | Started under the umask `0027`, the engine serves on a socket of mode `0700`, and a step creates a file of mode `0640`. |
 | `TestRunnerResultPolls` | `result_polls_for_all_jobs`, through `Client.Run` on the result-polls fixture: on, the run gets the recorded answers; off, the default, the polls answer 501, which fails the step. |
+| `TestPluginConfigRefuseComputedReferences` | `refuse_computed_references`: `true` sets the runtime's `RefuseComputedReferences`, and `false` or no field leaves it off. |
 | `TestPluginHandshakeFirstLine` | With a configuration whose warm start starts a harness process, go-plugin's handshake line is the first line of the engine's standard output. |
 | `TestPluginHandshakeUnwritable` | With a standard output open read-only, the engine exits with status 1 within 30 seconds, naming the handshake line. |
 | `TestPluginDrainOnSIGTERM` | While a run waits in its step for the test's release, SIGTERM makes health answer `NOT_SERVING`, and a new run answers `UNAVAILABLE` with the `RUN_NOT_STARTED` detail, naming draining, while the first call is still in flight. Released, the first run succeeds, and the engine exits with status 0. |

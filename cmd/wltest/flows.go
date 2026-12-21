@@ -63,6 +63,11 @@ type flowChecker struct {
 	// not answer in QuickJS (wl.Options.QuickJSOnly); quickJSOnlyAll turns
 	// it on for every checker (this package's tests, WL_TEST_QUICKJS_ONLY).
 	quickJSOnly bool
+	// refuseComputedRefs runs every fixture with the reference rule of
+	// Windmill 1.901.0 and later on (wl.Options.RefuseComputedReferences,
+	// JE-53); a fixture that sets refuse_computed_references runs with it
+	// either way.
+	refuseComputedRefs bool
 	// afterRuns, when set, is called in host mode once a fixture's runs
 	// have ended, before its host's teardown (tests: hostmode_test.go).
 	afterRuns func(*hostRuntime)
@@ -245,7 +250,8 @@ func (fc *flowChecker) runFixture(ctx context.Context, f *conformance.Fixture) [
 			Bun: fc.bun, HarnessRuntime: fc.harnessRuntime(), DataDir: filepath.Join(work, "data"), ModuleState: fc.mode,
 			Resources: b.resources, Variables: b.variables, Diagnostics: &diag, ExpressionSlots: 4,
 			Providers: fixtureProviders(f), QuickJSOnly: fc.quickJSOnly || quickJSOnlyAll,
-			ResultPollsForAllJobs: f.ResultPollsForAllJobs,
+			ResultPollsForAllJobs:    f.ResultPollsForAllJobs,
+			RefuseComputedReferences: fc.refuseComputedRefs || f.RefuseComputedReferences,
 		}
 		if fc.redisURL != "" {
 			store, err := fc.fixtureStore(ctx)

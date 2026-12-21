@@ -1,0 +1,33 @@
+# b:echo(x=flow_env.S) flow_env={"S": "$var:f/wl_refs/c"}
+# Windmill 1.862.0: ok, {"got": "$var:f/wl_refs/v"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$var:f/wl_refs/v"}, scripts run: 1
+spec: [JE-53/f]
+target: f/wl_refs/env_chain_exact
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$var:f/wl_refs/v"
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$var:f/wl_refs/c"
+        },
+        "result": {
+          "got": "$var:f/wl_refs/v"
+        },
+        "resolved_args": {
+          "x": "$var:f/wl_refs/v"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$var:f/wl_refs/v"
+      }
+    ]
+  }

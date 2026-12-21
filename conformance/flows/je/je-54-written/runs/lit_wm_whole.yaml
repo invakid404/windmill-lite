@@ -1,0 +1,40 @@
+# a:mk(k="wm") b:echo(x=["$WM_FLOW_PATH"] && results.a)
+# Windmill 1.862.0: ok, {"got": "$WM_FLOW_PATH"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$WM_FLOW_PATH"}, scripts run: 1
+spec: [JE-54/g]
+target: f/wl_refs/lit_wm_whole
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$WM_FLOW_PATH"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "wm"
+        },
+        "result": "$WM_FLOW_PATH"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$WM_FLOW_PATH"
+        },
+        "result": {
+          "got": "$WM_FLOW_PATH"
+        },
+        "resolved_args": {
+          "x": "$WM_FLOW_PATH"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$WM_FLOW_PATH"
+      }
+    ]
+  }

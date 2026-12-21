@@ -1,0 +1,38 @@
+{
+ "summary": "prev_n",
+ "value": {
+  "modules": [
+   {
+    "id": "a",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/mk",
+     "input_transforms": {
+      "k": {
+       "type": "static",
+       "value": "obj"
+      }
+     }
+    }
+   },
+   {
+    "id": "b",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "previous_result.n"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

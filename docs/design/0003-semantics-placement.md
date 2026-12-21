@@ -471,9 +471,10 @@ those figures show the trend, not the gate.
 Every Windmill rule is single-sourced in one implementation, so the suite's
 job is to pin each implementation to the reference and to keep the Go and
 harness sides of each boundary in agreement. Cases live under `conformance/`
-as hand-written YAML and JSON, at three run levels, four levels that
-observe no run (decode, jsonb, load and compile), one protocol level (whose
-golden payloads the Go run writes), one build level and one hooks level:
+as hand-written YAML and JSON. There are three run levels, five levels
+that observe no run (decode, jsonb, load, compile and refs), one protocol
+level (whose golden payloads the Go run writes), one build level and one
+hooks level:
 
 | Level | Directory | A case is | Compared by |
 |---|---|---|---|
@@ -487,6 +488,7 @@ golden payloads the Go run writes), one build level and one hooks level:
 | protocol | `conformance/protocol/frames.json`, `conformance/protocol/exchanges/<case>.json` | the [harness protocol](0004-harness-protocol.md), which is windmill-lite's own (provenance `policy`): golden frames of the codec (a message and its canonical payload, a part split, a byte stream and the protocol error it raises), and exchange transcripts (the frames the engine sends and those the harness must answer with) over a synthetic fixture bundle | Go `internal/harness` tests, the exchanges against the real harness on the pinned runtime; each harness's own developer tests run the codec cases |
 | plugins | `conformance/plugins/hooks.yaml` | host-plugin cases (provenance `policy`): a synthetic flow, a declarative host plugin that answers its hooks and provided sites, and the run's expected status, result, latched error and the plugin's log | Go `wl` tests, through a TypeScript plugin over `host_call` in `warm` and through Go callbacks; Go `cmd/windmill-lite` tests, through the host SDK's plugin in host mode |
 | build | `conformance/build/<finding>.json` | a sync folder and Bun scripts, and what the Bun build records for each (the signature of every export, annotations, the bundler target, workflow-as-code markers, the workspace scripts inlined) or refuses; optionally a run of the built modules' exports, with `process.env` replaced and host-provided modules registered ([WR-6](../semantics/languages.md#wr-6) to [WR-8](../semantics/languages.md#wr-8), [WR-26](../semantics/languages.md#wr-26) to [WR-32](../semantics/languages.md#wr-32), [WR-38](../semantics/languages.md#wr-38), [WR-39](../semantics/languages.md#wr-39), [WA-31](../semantics/client-api.md#wa-31), D12) | Go `internal/bundle` tests, running the Bun build helper and the modules on the pinned Bun; the helper's own developer tests run its scans |
+| refs | `conformance/refs/<finding>.yaml` | an expression as written, the JSON text it computed and the flow input. Then whether the opt-in reference rule passes the value, or which reference it refuses ([JE-53](../semantics/expressions.md#je-53), [JE-54](../semantics/expressions.md#je-54), [D27](0001-equivalence-contract.md#d27-the-reference-rule)); an observed case names the flow fixture run that recorded it on Windmill `v1.917.0`, a `policy` case none | Go `internal/engine` tests, which check each observed case against its run's expectation |
 | hooks | `conformance/hooks/<topic>.yaml` | a synthetic flow, the host's signals of [host hooks](0008-host-hooks.md) (H1 outcomes, latches and cancellations at a module's start or end, fatal error names, halts, the clock, a pre-write deadline), and what the run must show: its status, its latch, the sites that ran or did not, its result and its deviations; windmill-lite's own rules (provenance `policy`) | Go `wl` tests, through the public API |
 
 **Contextual expression cases are flow fixtures.** A one-step flow cannot

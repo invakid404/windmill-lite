@@ -1,0 +1,31 @@
+# b:echo(x=flow_input.x) args={"x": "x $res:f/wl_refs/r"}
+# Windmill 1.862.0: ok, {"got": "x $res:f/wl_refs/r"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "x $res:f/wl_refs/r"}, scripts run: 1
+spec: [JE-53/h]
+target: f/wl_refs/in_mid
+args: {"x": "x $res:f/wl_refs/r"}
+expect: {
+    "status": "success",
+    "result": {
+      "got": "x $res:f/wl_refs/r"
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "x $res:f/wl_refs/r"
+        },
+        "result": {
+          "got": "x $res:f/wl_refs/r"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "x $res:f/wl_refs/r"
+      }
+    ]
+  }

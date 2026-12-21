@@ -875,6 +875,27 @@ func TestHostReadCacheOption(t *testing.T) {
 	}
 }
 
+// The SDK's refuseComputedReferences option reaches the engine (`host
+// -refuse-computed-references`): a run on a host connected with it lists
+// deviation D27, the reference rule, among its deviations, and one on a
+// host without it does not. The engine's tests show what the rule does.
+func TestHostRefuseComputedReferencesOption(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		env := "WL_REFUSE_COMPUTED_REFERENCES=0"
+		if on {
+			env = "WL_REFUSE_COMPUTED_REFERENCES=1"
+		}
+		s := supervise(t, 30000, env)
+		r, err := s.run("f/host/echo", "a", map[string]any{"x": 1}, nil)
+		if err != nil || r.Status != "success" {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		if got := slices.Contains(r.Deviations, "D27"); got != on {
+			t.Fatalf("refuseComputedReferences %t: the run's deviations %v", on, r.Deviations)
+		}
+	}
+}
+
 // TestHostResourceStoreOption: the SDK's resourceStore of kind memory
 // reaches the engine's -resource-store, and the host's runs list D24 (ADR
 // 0001), as they do with the option left out, memory being the default.

@@ -1,0 +1,26 @@
+# b:echo(x="$re" + "s:f/wl_refs/r")
+# Windmill 1.862.0: ok, {"got": {"host": "h1"}}, scripts run: 1
+# Windmill 1.917.0: fail, **refused** Step `b`, input `x`, scripts run: 0
+spec: [JE-54/e]
+target: f/wl_refs/spell_split_kind
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "Step `b`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+      }
+    },
+    "steps": {
+      "m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `b`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      }
+    }
+  }

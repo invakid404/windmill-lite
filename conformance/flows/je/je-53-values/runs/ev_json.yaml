@@ -1,0 +1,42 @@
+# a:mk(k="obj") b:echo(x=JSON.stringify(results.a))
+# Windmill 1.862.0: ok, {"got": "{\"a\":{\"b\":\"$res:f/wl_refs/r\"},\"n\":1}"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "{\"a\":{\"b\":\"$res:f/wl_refs/r\"},\"n\":1}"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/ev_json
+expect: {
+    "status": "success",
+    "result": {
+      "got": "{\"a\":{\"b\":\"$res:f/wl_refs/r\"},\"n\":1}"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "obj"
+        },
+        "result": {
+          "a": {
+            "b": "$res:f/wl_refs/r"
+          },
+          "n": 1
+        }
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "{\"a\":{\"b\":\"$res:f/wl_refs/r\"},\"n\":1}"
+        },
+        "result": {
+          "got": "{\"a\":{\"b\":\"$res:f/wl_refs/r\"},\"n\":1}"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "{\"a\":{\"b\":\"$res:f/wl_refs/r\"},\"n\":1}"
+      }
+    ]
+  }

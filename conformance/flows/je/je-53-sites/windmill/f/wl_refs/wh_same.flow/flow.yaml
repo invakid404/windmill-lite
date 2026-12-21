@@ -1,0 +1,51 @@
+{
+ "summary": "wh_same",
+ "value": {
+  "modules": [
+   {
+    "id": "w",
+    "value": {
+     "type": "whileloopflow",
+     "skip_failures": false,
+     "modules": [
+      {
+       "id": "a",
+       "value": {
+        "type": "script",
+        "path": "f/wl_refs/mk",
+        "input_transforms": {
+         "k": {
+          "type": "static",
+          "value": "res"
+         }
+        }
+       }
+      },
+      {
+       "id": "b",
+       "value": {
+        "type": "script",
+        "path": "f/wl_refs/echo",
+        "input_transforms": {
+         "x": {
+          "type": "javascript",
+          "expr": "results.a"
+         }
+        }
+       },
+       "stop_after_if": {
+        "expr": "flow_input.iter.index >= 1",
+        "skip_if_stopped": false
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

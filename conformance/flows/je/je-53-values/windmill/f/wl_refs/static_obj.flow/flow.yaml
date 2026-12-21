@@ -1,0 +1,30 @@
+{
+ "summary": "static_obj",
+ "value": {
+  "modules": [
+   {
+    "id": "b",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "static",
+       "value": {
+        "a": {
+         "b": "$res:f/wl_refs/r"
+        },
+        "w": "$WM_FLOW_PATH"
+       }
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

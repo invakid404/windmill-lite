@@ -1,0 +1,33 @@
+# b:echo(x="$WM_FLOW_PATH")
+# Windmill 1.862.0: ok, {"got": "$WM_FLOW_PATH"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$WM_FLOW_PATH"}, scripts run: 1
+spec: [JE-53/f]
+target: f/wl_refs/static_wm
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$WM_FLOW_PATH"
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$WM_FLOW_PATH"
+        },
+        "result": {
+          "got": "$WM_FLOW_PATH"
+        },
+        "resolved_args": {
+          "x": "$WM_FLOW_PATH"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$WM_FLOW_PATH"
+      }
+    ]
+  }

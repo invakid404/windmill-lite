@@ -1,0 +1,70 @@
+{
+ "summary": "ba_body",
+ "value": {
+  "modules": [
+   {
+    "id": "a",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/mk",
+     "input_transforms": {
+      "k": {
+       "type": "static",
+       "value": "res"
+      }
+     }
+    }
+   },
+   {
+    "id": "o",
+    "value": {
+     "type": "branchall",
+     "parallel": false,
+     "branches": [
+      {
+       "skip_failure": true,
+       "modules": [
+        {
+         "id": "b",
+         "value": {
+          "type": "script",
+          "path": "f/wl_refs/echo",
+          "input_transforms": {
+           "x": {
+            "type": "javascript",
+            "expr": "results.a"
+           }
+          }
+         }
+        }
+       ]
+      },
+      {
+       "skip_failure": false,
+       "modules": [
+        {
+         "id": "d",
+         "value": {
+          "type": "script",
+          "path": "f/wl_refs/echo",
+          "input_transforms": {
+           "x": {
+            "type": "static",
+            "value": "ok"
+           }
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

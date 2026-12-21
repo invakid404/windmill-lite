@@ -1,0 +1,30 @@
+# b:echo(x=variable("f/wl_refs/v"))
+# Windmill 1.862.0: ok, {"got": "plain"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "plain"}, scripts run: 1
+spec: [JE-53/f]
+target: f/wl_refs/var_helper_plain
+expect: {
+    "status": "success",
+    "result": {
+      "got": "plain"
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "plain"
+        },
+        "result": {
+          "got": "plain"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "plain"
+      }
+    ]
+  }

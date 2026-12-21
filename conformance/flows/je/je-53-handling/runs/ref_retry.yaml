@@ -1,0 +1,67 @@
+# a:mk(k="res") b:echo(x=results.a)[retry] z:echo(x=results.b)
+# Windmill 1.862.0: ok, {"got": {"got": {"host": "h1"}}}, scripts run: 2
+# Windmill 1.917.0: ok, **refused** Step `b`, input `x`, {"got": {"got": null}}, scripts run: 2
+spec: [JE-53/m]
+target: f/wl_refs/ref_retry
+expect: {
+    "status": "success",
+    "result": {
+      "got": {
+        "got": null
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {},
+        "result": {
+          "got": null
+        }
+      },
+      "m:b/r:0": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `b`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      },
+      "m:z": {
+        "status": "success",
+        "args": {
+          "x": {
+            "got": null
+          }
+        },
+        "result": {
+          "got": {
+            "got": null
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo"
+      },
+      {
+        "root": "<job:>",
+        "job": "<job:m:z>",
+        "step": "echo",
+        "x": {
+          "got": null
+        }
+      }
+    ]
+  }

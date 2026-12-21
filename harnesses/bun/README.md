@@ -300,7 +300,8 @@ shape with `bundle` ([Errors and refusals](#errors-and-refusals)):
 5. It starts the engine as `<engine> host --bundle <bundle> --workdir
    <workdir> --kill-after <ms>ms`, then `-part` and, for a bundle with
    parts, `-host-parts`, then `-read-cache`,
-   `-skip-args-file`, `-result-polls-for-all-jobs`, a `-foreign-windmill`
+   `-skip-args-file`, `-result-polls-for-all-jobs`,
+   `-refuse-computed-references`, a `-foreign-windmill`
    flag for each origin, the `-remote-windmill` flags of `remoteWindmill`, and
    `engineFlags`, as the options ask (`engine_start`). The
    [`host` command](../../cmd/windmill-lite/README.md#host) describes
@@ -352,6 +353,7 @@ sees them.
 | `foreignWindmillOrigins` | `string[]` | None | The origins of real Windmill instances that the host's steps call through their own client, such as `https://windmill.example.com`. A step's dispatch to one of them loses its links to the step's own job ids ([wl](../../wl/README.md#job-ids-on-a-real-windmill)). `connect()` refuses a value with user information, a query or a fragment (`options`) before it starts the engine, and the engine refuses the host with `engine_refused` when a value is not an origin that `wl` accepts. Neither message repeats the value. |
 | `remoteWindmill` | `{ url, token, dispatchTargets?, reads?, timeoutMs? }` | None | A real Windmill on which the host's steps' dispatches of targets outside the bundle start ([Remote dispatch](#remote-dispatch)), and which answers their reads that no local source holds when `reads` is `true` ([Remote reads](#remote-reads)). `url` is its base URL, `token` a Windmill token, `dispatchTargets` the target patterns, such as `["f/jobs/*"]`, required unless `reads` is `true`, and `timeoutMs` bounds each request (default 30000). |
 | `resultPollsForAllJobs` | `boolean` | `false` | A step's result polls answer for every job of a live run that its job read answers for, as Windmill answers them, and not only for the runs that the host's steps dispatched (`ResultPollsForAllJobs` in [wl](../../wl/README.md#options)). The engine gets it as `-result-polls-for-all-jobs`. |
+| `refuseComputedReferences` | `boolean` | `false` | Refuses a computed step input or for loop iterator that holds a `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_` reference that its expression does not write and the flow's input does not hold, as Windmill 1.901.0 and later do ([JE-53](../../docs/semantics/expressions.md#je-53)). The step fails before its script starts. The pinned Windmill 1.862.0 resolves such a reference, as the default does. The engine gets it as `-refuse-computed-references`, and every run lists deviation D27 ([ADR 0001](../../docs/design/0001-equivalence-contract.md#5-named-deviations)). |
 | `recycle` | `{ rss?: number; samples?: number; modules?: number; retired?: { max: number; count: () => number } }` | None | Recycle triggers ([Recycle a host](#recycle-a-host)) |
 | `onRecycle` | `(reason: string) => void` | None | Called once, with the first trigger that trips |
 | `collect` | `{ rss: number; cooldown?: number; policy?: "idle" \| "heartbeat"; quiet?: number }` | None | A full garbage collection at a soft mark on the resident set ([Collect garbage](#collect-garbage)). Available from version 0.3.0. |
@@ -417,6 +419,11 @@ const host = await connect({
   `-remote-windmill`, `-remote-windmill-target` and
   `-remote-windmill-timeout` flags, and `reads` its
   `-remote-windmill-reads`.
+- **The token's scopes.** On Windmill 1.898.0 and later, the references in
+  a dispatched job's arguments resolve with the token's own access. Give it
+  `resources:read` and `variables:read` beside its run scope: otherwise
+  each reference becomes a "not resolved" text, and the job still succeeds
+  ([WA-51](../../docs/semantics/client-api.md#wa-51)).
 - **The host's process is shared with its steps.** A step reads the
   process environment, but for the variables of its invocation
   ([the environment view](#inside-the-per-invocation-context)), so a token

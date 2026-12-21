@@ -178,6 +178,10 @@ func newRun(e *Engine, f *ir.Flow, id string, hooks Hooks, exec StepExecutor, rn
 	if e.sharedCode {
 		r.trace.Deviations = []string{"D18"}
 	}
+	if e.refuseRefs {
+		// D27: the reference rule of Windmill 1.901.0 and later (JE-53).
+		r.trace.Deviations = append(r.trace.Deviations, "D27")
+	}
 	r.settle = NewRunSettlement(func() { hooks.OnRunSettled(r.snapshot()) })
 	return r
 }
@@ -2466,7 +2470,9 @@ func (r *run) predicate(ctx context.Context, fr *frame, x *expr.Expr, site confo
 //
 // A transform whose text contains flow_env stores what JE-38 says: an
 // exact read's entry unresolved, or a value read from a secret entry
-// sealed (envStore).
+// sealed (envStore). With Config.RefuseComputedReferences, an evaluated
+// value that holds a reference the rule refuses fails the transform
+// (JE-53, computedRef); an exact flow_env read keeps its entry unchecked.
 //
 // held are the evaluated values, by member, for storeMembers: a static
 // value has none.
@@ -2497,6 +2503,11 @@ func (r *run) args(ctx context.Context, fr *frame, i int, ins []ir.Input, site c
 				scope = r.transformScope(fr, i, prev, prevID)
 			}
 			v, err := r.evaluate(ctx, fr, x, site, scope)
+			if err == nil {
+				// JE-53: a computed reference, before any sealing of
+				// what it read from flow_env.
+				err = r.computedRef(fr, x.Text, v, fr.stepID(i), "input `"+in.Name+"`")
+			}
 			if err == nil && readsEnv {
 				v, err = env.stored(ctx, x, v)
 			}

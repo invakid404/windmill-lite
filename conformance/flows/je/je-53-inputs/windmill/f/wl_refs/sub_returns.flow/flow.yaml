@@ -1,0 +1,33 @@
+{
+ "summary": "sub_returns",
+ "value": {
+  "modules": [
+   {
+    "id": "c",
+    "value": {
+     "type": "flow",
+     "path": "f/wl_refs/gives",
+     "input_transforms": {}
+    }
+   },
+   {
+    "id": "b",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "results.c"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

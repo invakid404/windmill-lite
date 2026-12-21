@@ -1,0 +1,33 @@
+# a:mk(k="wm") b:echo(x=results.a)
+# Windmill 1.862.0: ok, {"got": "$WM_FLOW_PATH"}, scripts run: 1
+# Windmill 1.917.0: fail, **refused** Step `b`, input `x`, scripts run: 0
+spec: [JE-53/a]
+target: f/wl_refs/sc_wm
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "Step `b`, input `x`: the expression produced `$WM_FLOW_PATH`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or read the `WM_FLOW_PATH` environment variable in the script."
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "wm"
+        },
+        "result": "$WM_FLOW_PATH"
+      },
+      "m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `b`, input `x`: the expression produced `$WM_FLOW_PATH`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or read the `WM_FLOW_PATH` environment variable in the script."
+          }
+        }
+      }
+    }
+  }

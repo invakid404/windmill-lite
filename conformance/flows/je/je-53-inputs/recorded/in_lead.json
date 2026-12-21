@@ -1,0 +1,128 @@
+{
+  "observation": {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "Step `b`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+      }
+    },
+    "steps": {
+      "m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `b`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      }
+    }
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:06:08Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:37429"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 339,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:06:08.389758Z",
+          "started_at": "2026-12-21T18:06:08.436016Z",
+          "completed_at": "2026-12-21T18:06:08.554081Z",
+          "duration_ms": 118
+        },
+        "m:b": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:06:08.449995Z",
+          "started_at": "2026-12-21T18:06:08.481961Z",
+          "completed_at": "2026-12-21T18:06:08.504190Z",
+          "duration_ms": 22
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "modules": [
+          {
+            "id": "b",
+            "value": {
+              "input_transforms": {
+                "x": {
+                  "expr": "flow_input.x.trim()",
+                  "type": "javascript"
+                }
+              },
+              "path": "f/wl_refs/echo",
+              "type": "script"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "b",
+            "value": {
+              "path": "f/wl_refs/echo",
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "expr": "flow_input.x.trim()",
+                  "type": "javascript"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "b",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "type": "javascript",
+                  "expr": "flow_input.x.trim()"
+                }
+              },
+              "path": "f/wl_refs/echo"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

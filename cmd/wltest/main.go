@@ -94,6 +94,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
+// cliCommand is the command line of record's --cli: the flag's, or else
+// the session's pinned CLI from npm (oracle.PinOf).
+func cliCommand(flag, session string) string {
+	if flag != "" {
+		return flag
+	}
+	if _, ok := oracle.SessionPins[session]; ok {
+		return "npx -y " + oracle.PinOf(session).CLIPackage()
+	}
+	return strings.Join(oracle.DefaultCLICommand, " ")
+}
+
 func record(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -105,13 +117,13 @@ func record(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	repeat := fs.Int("repeat", 1, "run every run this many times and require equal observations")
 	regen := fs.Bool("regenerate-metadata", false, "run folder add-missing and generate-metadata in each fixture's sync tree before pushing (the drift gate)")
 	workers := fs.Int("workers", 1, "worker containers: 1, or 2 for fixtures with blocking dispatch")
-	cli := fs.String("cli", strings.Join(oracle.DefaultCLICommand, " "), "command that runs "+oracle.CLIPackage)
+	cli := fs.String("cli", "", "command that runs the session's CLI (default \""+strings.Join(oracle.DefaultCLICommand, " ")+"\", or npx -y windmill-cli@<version> of the session's own Windmill release)")
 	dataRoot := fs.String("docker-data-root", "", "directory whose filesystem the disk preflight measures (default: docker's data root)")
 	sinkListen := fs.String("sink-listen", "0.0.0.0:0", "listen address of the effect sink")
 	runTimeout := fs.Duration("run-timeout", 5*time.Minute, "timeout of one run; less than 60s is raised to 60s, and a timed-out run is canceled")
 	skipUnmet := fs.Bool("skip-unmet-workers", false, "skip fixtures that need more workers than --workers, reporting their runs as skipped, instead of refusing them")
 	listen := fs.Int("listen-interval", 0, "the oracle's LISTEN_NEW_EVENTS_INTERVAL_SEC (default 1), for the knob comparison of OR-7/a")
-	session := fs.String("session", "", "the oracle configuration to run (native, result_size, flow_script_off, long; default the reference configuration); only the fixtures that need it are recorded")
+	session := fs.String("session", "", "the oracle configuration to run (native, result_size, flow_script_off, long, windmill_1917; default the reference configuration); only the fixtures that need it are recorded")
 	skipSession := fs.Bool("skip-unmet-session", false, "skip fixtures that need another oracle configuration than --session, reporting their runs as skipped, instead of refusing them")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -193,7 +205,7 @@ func record(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root, _ := os.Getwd()
 	s := &oracle.Session{
 		Docker:             oracle.ExecDocker{},
-		CLI:                oracle.CLI{Command: strings.Fields(*cli), Stderr: stderr},
+		CLI:                oracle.CLI{Command: strings.Fields(cliCommand(*cli, *session)), Stderr: stderr},
 		Workers:            *workers,
 		Log:                stderr,
 		DataRoot:           *dataRoot,

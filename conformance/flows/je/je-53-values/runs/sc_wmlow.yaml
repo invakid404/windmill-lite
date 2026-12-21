@@ -1,0 +1,37 @@
+# a:mk(k="wmlow") b:echo(x=results.a)
+# Windmill 1.862.0: ok, {"got": "$wm_flow_path"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$wm_flow_path"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/sc_wmlow
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$wm_flow_path"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "wmlow"
+        },
+        "result": "$wm_flow_path"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$wm_flow_path"
+        },
+        "result": {
+          "got": "$wm_flow_path"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$wm_flow_path"
+      }
+    ]
+  }

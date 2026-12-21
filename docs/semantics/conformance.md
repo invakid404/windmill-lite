@@ -1,9 +1,9 @@
 # Conformance catalogue
 
 **Current state:** the catalogue of the conformance cases of the findings
-in this reference that have cases: 1,107 cases, grouped by area. The
-[oracle](../glossary.md#oracle) has recorded 715 of them, 385 are
-source-derived, and 7 are windmill-lite policy checks
+in this reference that have cases: 1,134 cases, grouped by area. The
+[oracle](../glossary.md#oracle) has recorded 740 of them, 386 are
+source-derived, and 8 are windmill-lite policy checks
 ([Summary](#summary)). No case is `disputed`.
 
 The executable fixtures that encode these cases live under
@@ -42,7 +42,9 @@ below it has:
   - `oracle-observed`: recorded on Windmill CE `v1.767.0`, or on CE
     `v1.862.0` for recordings made since 2026-11-06 (see
     [oracle.md](oracle.md) and the index's
-    [Pinned version](README.md#pinned-version)).
+    [Pinned version](README.md#pinned-version)). The cases of
+    [JE-53](#je-53) and [JE-54](#je-54), a rule that the pin does not have,
+    are recorded on CE `v1.917.0` instead.
     - For the recording's details, such as its fixture under
       [`conformance/`](../../conformance), its run, the oracle's CI run or
       the Windmill version, check the case's **Recorded:** line, its group's
@@ -90,12 +92,12 @@ behaviour each. Paths such as `f/demo/...` are invented.
 | [OpenFlow model and the sync folder](#openflow) | 156 | 131 | 24 | 1 | 0 | 22 | 0 | 0 |
 | [Flow execution](#execution) | 180 | 121 | 58 | 1 | 0 | 167 | 0 | 1 |
 | [Loops, branches and subflows](#control-flow) | 124 | 84 | 36 | 0 | 4 | 114 | 0 | 0 |
-| [Expressions](#expressions) | 203 | 131 | 70 | 0 | 2 | 189 | 0 | 0 |
+| [Expressions](#expressions) | 230 | 131 | 97 | 0 | 2 | 214 | 0 | 1 |
 | [Languages and script wrappers](#languages) | 217 | 132 | 85 | 0 | 0 | 96 | 0 | 0 |
 | [The wmill client API and the platform interface](#client-api) | 135 | 86 | 44 | 5 | 0 | 59 | 0 | 6 |
 | [The oracle](#oracle) | 89 | 78 | 6 | 2 | 3 | 68 | 0 | 0 |
 | [Licensing and the clean room](#licensing) | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | 1107 | 766 | 323 | 9 | 9 | 715 | 0 | 7 |
+| **Total** | 1134 | 766 | 350 | 9 | 9 | 740 | 0 | 8 |
 
 A case counts under its own scope tag, or else under its entry's primary
 scope: the first tag of the entry's **Scope**. The cases that are neither
@@ -4683,9 +4685,9 @@ O1 is not the only point where pre-database values matter: a step can compute so
 
 **Provenance.**
 
-- The oracle recorded 189 of this area's 203 cases. Each case's **Recorded:** line names its fixture, run and oracle run.
+- The oracle recorded 214 of this area's 230 cases. Each case's **Recorded:** line names its fixture, and its run and oracle run where it has them. The 25 recorded cases of [JE-53](#je-53) and [JE-54](#je-54) are recorded on CE `v1.917.0`, in the session `windmill_1917`.
 - Cases of the expression files `conformance/exprs/je-*.yaml` were recorded as one-module flows: step `b` is module 0, so its `previous_result` is the flow input. The observation is `b`'s recorded argument (O2), unless the case's **Expect** line names another, such as `b`'s error or its skip. The other recorded cases are runs of the flow fixtures that their **Recorded:** lines name.
-- The other 14 cases are `source-derived`. The opening of [expressions.md](expressions.md) lists them in groups: the cases that no flow run can observe, the `EE` restart cases, the case whose deploy crashed the server, and the cases not recorded yet.
+- Of the other 16 cases, [JE-54/i](#je-54) is a `policy` case and 15 are `source-derived`. The opening of [expressions.md](expressions.md) lists them in groups: the cases that no flow run can observe, the `EE` restart cases, the case whose deploy crashed the server, the case whose loop never stops, and the cases not recorded yet.
 
 <a id="je-1"></a>
 ### JE-1 · QuickJS-ng evaluates every expression that reaches the engine
@@ -5790,6 +5792,135 @@ The cases bracket the limit; none locates it. The oracle recorded them ([Q-JE-11
   - **Given:** `x = (() => { throw new Error("bad \ud83d") })()`, with the backslash written in the expression text, so the engine decodes the escape (no `;`, so expression mode)
   - **Expect:** `b` fails with a message that starts ``Error during isolated evaluation of expression `(() => { throw new Error("bad \ud83d") })()`:\nQuickJS evaluation error: Error:\n    at `` (the stack follows at once); nothing after `QuickJS evaluation error: Error:` contains `bad`.
   - **Recorded:** [`flows/je/je-open`](../../conformance/flows/je/je-open) run `je52a`, oracle run 40994947681: the message is ``Error during isolated evaluation of expression `(() => { throw new Error("bad \ud83d") })()`:\nQuickJS evaluation error: Error:\n    at <anonymous> (eval_script:1:46)\n    at <anonymous> (eval_script:1:66)\n    at <eval> (eval_script:1:72)\n``, with no `bad` after `Error:`. At v1.862.0 (oracle run 42243035193) the frames are `at <anonymous>` at columns 75, 95 and 101 ([JE-21](expressions.md#je-21)).
+
+<a id="je-53"></a>
+### JE-53 · Since `v1.901.0`, a computed argument may hold only a written or input reference
+
+**Scope:** later · **Finding:** [JE-53](expressions.md#je-53)
+
+*Setup for all cases:*
+
+- The rule is not at the pin. Each recorded case is recorded on CE `v1.917.0` in the oracle session `windmill_1917` ([OR-1](oracle.md#or-1)), and windmill-lite runs its fixture with the rule on (`refuse_computed_references`).
+- The fixtures create the resource `f/wl_refs/r` = `{"host":"h1"}` and the variables `f/wl_refs/v` = `"plain"` and `f/wl_refs/s` (secret) = `"hidden"`.
+- Step `a` runs `mk(k)`, which builds a value at run time, such as `R` = `"$res:f/wl_refs/r"` for `k = "res"`. Step `b` runs `echo(x)`, which returns `{"got": x}` and posts `x` to the effect sink.
+- A refusal is JE-53's error object for the reference that a case names.
+
+- **JE-53/a** · oracle-observed · each marker is refused, on a shortcut and in the engine
+  - **Given:** `b`'s `x = results.a` (a shortcut, [JE-6](expressions.md#je-6)), or `[results.a][0]`, after `a` returns `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` and `$WM_FLOW_PATH` references, one run each.
+  - **Expect:** `b` fails with the refusal; its script never starts, and its stored arguments are `{}`.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `sc_res`, `sc_var`, `sc_jsonvar`, `sc_enc`, `sc_wm` and `ev_res`.
+- **JE-53/b** · oracle-observed · whatever follows the marker
+  - **Given:** `a` returns `$res:`, `$var:`, `$res:x`, `$res:f/wl_refs/none`, `$res:f/wl_refs/../wl_refs/r`, `R` plus a line feed, `$res:u/admin/x` and `$WM_NOPE`; `x = results.a`.
+  - **Expect:** each is refused, its text naming the reference as produced.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `sc_bare`, `sc_barevar`, `sc_short`, `sc_missing`, `sc_dots`, `sc_nl`, `sc_user` and `sc_wmunk`.
+- **JE-53/c** · oracle-observed · at any depth
+  - **Given:** `a` returns `R` inside an object, an array, an array of objects, six nested objects and four nested arrays; `x` reads it whole, wraps it (`{v: results.a}`) or spreads it.
+  - **Expect:** each is refused.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `sc_obj`, `sc_arr`, `sc_arrobj`, `sc_deep`, `sc_deeparr`, `ev_obj`, `ev_wrap` and `spread`.
+- **JE-53/d** · oracle-observed · strings that are not references
+  - **Given:** `a` returns `R` as a key, after `x `, after a space, inside a JSON-encoded string; `$RES:f/a/b`, `$NAME`, `$wm_flow_path`, `$` and `$res`; and `x` joins, stringifies or slices `R`.
+  - **Expect:** `b` runs with the value.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `sc_key`, `sc_mid`, `sc_lead`, `sc_json`, `sc_upper`, `sc_unk`, `sc_wmlow`, `sc_dollar`, `sc_resnocolon`, `ev_joined`, `ev_json`, `ev_replaced` and `literal_mid`.
+- **JE-53/e** · oracle-observed · every read is checked
+  - **Given:** `x` reads `R` through `results.a.a.b`, `previous_result`, `previous_result.a.b`, the step after an `identity` step, a mocked step's result, and in an inline Bun step. It also reads `variable()` of a variable whose value is a reference, `resource()` of a resource holding `$WM_FLOW_PATH`, and a member that does not exist.
+  - **Expect:** each read of a reference is refused; a missing member gives `null` and runs.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `path_ab`, `prev`, `prev_ab`, `identity`, `mock`, `var_helper`, `res_helper_wm`, `raw_inline`, `path_n` and `prev_n`.
+- **JE-53/f** · oracle-observed · what is not checked
+  - **Given:** static `R`, `{"a": R}`, `$var:` and `$WM_FLOW_PATH` inputs; the flow's result `R`; a branch predicate, `skip_if` and `stop_after_if` reading `R`; a while loop's result; exact and evaluated `flow_env` reads, a secret entry's among them.
+  - **Expect:** nothing is refused: a static or exact `flow_env` reference reaches the script resolved, and a predicate sees the string.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `static_ref`, `static_obj`, `static_var`, `static_wm`, `flow_result` and `var_helper_plain`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `br_cmp`, `skipif`, `skipif_input`, `stop_truthy`, `wh_value`, `env_exact`, `env_chain_exact` and `env_ev`; [`flows/je/je-53-sealed`](../../conformance/flows/je/je-53-sealed) run `env_secret_ev`.
+- **JE-53/g** · oracle-observed · a reference of the flow's input passes
+  - **Given:** the flow input holds `R` at the top, nested, deep in arrays, or in a loop's iterator; `x` reads it, a step result that equals it, or `JSON.parse` that yields it.
+  - **Expect:** `b` runs, and the reference resolves.
+  - **Recorded:** [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) runs `in_top`, `in_nested`, `in_nested_ev`, `in_whole`, `in_arr_deep`, `in_wm`, `in_var`, `rs_same_top`, `rs_same_nested`, `rs_same_obj`, `re_same_top`, `json_parse_ok` and `fail_input_ref`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_input`, `it_static`, `it_static_nested`, `it_body_same`, `it_mid`, `it_index_key`, `it_value_exempts`, `it_partial_ok` and `wh_same`.
+- **JE-53/h** · oracle-observed · what the input exception does not cover
+  - **Given:** the input holds `R` as a key, after `x `, after a space, inside a JSON string, a sibling path, the folder prefix or the path only; or a `flow_env` entry holds it.
+  - **Expect:** the computed `R` is refused.
+  - **Recorded:** [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) runs `in_key`, `in_mid`, `in_mid_slice`, `in_lead`, `in_json_str`, `in_folder`, `in_built`, `rs_same_other`, `rs_same_key` and `rs_same_mid`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `env_same`, `env_chain_ev` and `env_wm_ev`.
+- **JE-53/i** · oracle-observed · each flow is checked against its own input
+  - **Given:** a subflow step given a static `R`, through a middle flow too, to a child that reads its input. Also a parent whose input holds `R` and a child that computes it, a computed `R` given to a subflow step, and a subflow that returns `R`.
+  - **Expect:** a static reference passes in the child and grandchild; a computed one is refused at the subflow step, and the child never starts; a child's result is checked in the parent.
+  - **Recorded:** [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) runs `sub_static`, `sub_static_2`, `sub_input_2`, `sub_literal`, `sub_result`, `sub_parent_only`, `sub_child_same`, `sub_returns`, `sub_returns_in` and `sub_env`.
+- **JE-53/j** · oracle-observed · the refusal, with no other handling
+  - **Given:** `x = results.a` or `[results.a][0]` after `a` returns `R`.
+  - **Expect:** the flow fails with `{"error":{"name":"ExecutionErr","message":"Step `b`, input `x`: the expression produced `$res:f/wl_refs/r`, …"}}` as JE-53 writes it; `b` has a job, which fails with the stored arguments `{}`.
+  - **Recorded:** [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_plain` and `ev_plain`; [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) run `sc_res`; [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) run `sub_result`.
+- **JE-53/k** · oracle-observed · in a collapsed loop body
+  - **Given:** a for loop `l` whose one-step body reads a step result that is `R`, with and without `skip_failures`.
+  - **Expect:** the iteration fails with the text prefixed `could not transform input using an expr: `, which names `l`.
+  - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) run `it_squash_fail`; [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_loop_skip` and `ev_loop_skip`.
+- **JE-53/l** · oracle-observed · a refused iterator
+  - **Given:** a for loop's iterator reads a list that holds `R`, sequential and parallel; with `continue_on_error`, `skip_failures`, `retry` or a failure module on a later step; and the loop as the root's first module, with a failure module.
+  - **Expect:** at a later transition the flow fails with `{"error":{"name":"InternalError","message":"Step `l`, iterator: …"}}`, whatever the settings; at the first module `l` fails with `Anyhow` and `Error: Step `l`, iterator: …` plus a location, and the failure module runs.
+  - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_result`, `it_mixed`, `it_par` and `it_first_ref`; [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `it_skip`, `it_coe`, `it_fail` and `it_retry`.
+- **JE-53/m** · oracle-observed · a retry runs the script with empty arguments
+  - **Given:** `b` refused, with a constant or exponential `retry` of one attempt, with `continue_on_error` too, on a script and on a subflow step; and with `retry_if` false.
+  - **Expect:** the retry runs `echo` with no `x`, and the flow succeeds with `{"got": null}`; a retried subflow runs with an empty input; with `retry_if` false the flow fails.
+  - **Recorded:** [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_retry`, `ev_retry`, `ref_coe_retry`, `ref_sub_retry`, `retry_exp`, `sub_retry` and `retry_if_false`.
+- **JE-53/n** · oracle-observed · `continue_on_error` and `stop_after_if`
+  - **Given:** `b` refused, with `continue_on_error`, on a script and a subflow step; with `stop_after_if`, with and without `continue_on_error`; with a `stop_after_if` that reads the result.
+  - **Expect:** with `continue_on_error` the next step gets the refusal; `stop_after_if` is not evaluated, and the flow fails.
+  - **Recorded:** [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_coe`, `ev_coe`, `ref_sub_coe`, `sub_coe`, `ref_stop`, `ref_stop_coe` and `ref_stop_expr`.
+- **JE-53/o** · oracle-observed · the failure module
+  - **Given:** `b` refused, with a failure module that reads `error`, `previous_result` or `error.message`; one whose step throws an error whose message is `R`; and one whose input holds `R`.
+  - **Expect:** the failure module runs with the refusal; one that reads an error message that is `R` is refused itself, unless the flow's input holds it.
+  - **Recorded:** [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_fail`, `ev_fail`, `ref_fail_err`, `msg_fail`, `msg_fail_obj`, `msg_coe` and `fail_own_ref`; [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) run `fail_input_ref`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) run `it_first_ref`.
+- **JE-53/p** · oracle-observed · `skip_failures` and a branch's `skip_failure`
+  - **Given:** a refused step in a loop body with `skip_failures`, sequential and parallel, and in a `branchall` branch with `skip_failure`.
+  - **Expect:** the iteration's or the branch's result is the refusal, and the loop or the other branches go on.
+  - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_body_skip`, `it_body_par_skip`, `it_par_body` and `ba_body`; [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_loop_skip` and `ev_loop_skip`.
+- **JE-53/q** · source-derived · a while loop that never stops
+  - **Given:** a `whileloopflow` with `skip_failures` whose body is `a` and then `b` (`x = results.a`) with `stop_after_if: true`; canceled after 12 s.
+  - **Expect:** the loop keeps running: each iteration's `b` is refused, and its `stop_after_if` is never evaluated. With the rule off the loop stops after one iteration.
+  - **Not recorded:** a measurement on CE `v1.917.0` observed it (eight iterations in 12 s). windmill-lite ends a canceled loop as `failure` ([CF-28](control-flow.md#cf-28)), where this loop ends `canceled` with its module in progress, so a recording would not compare. `TestRefuseComputedReferencesWhileNeverStops` in `internal/engine` checks the loop.
+- **JE-53/r** · oracle-observed · loop and branch bodies are checked
+  - **Given:** a step that reads `R` in a for loop body, sequential and parallel, in a while loop body, in a branch, and after a loop; a while loop's `stop_after_if` after the refused step.
+  - **Expect:** each such step is refused; the loop or branch fails as its settings say.
+  - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_body_result`, `it_body_par_skip`, `it_par_body`, `it_after`, `br_body`, `wh_body`, `wh_body_stop`, `wh_after_stop` and `wh_same`.
+
+<a id="je-54"></a>
+### JE-54 · When a reference counts as written in the expression
+
+**Scope:** later · **Finding:** [JE-54](expressions.md#je-54)
+
+*Setup for all cases:* as for [JE-53](#je-53); every case is recorded in [`flows/je/je-54-written`](../../conformance/flows/je/je-54-written), with the run that the case names. [`conformance/refs/je-54.yaml`](../../conformance/refs/je-54.yaml) restates each case as an expression and the value it produced, and windmill-lite's test of the rule runs those.
+
+- **JE-54/a** · oracle-observed · the whole reference, quoted
+  - **Given:** `x` is `"R"`, `'R'`, `` `R` ``, `{db: "R"}`, `["R"] && results.a`, `({"R": 1}) && results.a`, and the same for `$var:` and `$jsonvar:` references.
+  - **Expect:** `b` runs, and the reference resolves.
+  - **Recorded:** runs `spell_whole`, `spell_whole_single`, `spell_whole_backtick`, `spell_whole_in_obj`, `unused_literal`, `lit_objkey`, `spell_whole_var` and `spell_whole_jsonvar`.
+- **JE-54/b** · oracle-observed · the marker and the first two segments, with the slash
+  - **Given:** `"$res:f/wl_refs/" + "r"`, `` `$res:f/wl_refs/${results.a}` ``, `` `$res:u/admin/${results.a}` ``, `["$res:f/wl_refs/"] && results.a`, `["$res:f/wl_refs/other"] && results.a`, `['$res:f/wl_refs/'] && results.a`, `["$res:u/admin/"] && results.a`, `["$jsonvar:f/wl_refs/"] && results.a`, and a statement that writes the prefix.
+  - **Expect:** `b` runs with every reference of that marker below the prefix.
+  - **Recorded:** runs `spell_folder_concat`, `tmpl_folder`, `tmpl_user`, `tmpl_var_folder`, `unused_folder`, `unused_other_same_folder`, `lit_other_quote`, `lit_user`, `lit_jsonvar_folder`, `lit_stmt` and `two_refs_one_ok`.
+- **JE-54/c** · oracle-observed · a comment counts only quoted
+  - **Given:** `[results.a][0] /* "R" */` and `[results.a][0] /* R */`.
+  - **Expect:** the first runs; the second is refused.
+  - **Recorded:** runs `lit_comment_quoted` and `comment`.
+- **JE-54/d** · oracle-observed · escapes, regular expressions and later text do not count
+  - **Given:** `"\u0024res:f/wl_refs/r"`, `` [/"\$res:f\/wl_refs\/"/] && results.a ``, `` `${1}R` && results.a ``, `["x $res:f/wl_refs/"] && results.a`.
+  - **Expect:** each is refused.
+  - **Recorded:** runs `escaped_dollar`, `lit_regex`, `lit_tag_tail` and `lit_mid`.
+- **JE-54/e** · oracle-observed · too short a prefix
+  - **Given:** `"$res:" + "f/wl_refs/r"`, `"$res:f/" + "wl_refs/r"`, `"$res:f/wl_refs" + "/r"`, `["$res:f/wl_refs"] && results.a`, `"$res:f/wl_re" + "fs/r"`, `"$re" + "s:f/wl_refs/r"`, `` `$res:${results.a}` `` and `["$res:u/"] && results.a`.
+  - **Expect:** each is refused.
+  - **Recorded:** runs `spell_kind_only`, `spell_f_only`, `spell_folder_noslash`, `unused_folder_noslash`, `spell_folder_partial_name`, `spell_split_kind`, `tmpl_kind` and `lit_user_only`.
+- **JE-54/f** · oracle-observed · another folder or another marker
+  - **Given:** `["$res:f/wl_refs2/"]`, `["$res:f/elsewhere/"]` and `["$var:f/wl_refs/"]`, each `&& results.a` with `a` returning `R`; and `["$var:f/wl_refs/"] && results.a` with `a` returning `$jsonvar:f/wl_refs/j`.
+  - **Expect:** each is refused.
+  - **Recorded:** runs `lit_folder_name_prefix`, `unused_other_folder`, `unused_other_kind` and `lit_var_for_jsonvar`.
+- **JE-54/g** · oracle-observed · `$encrypted:` and `$WM_` only whole
+  - **Given:** `"$encrypted:" + "abcd"`, `["$encrypted:ab"] && results.a`, `"$WM_" + "FLOW_PATH"`, `["$WM_"] && results.a`, `["$WM_JOB_ID"] && results.a`, `["$WM_FLOW_PATH"] && results.a` and `"$WM_FLOW_PATH"`.
+  - **Expect:** the last two run; the others are refused.
+  - **Recorded:** runs `spell_enc_split`, `lit_enc_prefix`, `spell_wm_split`, `lit_wm_prefix`, `unused_wm_other`, `lit_wm_whole` and `spell_whole_wm`.
+- **JE-54/h** · oracle-observed · only the expression itself counts
+  - **Given:** `x = results.a`, with `R` written in the same step's other computed input, in its static input, or in an earlier step's static input.
+  - **Expect:** `x` is refused.
+  - **Recorded:** runs `other_transform`, `same_step_static` and `sub_sibling_static`.
+- **JE-54/i** · policy · windmill-lite's choices where nothing was observed
+  - **Given:** a quote inside a literal that starts with other text (`` `x"R` ``), an escaped quote (`'say \"R'`), the prefix `$res:g/folder/`, the whole `"$res:x"`, the one-segment literal `"$res:x/"`, and a `$jsonvar:` prefix for a `$var:` reference.
+  - **Expect:** any quote character followed by the reference or its prefix covers it, so the first four pass; the prefix is the first two segments whatever the first is; `"$res:x/"` covers nothing, and a prefix covers only its own marker.
+  - **Not recorded:** windmill-lite's own rule; [`conformance/refs/je-54.yaml`](../../conformance/refs/je-54.yaml) holds the cases.
 
 <a id="je-v1"></a>
 ### JE-V1 · Parallel-loop `parallelism` is an expression site

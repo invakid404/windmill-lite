@@ -1,0 +1,26 @@
+{
+ "summary": "ref_sub_retry",
+ "value": {
+  "modules": [
+   {
+    "id": "c",
+    "value": {
+     "type": "flow",
+     "path": "f/wl_refs/ref_child",
+     "input_transforms": {}
+    },
+    "retry": {
+     "constant": {
+      "attempts": 1,
+      "seconds": 0
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

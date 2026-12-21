@@ -1,0 +1,19 @@
+# JE-53/j and l-o: a refused step fails before its script starts, as a
+# failed input transform does, and retry, continue_on_error,
+# stop_after_if, the failure module and skip_failures handle it as they
+# handle that failure.
+#
+# Recorded on Windmill CE 1.917.0 (oracle.session windmill_1917), which
+# has the rule; the pinned 1.862.0 does not. windmill-lite runs the
+# fixture with refuse_computed_references. Each run's expect is the
+# observation of a measurement on 1.917.0 made before the recording.
+# Synthetic, written for this repository from
+# docs/semantics/conformance.md#je-53 and #je-54. Deployed with
+# oracle.deploy api.
+id: je/je-53-handling
+spec: [JE-53/j, JE-53/k, JE-53/l, JE-53/m, JE-53/n, JE-53/o, JE-53/p]
+scope: later
+provenance: oracle-observed
+languages: [bun]
+oracle: {workers: 1, deploy: api, effects: true, session: windmill_1917}
+refuse_computed_references: true

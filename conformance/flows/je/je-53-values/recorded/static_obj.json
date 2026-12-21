@@ -1,0 +1,173 @@
+{
+  "observation": {
+    "status": "success",
+    "result": {
+      "got": {
+        "a": {
+          "b": {
+            "host": "h1"
+          }
+        },
+        "w": "f/wl_refs/static_obj"
+      }
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": {
+            "a": {
+              "b": "$res:f/wl_refs/r"
+            },
+            "w": "$WM_FLOW_PATH"
+          }
+        },
+        "result": {
+          "got": {
+            "a": {
+              "b": {
+                "host": "h1"
+              }
+            },
+            "w": "f/wl_refs/static_obj"
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": {
+          "a": {
+            "b": {
+              "host": "h1"
+            }
+          },
+          "w": "f/wl_refs/static_obj"
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:19:38Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:39551"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 333,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:19:37.837168Z",
+          "started_at": "2026-12-21T18:19:37.889017Z",
+          "completed_at": "2026-12-21T18:19:38.051253Z",
+          "duration_ms": 162
+        },
+        "m:b": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:19:37.912290Z",
+          "started_at": "2026-12-21T18:19:37.933787Z",
+          "completed_at": "2026-12-21T18:19:38.025481Z",
+          "duration_ms": 79
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "modules": [
+          {
+            "id": "b",
+            "value": {
+              "input_transforms": {
+                "x": {
+                  "type": "static",
+                  "value": {
+                    "a": {
+                      "b": "$res:f/wl_refs/r"
+                    },
+                    "w": "$WM_FLOW_PATH"
+                  }
+                }
+              },
+              "path": "f/wl_refs/echo",
+              "type": "script"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "b",
+            "value": {
+              "path": "f/wl_refs/echo",
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "type": "static",
+                  "value": {
+                    "a": {
+                      "b": "$res:f/wl_refs/r"
+                    },
+                    "w": "$WM_FLOW_PATH"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "b",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "type": "static",
+                  "value": {
+                    "a": {
+                      "b": "$res:f/wl_refs/r"
+                    },
+                    "w": "$WM_FLOW_PATH"
+                  }
+                }
+              },
+              "path": "f/wl_refs/echo"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

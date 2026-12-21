@@ -355,8 +355,9 @@ func (e *transformFailure) Unwrap() error { return e.err }
 
 // transformError is the failure value of a step whose input transform
 // failed (FX-14, JE-23): ExecutionErr, quoting the expression as written
-// and the evaluator's text; the body step of a collapsed loop prefixes it
-// with "could not transform input using an expr: " (JE-23, JE-39).
+// and the evaluator's text, or a refused reference's own text (JE-53); the
+// body step of a collapsed loop prefixes it with "could not transform
+// input using an expr: " (JE-23, JE-39).
 func transformError(err error, collapsed bool) jsonval.Value {
 	text := ""
 	var tf *transformFailure
@@ -364,6 +365,10 @@ func transformError(err error, collapsed bool) jsonval.Value {
 		text = tf.text
 	}
 	msg := "Error during isolated evaluation of expression `" + text + "`:\n" + evalText(err)
+	var refused *refusedRef
+	if errors.As(err, &refused) {
+		msg = refused.Error()
+	}
 	if collapsed {
 		msg = "could not transform input using an expr: " + msg
 	}

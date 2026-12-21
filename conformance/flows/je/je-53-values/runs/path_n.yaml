@@ -1,0 +1,42 @@
+# a:mk(k="obj") b:echo(x=results.a.n)
+# Windmill 1.862.0: ok, {"got": 1}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": 1}, scripts run: 1
+spec: [JE-53/e]
+target: f/wl_refs/path_n
+expect: {
+    "status": "success",
+    "result": {
+      "got": 1
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "obj"
+        },
+        "result": {
+          "a": {
+            "b": "$res:f/wl_refs/r"
+          },
+          "n": 1
+        }
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": 1
+        },
+        "result": {
+          "got": 1
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": 1
+      }
+    ]
+  }

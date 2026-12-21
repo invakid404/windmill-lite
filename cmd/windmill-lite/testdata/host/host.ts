@@ -22,6 +22,8 @@
 // F2c), WL_PLUGIN_REPORT (the file that plugin's onRunSettled reports to)
 // WL_ENGINE_FLAGS (flags for the engine, space-separated),
 // WL_READ_CACHE (1 connects with the SDK's readCache),
+// WL_REFUSE_COMPUTED_REFERENCES (1 connects with the SDK's
+// refuseComputedReferences),
 // WL_RESOURCE_STORE (a kind connects with the SDK's resourceStore of it),
 // WL_FOREIGN_WINDMILL (origins, space-separated, connect with the SDK's
 // foreignWindmillOrigins), WL_REMOTE_WINDMILL (a JSON object connects with
@@ -85,6 +87,7 @@ try {
     plugin,
     engineFlags: env.WL_ENGINE_FLAGS ? env.WL_ENGINE_FLAGS.split(" ") : undefined,
     readCache: env.WL_READ_CACHE === "1",
+    refuseComputedReferences: env.WL_REFUSE_COMPUTED_REFERENCES === "1",
     resourceStore: env.WL_RESOURCE_STORE ? { kind: env.WL_RESOURCE_STORE as "memory" } : undefined,
     skipArgsFile: env.WL_SKIP_ARGS_FILE === "1",
     identity: env.WL_IDENTITY ? JSON.parse(env.WL_IDENTITY) : undefined,

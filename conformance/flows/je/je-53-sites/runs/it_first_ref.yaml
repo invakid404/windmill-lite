@@ -1,0 +1,57 @@
+# l:for(["$res:" + "f/wl_refs/r"]){ b:echo(x=flow_input.iter.value) } failure:"previous_result"
+# Windmill 1.862.0: ok, [{"got": {"host": "h1"}}], scripts run: 1
+# Windmill 1.917.0: fail, **refused** Step `l`, iterator, scripts run: 1
+spec: [JE-53/l, JE-53/o]
+target: f/wl_refs/it_first_ref
+# The failure module's argument is the loop's error, which windmill-lite
+# generates at the root's pickup; the step returns it and posts it.
+copies: [{"at": "/steps/s:failure/args/x", "of": "m:l"}, {"at": "/steps/s:failure/result/got", "of": "m:l"}, {"at": "/result/got", "of": "m:l"}, {"at": "/effects/0/x", "of": "m:l"}]
+expect: {
+    "status": "failure",
+    "result": {
+      "got": {
+        "error": {
+          "name": "Anyhow",
+          "message": "Error: Step `l`, iterator: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python). @worker.rs:5548:13"
+        }
+      }
+    },
+    "steps": {
+      "m:l": {
+        "status": "failure",
+        "ran": false
+      },
+      "s:failure": {
+        "status": "success",
+        "args": {
+          "x": {
+            "error": {
+              "name": "Anyhow",
+              "message": "Error: Step `l`, iterator: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python). @worker.rs:5548:13"
+            }
+          }
+        },
+        "result": {
+          "got": {
+            "error": {
+              "name": "Anyhow",
+              "message": "Error: Step `l`, iterator: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python). @worker.rs:5548:13"
+            }
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:s:failure>",
+        "step": "echo",
+        "x": {
+          "error": {
+            "name": "Anyhow",
+            "message": "Error: Step `l`, iterator: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python). @worker.rs:5548:13"
+          }
+        }
+      }
+    ]
+  }

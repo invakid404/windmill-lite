@@ -1139,6 +1139,42 @@ func TestPluginConfigHarnessHelloTimeout(t *testing.T) {
 	}
 }
 
+// TestPluginConfigRefuseComputedReferences checks the configuration's
+// refuse_computed_references: true sets the runtime's
+// RefuseComputedReferences, the reference rule of Windmill 1.901.0 and
+// later (deviation D27), and false or no field leaves it off, as on the
+// pinned Windmill 1.862.0.
+func TestPluginConfigRefuseComputedReferences(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(map[string]any)
+		want bool
+	}{
+		{"absent", func(map[string]any) {}, false},
+		{"false", func(m map[string]any) { m["refuse_computed_references"] = false }, false},
+		{"true", func(m map[string]any) { m["refuse_computed_references"] = true }, true},
+	} {
+		raw := pluginConfigOf(t, "bun", "bundle")
+		c.set(raw)
+		data, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := decodePluginConfig(data)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		opts, closeStore, err := cfg.options(io.Discard)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		closeStore()
+		if opts.RefuseComputedReferences != c.want {
+			t.Errorf("%s: RefuseComputedReferences %t, want %t", c.name, opts.RefuseComputedReferences, c.want)
+		}
+	}
+}
+
 // TestPluginHarnessHelloTimeout checks that harness_hello_timeout_ms reaches
 // the runtime's harness processes: with a bound of 1 ms, within which no Bun
 // says hello, the pool's warm start fails, so the runtime does not open and

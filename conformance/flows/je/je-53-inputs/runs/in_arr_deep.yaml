@@ -1,0 +1,42 @@
+# b:echo(x=flow_input.o[0][0][0][0][0]) args={"o": [[[[["$res:f/wl_refs/r"]]]]]}
+# Windmill 1.862.0: ok, {"got": {"host": "h1"}}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": {"host": "h1"}}, scripts run: 1
+spec: [JE-53/g]
+target: f/wl_refs/in_arr_deep
+args: {"o": [[[[["$res:f/wl_refs/r"]]]]]}
+expect: {
+    "status": "success",
+    "result": {
+      "got": {
+        "host": "h1"
+      }
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$res:f/wl_refs/r"
+        },
+        "result": {
+          "got": {
+            "host": "h1"
+          }
+        },
+        "resolved_args": {
+          "x": {
+            "host": "h1"
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": {
+          "host": "h1"
+        }
+      }
+    ]
+  }

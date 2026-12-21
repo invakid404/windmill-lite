@@ -155,10 +155,16 @@ type Pinned struct {
 	Service string
 }
 
-// Images are the images of an oracle session: the database and Windmill.
-var Images = []Pinned{
-	{Ref: PostgresImage, Repo: PostgresRepo, Digest: PostgresDigest, Service: "db"},
-	{Ref: WindmillImage, Repo: WindmillRepo, Digest: WindmillDigest, Service: "windmill"},
+// Images are the images of an oracle session of the reference pin: the
+// database and Windmill.
+var Images = ImagesOf(ReferencePin)
+
+// ImagesOf returns the images of an oracle session that runs p.
+func ImagesOf(p Pin) []Pinned {
+	return []Pinned{
+		{Ref: PostgresImage, Repo: PostgresRepo, Digest: PostgresDigest, Service: "db"},
+		{Ref: p.Image(), Repo: WindmillRepo, Digest: p.Digest, Service: "windmill"},
+	}
 }
 
 // CheckIdentity requires the image's RepoDigests to carry the pinned
@@ -261,7 +267,8 @@ const SessionEnvFile = "session.env"
 
 // WriteComposeFile writes the compose file into dir, with the session
 // environment file of env beside it, and returns the compose file's path.
-func WriteComposeFile(dir string, env map[string]string) (string, error) {
+// The Windmill service runs image, the reference pin's when it is "".
+func WriteComposeFile(dir string, env map[string]string, image string) (string, error) {
 	keys := make([]string, 0, len(env))
 	for k := range env {
 		keys = append(keys, k)
@@ -275,7 +282,14 @@ func WriteComposeFile(dir string, env map[string]string) (string, error) {
 		return "", err
 	}
 	p := filepath.Join(dir, "compose.yaml")
-	return p, os.WriteFile(p, composeFile, 0o644)
+	file := composeFile
+	if image != "" && image != WindmillImage {
+		file = bytes.Replace(composeFile, []byte("image: "+WindmillImage+"\n"), []byte("image: "+image+"\n"), 1)
+		if bytes.Equal(file, composeFile) {
+			return "", fmt.Errorf("oracle: the compose file does not run %s", WindmillImage)
+		}
+	}
+	return p, os.WriteFile(p, file, 0o644)
 }
 
 func (c Compose) args(sub ...string) []string {

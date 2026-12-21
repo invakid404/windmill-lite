@@ -1,0 +1,324 @@
+# The direct cases of JE-53, read by TestReferenceCases in internal/engine:
+# which strings of a computed value are references, and when the flow's
+# input lets one through (docs/semantics/expressions.md#je-53). Each case
+# is an expression as written, the JSON text it produced, the flow input
+# (an empty object when absent) and whether the rule passes the value or
+# refuses which reference. A case with a run names the flow fixture run
+# that observed it on Windmill 1.917.0, and the test checks that the run's
+# expect agrees; the policy cases are windmill-lite's choices where
+# nothing was observed. Synthetic, written for this repository.
+cases:
+  - name: res
+    spec: JE-53/a
+    provenance: oracle-observed
+    run: je/je-53-values/sc_res
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: var
+    spec: JE-53/a
+    provenance: oracle-observed
+    run: je/je-53-values/sc_var
+    expr: "results.a"
+    produced: "\"$var:f/wl_refs/v\""
+    refuses: "$var:f/wl_refs/v"
+  - name: jsonvar
+    spec: JE-53/a
+    provenance: oracle-observed
+    run: je/je-53-values/sc_jsonvar
+    expr: "results.a"
+    produced: "\"$jsonvar:f/wl_refs/j\""
+    refuses: "$jsonvar:f/wl_refs/j"
+  - name: encrypted
+    spec: JE-53/a
+    provenance: oracle-observed
+    run: je/je-53-values/sc_enc
+    expr: "results.a"
+    produced: "\"$encrypted:abcd\""
+    refuses: "$encrypted:abcd"
+  - name: wm
+    spec: JE-53/a
+    provenance: oracle-observed
+    run: je/je-53-values/sc_wm
+    expr: "results.a"
+    produced: "\"$WM_FLOW_PATH\""
+    refuses: "$WM_FLOW_PATH"
+  - name: evaluated
+    spec: JE-53/a
+    provenance: oracle-observed
+    run: je/je-53-values/ev_res
+    expr: "[results.a][0]"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: bare-res
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_bare
+    expr: "results.a"
+    produced: "\"$res:\""
+    refuses: "$res:"
+  - name: bare-var
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_barevar
+    expr: "results.a"
+    produced: "\"$var:\""
+    refuses: "$var:"
+  - name: short
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_short
+    expr: "results.a"
+    produced: "\"$res:x\""
+    refuses: "$res:x"
+  - name: missing
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_missing
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/none\""
+    refuses: "$res:f/wl_refs/none"
+  - name: dots
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_dots
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/../wl_refs/r\""
+    refuses: "$res:f/wl_refs/../wl_refs/r"
+  - name: newline
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_nl
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\\n\""
+    refuses: "$res:f/wl_refs/r\n"
+  - name: user
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_user
+    expr: "results.a"
+    produced: "\"$res:u/admin/x\""
+    refuses: "$res:u/admin/x"
+  - name: unknown-wm
+    spec: JE-53/b
+    provenance: oracle-observed
+    run: je/je-53-values/sc_wmunk
+    expr: "results.a"
+    produced: "\"$WM_NOPE\""
+    refuses: "$WM_NOPE"
+  - name: object-value
+    spec: JE-53/c
+    provenance: oracle-observed
+    run: je/je-53-values/sc_obj
+    expr: "results.a"
+    produced: "{\"a\": {\"b\": \"$res:f/wl_refs/r\"}, \"n\": 1}"
+    refuses: "$res:f/wl_refs/r"
+  - name: array-item
+    spec: JE-53/c
+    provenance: oracle-observed
+    run: je/je-53-values/sc_arr
+    expr: "results.a"
+    produced: "[1, \"$res:f/wl_refs/r\"]"
+    refuses: "$res:f/wl_refs/r"
+  - name: array-of-objects
+    spec: JE-53/c
+    provenance: oracle-observed
+    run: je/je-53-values/sc_arrobj
+    expr: "results.a"
+    produced: "[{\"v\": \"$res:f/wl_refs/r\"}]"
+    refuses: "$res:f/wl_refs/r"
+  - name: deep-object
+    spec: JE-53/c
+    provenance: oracle-observed
+    run: je/je-53-values/sc_deep
+    expr: "results.a"
+    produced: "{\"a\": {\"b\": {\"c\": {\"d\": {\"e\": {\"f\": \"$res:f/wl_refs/r\"}}}}}}"
+    refuses: "$res:f/wl_refs/r"
+  - name: deep-array
+    spec: JE-53/c
+    provenance: oracle-observed
+    run: je/je-53-values/sc_deeparr
+    expr: "results.a"
+    produced: "[[[[\"$res:f/wl_refs/r\"]]]]"
+    refuses: "$res:f/wl_refs/r"
+  - name: key
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_key
+    expr: "results.a"
+    produced: "{\"$res:f/wl_refs/r\": 1}"
+    passes: true
+  - name: mid-string
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_mid
+    expr: "results.a"
+    produced: "\"x $res:f/wl_refs/r\""
+    passes: true
+  - name: leading-space
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_lead
+    expr: "results.a"
+    produced: "\" $res:f/wl_refs/r\""
+    passes: true
+  - name: json-string
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_json
+    expr: "results.a"
+    produced: "\"{\\\"a\\\":\\\"$res:f/wl_refs/r\\\"}\""
+    passes: true
+  - name: upper-case
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_upper
+    expr: "results.a"
+    produced: "\"$RES:f/a/b\""
+    passes: true
+  - name: name
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_unk
+    expr: "results.a"
+    produced: "\"$NAME\""
+    passes: true
+  - name: wm-lower-case
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_wmlow
+    expr: "results.a"
+    produced: "\"$wm_flow_path\""
+    passes: true
+  - name: dollar
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_dollar
+    expr: "results.a"
+    produced: "\"$\""
+    passes: true
+  - name: res-no-colon
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/sc_resnocolon
+    expr: "results.a"
+    produced: "\"$res\""
+    passes: true
+  - name: joined
+    spec: JE-53/d
+    provenance: oracle-observed
+    run: je/je-53-values/ev_joined
+    expr: "\"db=\" + results.a"
+    produced: "\"db=$res:f/wl_refs/r\""
+    passes: true
+  - name: input-top
+    spec: JE-53/g
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_top
+    expr: "flow_input.x"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"x\": \"$res:f/wl_refs/r\"}"
+    passes: true
+  - name: input-nested
+    spec: JE-53/g
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_nested
+    expr: "flow_input.o.a.b"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"o\": {\"a\": {\"b\": \"$res:f/wl_refs/r\"}}}"
+    passes: true
+  - name: input-deep-array
+    spec: JE-53/g
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_arr_deep
+    expr: "flow_input.o[0][0][0][0][0]"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"o\": [[[[[\"$res:f/wl_refs/r\"]]]]]}"
+    passes: true
+  - name: input-same-result
+    spec: JE-53/g
+    provenance: oracle-observed
+    run: je/je-53-inputs/rs_same_top
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"x\": \"$res:f/wl_refs/r\"}"
+    passes: true
+  - name: input-iteration-value
+    spec: JE-53/g
+    provenance: oracle-observed
+    run: je/je-53-sites/it_value_exempts
+    note: "In a loop body the iteration is part of the flow input, so a step result equal to its value passes."
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"iter\": {\"index\": 0, \"value\": \"$res:f/wl_refs/r\"}}"
+    passes: true
+  - name: input-key
+    spec: JE-53/h
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_key
+    expr: "Object.keys(flow_input.o)[0]"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"o\": {\"$res:f/wl_refs/r\": 1}}"
+    refuses: "$res:f/wl_refs/r"
+  - name: input-mid
+    spec: JE-53/h
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_mid_slice
+    expr: "flow_input.x.slice(2)"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"x\": \"x $res:f/wl_refs/r\"}"
+    refuses: "$res:f/wl_refs/r"
+  - name: input-json-string
+    spec: JE-53/h
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_json_str
+    expr: "JSON.parse(flow_input.x).a"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"x\": \"{\\\"a\\\": \\\"$res:f/wl_refs/r\\\"}\"}"
+    refuses: "$res:f/wl_refs/r"
+  - name: input-folder
+    spec: JE-53/h
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_folder
+    expr: "flow_input.x + \"r\""
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"x\": \"$res:f/wl_refs/\"}"
+    refuses: "$res:f/wl_refs/r"
+  - name: input-sibling
+    spec: JE-53/h
+    provenance: oracle-observed
+    run: je/je-53-inputs/rs_same_other
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"x\": \"$res:f/wl_refs/other\"}"
+    refuses: "$res:f/wl_refs/r"
+  - name: input-built
+    spec: JE-53/h
+    provenance: oracle-observed
+    run: je/je-53-inputs/in_built
+    note: "The marker alone is written, which covers nothing (JE-54/e), and the input holds only the path."
+    expr: "\"$res:\" + flow_input.p"
+    produced: "\"$res:f/wl_refs/r\""
+    flow_input: "{\"p\": \"f/wl_refs/r\"}"
+    refuses: "$res:f/wl_refs/r"
+  - name: first-in-text-order
+    spec: JE-53/j
+    provenance: policy
+    note: "Of several refused strings in one value, the first in the order of the value's text is named."
+    expr: "results.a"
+    produced: "[\"$var:f/wl_refs/v\", \"$res:f/wl_refs/r\"]"
+    refuses: "$var:f/wl_refs/v"
+  - name: escaped-dollar-in-value
+    spec: JE-53/c
+    provenance: policy
+    note: "The value's JSON text escapes the dollar sign; the string it holds is the reference."
+    expr: "results.a"
+    produced: "\"\\u0024res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: written-and-refused
+    spec: JE-53/c
+    provenance: policy
+    note: "Each string is tested on its own: a written one does not cover another."
+    expr: "[results.a, \"$var:f/wl_refs/v\"]"
+    produced: "[\"$res:f/wl_refs/r\", \"$var:f/wl_refs/v\"]"
+    refuses: "$res:f/wl_refs/r"

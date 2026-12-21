@@ -1,0 +1,22 @@
+# a:mk(k="res")[stop_after_if] b:echo(x="ran")
+# Windmill 1.862.0: ok, "$res:f/wl_refs/r", scripts run: 0
+# Windmill 1.917.0: ok, "$res:f/wl_refs/r", scripts run: 0
+spec: [JE-53/f]
+target: f/wl_refs/stop_truthy
+expect: {
+    "status": "success",
+    "result": "$res:f/wl_refs/r",
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "not_run",
+        "ran": false
+      }
+    }
+  }

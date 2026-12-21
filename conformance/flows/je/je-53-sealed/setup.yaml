@@ -1,0 +1,54 @@
+# The resources and variables that the flows read, created after the push
+# (OR-31).
+{
+  "resource_types": [
+    {
+      "name": "wl_refs_obj",
+      "schema": {
+        "type": "object"
+      }
+    }
+  ],
+  "variables": [
+    {
+      "path": "f/wl_refs/v",
+      "value": "plain"
+    },
+    {
+      "path": "f/wl_refs/j",
+      "value": "{\"a\":1}"
+    },
+    {
+      "path": "f/wl_refs/s",
+      "value": "hidden",
+      "is_secret": true
+    },
+    {
+      "path": "f/wl_refs/c",
+      "value": "$var:f/wl_refs/v"
+    }
+  ],
+  "resources": [
+    {
+      "path": "f/wl_refs/r",
+      "resource_type": "wl_refs_obj",
+      "value": {
+        "host": "h1"
+      }
+    },
+    {
+      "path": "f/wl_refs/other",
+      "resource_type": "wl_refs_obj",
+      "value": {
+        "host": "h2"
+      }
+    },
+    {
+      "path": "f/wl_refs/wm",
+      "resource_type": "wl_refs_obj",
+      "value": {
+        "w": "$WM_FLOW_PATH"
+      }
+    }
+  ]
+}

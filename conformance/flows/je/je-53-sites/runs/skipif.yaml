@@ -1,0 +1,26 @@
+# a:mk(k="res") b:echo(x="ran")[skip_if]
+# Windmill 1.862.0: ok, "$res:f/wl_refs/r", scripts run: 0
+# Windmill 1.917.0: ok, "$res:f/wl_refs/r", scripts run: 0
+spec: [JE-53/f]
+target: f/wl_refs/skipif
+expect: {
+    "status": "success",
+    "result": "$res:f/wl_refs/r",
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "success",
+        "skipped": true,
+        "args": {
+          "previous_result": "$res:f/wl_refs/r"
+        },
+        "result": "$res:f/wl_refs/r"
+      }
+    }
+  }

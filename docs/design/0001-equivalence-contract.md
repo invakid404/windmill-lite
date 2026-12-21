@@ -174,7 +174,7 @@ remotely.
 Each deviation has an id and a conformance case that shows the difference.
 A deviation fixed at build time is listed in the bundle manifest. One that
 depends on a runtime setting the host chooses (D15, D21, D24, D25, D26,
-and D2's watchdog), or on what a run meets (D20), is recorded in each run's
+D27, and D2's watchdog), or on what a run meets (D20), is recorded in each run's
 trace that leaves the engine.
 
 - A run's trace leaves the engine as the trace that the runtime returns
@@ -210,6 +210,7 @@ trace that leaves the engine.
 | D24 | Steps write resources through the job API, such as the state of the stock client's `setState` ([WA-13](../semantics/client-api.md#wa-13)), into the runtime's resource store. The default memory store loses its entries when the runtime closes, and no other runtime or process sees them; Windmill keeps them in its database. A `windmill-lite run` keeps them for its one run, a host process for its connection (**D24, the memory resource store**, below) | a store is the host's choice, and the memory store needs nothing beyond the runtime; other stores implement the interface | [0007](0007-platform-interface.md) |
 | D25 | Opt-in: with remote dispatch, a dispatch that the host sends to a real Windmill goes without the step's own job ids as `parent_job` and `root_job`. It starts there as a root job of its own, unless the step named another parent or root. On Windmill, a job dispatched with those links joins the dispatching flow's job tree ([WA-V1](../semantics/client-api.md#wa-v1)): its flow variables, root lookup, flow user state, state path and queue priority differ. windmill-lite never cancels such a job, not even with the run that dispatched it (**D25, remote dispatch**, below) | windmill-lite's job ids name no job of the real Windmill, and windmill-lite has no way to cancel there a job whose outcome it does not follow | [0007](0007-platform-interface.md) |
 | D26 | Opt-in: with remote reads, a run keeps one successful lookup, found or missing, of each resource and variable path that no local source holds on a real Windmill, and answers its later reads of that path from it. Windmill reads them for each job and each call, so a change during a run reaches its later steps there, and here the next run. Writes stay local (**D26, remote reads**, below) | one record lookup per path bounds a run's requests to the real Windmill. Writing there from a run that may be repeated is a decision of its own | [0007](0007-platform-interface.md) |
+| D27 | Opt-in: with the reference rule, a computed step input or for loop iterator fails when it holds a reference that its expression does not write and the flow's input does not hold ([JE-53](../semantics/expressions.md#je-53), [JE-54](../semantics/expressions.md#je-54)). The pinned Windmill `v1.862.0` resolves such a reference; Windmill `v1.901.0` and later refuse it, as this does (**D27, the reference rule**, below) | a host whose flows will also run on a Windmill of `v1.901.0` or later finds the flows that it would refuse, while windmill-lite stays pinned to `v1.862.0` | [0001](#d27-the-reference-rule) |
 
 **Result polls of an ended run's jobs.** The deviation above for a job
 read of a job of a run that has ended also holds for the result polls,
@@ -365,6 +366,42 @@ there.
   for a write. `TestRemoteReadsScope` (wl) shows a locally dispatched run
   looking the path up again while its parent keeps its record, and a
   result cache that keeps no result holding a secret read there.
+
+<a id="d27-the-reference-rule"></a>
+**D27, the reference rule.** A host turns it on with
+`wl.Options.RefuseComputedReferences`, the engine configuration's
+`refuse_computed_references` of the go-plugin adapter, the host SDK's
+`refuseComputedReferences`, the `-refuse-computed-references` flag of
+`windmill-lite run` and `host`, or `wltest check
+-refuse-computed-references`. It is off by default, and each flow run of a
+runtime that has it on lists D27 in its trace.
+
+- **What it follows.** Windmill `v1.901.0` and later, as measured on CE
+  `v1.917.0`: the same refusals, exceptions, error object and text, and the
+  same handling through retry, `continue_on_error`, the failure module,
+  `skip_failures`, `stop_after_if` and iterators. A retry runs the script
+  with the empty arguments that the refused attempt stored, and a while
+  loop whose `stop_after_if` sits on a refused step never stops, as there.
+- **Why opt-in.** windmill-lite stays pinned to `v1.862.0`, which resolves
+  every reference ([JE-41](../semantics/expressions.md#je-41)). The rule is
+  one of that release's successors, so following it by default would
+  break the equivalence contract with the pin.
+- **One definition.** The rule's textual exception is written once, in
+  [JE-54](../semantics/expressions.md#je-54) and the cases of
+  `conformance/refs/`, which `TestReferenceCases` (internal/engine) runs
+  on the rule itself.
+- **Evidence.** The fixtures `conformance/flows/je/je-53-*` and
+  `je-54-written` are recorded on CE `v1.917.0` in the oracle session
+  `windmill_1917`, and windmill-lite runs them with the rule on.
+- **Not followed.** A canceled while loop ends `failure` here and
+  `canceled` there with its module in progress, with the rule or without
+  it ([CF-28](../semantics/control-flow.md#cf-28)); that is why no recording
+  holds the loop that never stops.
+- **Not part of it.** How Windmill `v1.898.0` and later resolve the
+  references in the arguments of a job started through the API, or that a
+  preprocessor returns, is a separate change
+  ([WA-51](../semantics/client-api.md#wa-51)), and the setting does not
+  follow it.
 
 **D5, the native boundary mode.** A native invocation runs
 in a `node:vm` context of the harness process, made for it and released

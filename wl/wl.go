@@ -111,6 +111,24 @@ type Options struct {
 	// evaluator answers only what QuickJS would answer the same way, so
 	// nothing observable changes; this is a safety valve. Off by default.
 	QuickJSOnly bool
+	// RefuseComputedReferences turns on the reference rule of Windmill
+	// 1.901.0 and later, measured on Windmill 1.917.0 ([JE-53]). A step
+	// input or a for loop's iterator that an expression computes then
+	// fails when it holds a $res:, $var:, $jsonvar:, $encrypted: or $WM_
+	// reference that is neither written in that expression ([JE-54]) nor
+	// a string value of the flow's input. The step fails before its script
+	// starts, as when its input transform fails, so a retry runs the
+	// script with empty arguments. Off by default, which is the behaviour
+	// of the pinned Windmill 1.862.0 and of every release before 1.901.0:
+	// the leaf step resolves the reference ([JE-41]). A host that targets
+	// Windmill 1.901.0 or later turns it on to fail such flows locally as
+	// they fail there. Every flow run of the runtime lists deviation D27
+	// in its trace.
+	//
+	// [JE-53]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-53
+	// [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
+	// [JE-41]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-41
+	RefuseComputedReferences bool
 	// Providers are the named providers of the bundle's host-provided
 	// sites (ADR 0002, ADR 0008), by the names the host contract gives
 	// them. Open fails with ErrMissingProvider when the contract names one
@@ -1083,7 +1101,7 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	if rt.js, err = quickjs.New(quickjs.Options{Slots: opts.ExpressionSlots}); err != nil {
 		return nil, err
 	}
-	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, Part: rt.part, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
+	if rt.eng, err = engine.New(engine.Config{Program: prog, Bundle: rt.digest, Part: rt.part, ModuleState: rt.state, SharedCode: rt.sharedCode(), Exec: rt.exec, JS: rt.js, Platform: rt.services, Provide: rt.provide, QuickJSOnly: opts.QuickJSOnly, RefuseComputedReferences: opts.RefuseComputedReferences, Host: opts.Identity.host(), RunServices: rt.dispatchedServices,
 		Cacheable: cacheable, MaskDispatched: maskDispatched}); err != nil {
 		return nil, err
 	}

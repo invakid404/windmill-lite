@@ -1,0 +1,56 @@
+# a:boom() failure:"error.message" args={"r": "$res:f/wl_refs/r"}
+# Windmill 1.862.0: fail, {"got": {"host": "h1"}}, scripts run: 1
+# Windmill 1.917.0: fail, {"got": {"host": "h1"}}, scripts run: 1
+spec: [JE-53/g, JE-53/o]
+target: f/wl_refs/fail_input_ref
+args: {"r": "$res:f/wl_refs/r"}
+expect: {
+    "status": "failure",
+    "result": {
+      "got": {
+        "host": "h1"
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "Error",
+            "stack": "<stack>",
+            "job_id": "<job:m:a>",
+            "message": "$res:f/wl_refs/r",
+            "step_id": "a",
+            "flow_path": "f/wl_refs/fail_input_ref"
+          }
+        }
+      },
+      "s:failure": {
+        "status": "success",
+        "args": {
+          "x": "$res:f/wl_refs/r"
+        },
+        "result": {
+          "got": {
+            "host": "h1"
+          }
+        },
+        "resolved_args": {
+          "x": {
+            "host": "h1"
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:s:failure>",
+        "step": "echo",
+        "x": {
+          "host": "h1"
+        }
+      }
+    ]
+  }

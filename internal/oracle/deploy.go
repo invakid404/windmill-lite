@@ -26,6 +26,13 @@ type Boot struct {
 // workers alive. It polls every interval until timeout (OR-4/a allows
 // 180 s).
 func WaitReady(ctx context.Context, c *Client, workers int, interval, timeout time.Duration) (Boot, error) {
+	return WaitReadyPin(ctx, c, ReferencePin, workers, interval, timeout)
+}
+
+// WaitReadyPin is WaitReady for an oracle that runs p: the anonymous
+// /api/version must answer p.Anonymous. CheckVersion checks p.Version
+// once the client holds a token.
+func WaitReadyPin(ctx context.Context, c *Client, p Pin, workers int, interval, timeout time.Duration) (Boot, error) {
 	var b Boot
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -42,7 +49,7 @@ func WaitReady(ctx context.Context, c *Client, workers int, interval, timeout ti
 		return b, fmt.Errorf("oracle: /api/version did not answer within %s: %w", timeout, err)
 	}
 	b.VersionAfter = time.Since(start)
-	if version != OracleVersion {
+	if version != p.Anonymous {
 		return b, ErrVersionMismatch(version)
 	}
 	if err := poll(ctx, interval, func() (bool, error) {
@@ -74,6 +81,20 @@ func poll(ctx context.Context, interval time.Duration, f func() (bool, error)) e
 		case <-t.C:
 		}
 	}
+}
+
+// CheckVersion requires the authenticated /api/version to answer
+// p.Version exactly (OR-1/b): from Windmill 1.902.0 on, only a request
+// with a token names the release.
+func CheckVersion(ctx context.Context, c *Client, p Pin) error {
+	v, err := c.Version(ctx)
+	if err != nil {
+		return err
+	}
+	if v != p.Version {
+		return ErrVersionMismatch(v)
+	}
+	return nil
 }
 
 // Bootstrap logs in as the seeded superadmin and keeps the returned text as

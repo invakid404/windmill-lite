@@ -1,0 +1,369 @@
+{
+  "observation": {
+    "status": "success",
+    "result": {
+      "got": [
+        {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        },
+        {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      ]
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:l": {
+        "status": "success",
+        "result": [
+          {
+            "error": {
+              "name": "ExecutionErr",
+              "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+            }
+          },
+          {
+            "error": {
+              "name": "ExecutionErr",
+              "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+            }
+          }
+        ]
+      },
+      "m:l/i:0/m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      },
+      "m:l/i:1/m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      },
+      "m:z": {
+        "status": "success",
+        "args": {
+          "x": [
+            {
+              "error": {
+                "name": "ExecutionErr",
+                "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+              }
+            },
+            {
+              "error": {
+                "name": "ExecutionErr",
+                "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+              }
+            }
+          ]
+        },
+        "result": {
+          "got": [
+            {
+              "error": {
+                "name": "ExecutionErr",
+                "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+              }
+            },
+            {
+              "error": {
+                "name": "ExecutionErr",
+                "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:z>",
+        "step": "echo",
+        "x": [
+          {
+            "error": {
+              "name": "ExecutionErr",
+              "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+            }
+          },
+          {
+            "error": {
+              "name": "ExecutionErr",
+              "message": "could not transform input using an expr: Step `l`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:05:01Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:37429"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 660,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:05:01.073793Z",
+          "started_at": "2026-12-21T18:05:01.112355Z",
+          "completed_at": "2026-12-21T18:05:01.557584Z",
+          "duration_ms": 445
+        },
+        "m:a": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:05:01.118624Z",
+          "started_at": "2026-12-21T18:05:01.130061Z",
+          "completed_at": "2026-12-21T18:05:01.173910Z",
+          "duration_ms": 31
+        },
+        "m:l/i:0/m:b": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:05:01.193454Z",
+          "started_at": "2026-12-21T18:05:01.292616Z",
+          "completed_at": "2026-12-21T18:05:01.319615Z",
+          "duration_ms": 27
+        },
+        "m:l/i:1/m:b": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:05:01.349783Z",
+          "started_at": "2026-12-21T18:05:01.368537Z",
+          "completed_at": "2026-12-21T18:05:01.374780Z",
+          "duration_ms": 6
+        },
+        "m:z": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:05:01.389894Z",
+          "started_at": "2026-12-21T18:05:01.402300Z",
+          "completed_at": "2026-12-21T18:05:01.517753Z",
+          "duration_ms": 101
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "res"
+                }
+              },
+              "path": "f/wl_refs/mk",
+              "type": "script"
+            }
+          },
+          {
+            "id": "l",
+            "value": {
+              "iterator": {
+                "expr": "[1,2]",
+                "type": "javascript"
+              },
+              "modules": [
+                {
+                  "id": "b",
+                  "value": {
+                    "input_transforms": {
+                      "x": {
+                        "expr": "[results.a][0]",
+                        "type": "javascript"
+                      }
+                    },
+                    "path": "f/wl_refs/echo",
+                    "type": "script"
+                  }
+                }
+              ],
+              "parallel": false,
+              "skip_failures": true,
+              "type": "forloopflow"
+            }
+          },
+          {
+            "id": "z",
+            "value": {
+              "input_transforms": {
+                "x": {
+                  "expr": "results.l",
+                  "type": "javascript"
+                }
+              },
+              "path": "f/wl_refs/echo",
+              "type": "script"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "path": "f/wl_refs/mk",
+              "type": "script",
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "res"
+                }
+              }
+            }
+          },
+          {
+            "id": "l",
+            "value": {
+              "type": "forloopflow",
+              "modules": [
+                {
+                  "id": "b",
+                  "value": {
+                    "path": "f/wl_refs/echo",
+                    "type": "script",
+                    "input_transforms": {
+                      "x": {
+                        "expr": "[results.a][0]",
+                        "type": "javascript"
+                      }
+                    }
+                  }
+                }
+              ],
+              "iterator": {
+                "expr": "[1,2]",
+                "type": "javascript"
+              },
+              "parallel": false,
+              "skip_failures": true
+            }
+          },
+          {
+            "id": "z",
+            "value": {
+              "path": "f/wl_refs/echo",
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "expr": "results.l",
+                  "type": "javascript"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "res"
+                }
+              },
+              "path": "f/wl_refs/mk"
+            }
+          },
+          {
+            "id": "l",
+            "value": {
+              "type": "forloopflow",
+              "modules": [
+                {
+                  "id": "b",
+                  "value": {
+                    "type": "script",
+                    "input_transforms": {
+                      "x": {
+                        "type": "javascript",
+                        "expr": "[results.a][0]"
+                      }
+                    },
+                    "path": "f/wl_refs/echo"
+                  }
+                }
+              ],
+              "iterator": {
+                "type": "javascript",
+                "expr": "[1,2]"
+              },
+              "parallel": false,
+              "skip_failures": true
+            }
+          },
+          {
+            "id": "z",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "type": "javascript",
+                  "expr": "results.l"
+                }
+              },
+              "path": "f/wl_refs/echo"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -225,7 +225,7 @@ func checkBatch(t *testing.T, root string, b batch, inCatalogue map[string]bool)
 				t.Errorf("%s has no recording", name)
 				continue
 			}
-			if err := CheckRecordingIdentity(r.Recorded.Provenance); err != nil {
+			if err := PinOf(f.Oracle.Session).CheckRecording(r.Recorded.Provenance); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 			observations[name] = r.Recorded.Observation
