@@ -105,7 +105,8 @@ expression-case file, or a directory searched for both.
   `v1.862.0` image and PostgreSQL (the Windmill image was 1,373 MB
   compressed on amd64 when [OR-2](../../docs/semantics/oracle.md#or-2)
   measured it, at `v1.767.0`);
-  and `npx` on `PATH`, to run `windmill-cli@1.862.0`. A pull is refused
+  and `npx` on `PATH`, to run `windmill-cli@1.862.0`. The `windmill_1917`
+  session pulls CE `v1.917.0` and runs its CLI instead. A pull is refused
   without enough free disk ([OR-30](../../docs/semantics/oracle.md#or-30)),
   with `insufficient_disk`; the thresholds are in
   [the disk policy](../../internal/oracle/README.md#the-disk-policy).

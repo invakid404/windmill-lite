@@ -185,10 +185,14 @@ The disk watchdog covers the start and the rest of the session.
 
 ### 3. Boot
 
-1. Wait for `/api/version`, which must answer exactly `CE v1.862.0`.
+1. Wait for `/api/version`, which must answer exactly `CE v1.862.0`. A
+   session of another release waits for that release's anonymous answer,
+   such as `CE` for `windmill_1917` (`WaitReadyPin`).
 2. Wait for a healthy status with enough workers.
 3. Log in as the seeded superadmin
-   ([OR-6](../../docs/semantics/oracle.md#or-6)).
+   ([OR-6](../../docs/semantics/oracle.md#or-6)), and require the
+   authenticated `/api/version` to answer the full version too
+   (`CheckVersion`): from Windmill `v1.902.0` on, only it names the release.
 
 ### 4. Per fixture
 
@@ -425,9 +429,10 @@ reads, depends on or copies it: no manifest names it, and the manifest guard
 rejects it. Running a published tool is use
 ([licensing](../../docs/semantics/licensing.md)).
 
-- `CLI` runs `windmill-cli@1.862.0` from npm, with its own `HOME`, npm cache
-  and configuration directory, and no inherited environment except `PATH`.
-- Its `--version` must report exactly `1.862.0`.
+- `CLI` runs `windmill-cli@1.862.0`, or the CLI of the session's release,
+  from npm, with its own `HOME`, npm cache and configuration directory, and
+  no inherited environment except `PATH`.
+- Its `--version` must report exactly `1.862.0`, or that release's version.
 - It runs `folder add-missing`, `generate-metadata`, `sync push` and, for
   `oracle.pull`, `sync pull`. A push is destructive, so the session pushes
   only into a workspace it created.
