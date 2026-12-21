@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/invakid404/windmill-lite/internal/jsonval"
 )
@@ -76,7 +77,7 @@ func writtenIn(text, ref string) bool {
 // text, which its storage refuses later ([JE-15]), refuses nothing here,
 // even when a reference comes before the point where it stops being JSON:
 // the walk can see that string first, so a candidate counts only once the
-// whole text is valid.
+// whole text is one JSON value (oneValue), at any nesting depth.
 //
 // [JE-53]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-53
 // [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
@@ -105,10 +106,19 @@ func refusedReference(text string, produced, input []byte) (ref string, ok bool)
 		ref, ok = s, true
 		return false
 	})
-	if ok && !json.Valid(produced) {
+	if ok && !oneValue(produced) {
 		return "", false
 	}
 	return ref, ok
+}
+
+// oneValue reports whether text is exactly one complete JSON value, with
+// nothing but white space after it, at any nesting depth. json.Valid
+// answers most texts at once, but it refuses a value nested deeper than
+// 10000, and so does encoding/json's token reader; scanJSON, which keeps
+// its own stack, then tells such a value apart from text that is not JSON.
+func oneValue(text []byte) bool {
+	return json.Valid(text) || scanJSON(text, nil)
 }
 
 // mayHoldReference is a quick test that text may hold a string value that
@@ -122,37 +132,186 @@ func mayHoldReference(text []byte) bool {
 // until f returns false. Object keys are skipped. It stops quietly at text
 // that is not JSON.
 func stringValues(text []byte, f func(string) bool) {
-	dec := json.NewDecoder(bytes.NewReader(text))
-	dec.UseNumber()
-	// level is an open container: an object, whose next token is a key
-	// when key is set, or an array.
-	type level struct{ object, key bool }
-	var open []level
-	for {
-		t, err := dec.Token()
-		if err != nil {
-			return
+	scanJSON(text, f)
+}
+
+// scanJSON reads text as one JSON value, with no limit on its nesting
+// depth, and calls f, when it is not nil, with each string value that is
+// not an object key, in the order of the text. It reports whether text is
+// exactly one JSON value with only white space around it, which json.Valid
+// reports for a value of up to 10000 levels; it stops, and reports false,
+// at the first byte that is not JSON or when f returns false.
+func scanJSON(text []byte, f func(string) bool) bool {
+	i := 0
+	space := func() {
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') {
+			i++
 		}
-		isKey := false
-		if n := len(open); n > 0 && open[n-1].object && t != json.Delim('}') {
-			// An object's tokens alternate: a key, then its value.
-			isKey = open[n-1].key
-			open[n-1].key = !isKey
+	}
+	// str reads the string at i; a value's is passed to f.
+	str := func(value bool) bool {
+		start := i
+		if i >= len(text) || text[i] != '"' {
+			return false
 		}
-		switch v := t.(type) {
-		case json.Delim:
-			switch v {
-			case '{':
-				open = append(open, level{object: true, key: true})
-			case '[':
-				open = append(open, level{})
+		escaped := false
+		for i++; ; i++ {
+			if i >= len(text) {
+				return false
+			}
+			c := text[i]
+			if c == '"' {
+				break
+			}
+			if c < 0x20 {
+				return false
+			}
+			if c != '\\' {
+				continue
+			}
+			escaped = true
+			if i++; i >= len(text) {
+				return false
+			}
+			switch text[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				if i+4 >= len(text) {
+					return false
+				}
+				for _, h := range text[i+1 : i+5] {
+					if !('0' <= h && h <= '9' || 'a' <= h && h <= 'f' || 'A' <= h && h <= 'F') {
+						return false
+					}
+				}
+				i += 4
 			default:
+				return false
+			}
+		}
+		i++
+		if !value || f == nil {
+			return true
+		}
+		raw := text[start:i]
+		s := string(raw[1 : len(raw)-1])
+		if escaped || !utf8.Valid(raw) {
+			// One string token, which decodes as encoding/json decodes it.
+			if json.Unmarshal(raw, &s) != nil {
+				return false
+			}
+		}
+		return f(s)
+	}
+	digits := func() bool {
+		start := i
+		for i < len(text) && '0' <= text[i] && text[i] <= '9' {
+			i++
+		}
+		return i > start
+	}
+	num := func() bool {
+		if text[i] == '-' {
+			i++
+		}
+		switch {
+		case i < len(text) && text[i] == '0':
+			i++
+		case !digits():
+			return false
+		}
+		if i < len(text) && text[i] == '.' {
+			if i++; !digits() {
+				return false
+			}
+		}
+		if i < len(text) && (text[i] == 'e' || text[i] == 'E') {
+			if i++; i < len(text) && (text[i] == '+' || text[i] == '-') {
+				i++
+			}
+			if !digits() {
+				return false
+			}
+		}
+		return true
+	}
+	// key reads an object member's key and its colon.
+	key := func() bool {
+		space()
+		if !str(false) {
+			return false
+		}
+		space()
+		if i >= len(text) || text[i] != ':' {
+			return false
+		}
+		i++
+		return true
+	}
+	// open holds the closing byte of each open container, innermost last.
+	var open []byte
+	for {
+		space()
+		if i >= len(text) {
+			return false
+		}
+		switch c := text[i]; {
+		case c == '[' || c == '{':
+			i++
+			space()
+			if i < len(text) && text[i] == c+2 {
+				// An empty container: ']' and '}' are '[' and '{' plus 2.
+				i++
+				break
+			}
+			open = append(open, c+2)
+			if c == '{' && !key() {
+				return false
+			}
+			continue
+		case c == '"':
+			if !str(true) {
+				return false
+			}
+		case c == '-' || '0' <= c && c <= '9':
+			if !num() {
+				return false
+			}
+		default:
+			lit := false
+			for _, w := range []string{"true", "false", "null"} {
+				if bytes.HasPrefix(text[i:], []byte(w)) {
+					i += len(w)
+					lit = true
+					break
+				}
+			}
+			if !lit {
+				return false
+			}
+		}
+		// After a value: close containers, then a comma, or the end.
+		for {
+			space()
+			if len(open) == 0 {
+				return i == len(text)
+			}
+			if i >= len(text) {
+				return false
+			}
+			if text[i] == open[len(open)-1] {
+				i++
 				open = open[:len(open)-1]
+				continue
 			}
-		case string:
-			if !isKey && !f(v) {
-				return
+			if text[i] != ',' {
+				return false
 			}
+			i++
+			if open[len(open)-1] == '}' && !key() {
+				return false
+			}
+			break
 		}
 	}
 }

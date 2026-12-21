@@ -16,6 +16,7 @@ import (
 	"github.com/invakid404/windmill-lite/internal/conformance"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
 	"github.com/invakid404/windmill-lite/internal/platform"
+	"github.com/invakid404/windmill-lite/internal/racebuild"
 )
 
 const (
@@ -545,8 +546,18 @@ func TestRefuseComputedReferencesCache(t *testing.T) {
 // being JSON. Its push fails as without the rule, and the step's retry
 // never runs its script.
 func TestRefuseComputedReferencesPartialJSON(t *testing.T) {
-	if ref, ok := refusedReference("x", []byte(`["$WM_NOPE",`), []byte(`{}`)); ok {
-		t.Fatalf("refused %q in text that is not JSON", ref)
+	deep := strings.Repeat("[", 10001) + "0" + strings.Repeat("]", 10001)
+	for _, text := range []string{
+		`["$WM_NOPE",`,
+		`["$WM_NOPE"] x`,
+		`["$WM_NOPE"] []`,
+		`["$WM_NOPE",` + deep,
+		`["$WM_NOPE",` + deep + "]]",
+		`["$WM_NOPE",` + deep + "] x",
+	} {
+		if ref, ok := refusedReference("x", []byte(text), []byte(`{}`)); ok {
+			t.Fatalf("refused %q in text that is not one JSON value: %.40s…", ref, text)
+		}
 	}
 	flows := map[string]string{"f/t/main": flowOf(
 		value("a", "1", ""),
@@ -562,11 +573,121 @@ func TestRefuseComputedReferencesPartialJSON(t *testing.T) {
 	}
 }
 
+// JE-53: a reference in one whole JSON value is refused at any depth of
+// the value, even when another item of it is nested deeper than
+// json.Valid's limit of 10000: the first item is the reference, the second
+// is nested 10001 deep, so the text is valid but not for json.Valid.
+// With the rule, b is refused and its retry runs with the stored {}.
+// Windmill 1.917.0 was not measured at this depth.
+func TestRefuseComputedReferencesDeepSibling(t *testing.T) {
+	deep := `["$WM_NOPE",` + strings.Repeat("[", 10001) + "0" + strings.Repeat("]", 10002)
+	if json.Valid([]byte(deep)) {
+		t.Fatal("json.Valid accepts the deep value: the test no longer crosses its limit")
+	}
+	if ref, ok := refusedReference("x", []byte(deep), []byte(`{}`)); !ok || ref != refWM {
+		t.Fatalf("refusedReference: %q, %t", ref, ok)
+	}
+	// The reference after the deep item is found too.
+	after := "[" + strings.Repeat("[", 10001) + "0" + strings.Repeat("]", 10001) + `,"$WM_NOPE"]`
+	if ref, ok := refusedReference("x", []byte(after), []byte(`{}`)); !ok || ref != refWM {
+		t.Fatalf("refusedReference after the deep item: %q, %t", ref, ok)
+	}
+	flows := map[string]string{"f/t/main": flowOf(
+		value("a", "1", ""),
+		mod("b", "echo", inputs("x", js(`(JSON.stringify = () => '["$' + 'WM_NOPE",' + '['.repeat(10001) + '0' + ']'.repeat(10002), 1)`)), `"retry":{"constant":{"attempts":1,"seconds":0}}`),
+	)}
+	// Without the rule the value reaches the argument push, which refuses
+	// its depth (the storage's own limit), so b never starts.
+	s := &scripts{}
+	tr := runIt(t, openRefs(t, flows, s, false), `{}`, nil)
+	wantStatus(t, tr, conformance.RunFailure, `{"error":{"name":"InternalError","message":"SqlErr: error returned from database: invalid input syntax for type json"}}`)
+	if calls := s.calls(); !slices.Equal(calls, []string{"m:a"}) {
+		t.Fatalf("off: calls %v", calls)
+	}
+	s = &scripts{}
+	tr = runIt(t, openRefs(t, flows, s, true), `{}`, nil)
+	wantStatus(t, tr, conformance.RunSuccess, `{}`)
+	if calls := s.calls(); !slices.Equal(calls, []string{"m:a", "m:b"}) || string(s.invs[1].Args.Producer()) != "{}" {
+		t.Fatalf("on: calls %v; the retry's arguments must be {}", calls)
+	}
+}
+
+// scanJSON accepts what json.Valid accepts, below json.Valid's nesting
+// limit, and walks the string values as encoding/json decodes them.
+func TestScanJSONAgreesWithValid(t *testing.T) {
+	texts := []string{
+		``, ` `, `null`, `true`, `false`, `nul`, `truex`, `0`, `-0`, `01`, `-`, `1.`, `1.5`, `1e`, `1e+`, `1E-7`, `.5`, `+1`,
+		`""`, `"a`, `"\u00e9"`, `"\u00g9"`, `"\x"`, `"\/"`, "\"\x01\"", "\"\xff\"", `"\ud83d\ude00"`,
+		`[]`, `[ ]`, `[1,]`, `[,1]`, `[1 2]`, `[1,2]`, `[[]]`, `[[]`, `]`, `{}`, `{ }`, `{"a":1}`, `{"a" 1}`, `{"a":}`,
+		`{"a":1,}`, `{1:1}`, `{"a":[{"b":"$x"}],"c":{}}`, `{"a":1}{}`, `[1] `, ` [1]`, "\t[1]\n", `[1] x`, `{"a":1]`, `[1}`,
+	}
+	for _, text := range texts {
+		var got []string
+		ok := scanJSON([]byte(text), func(s string) bool { got = append(got, s); return true })
+		if ok != json.Valid([]byte(text)) {
+			t.Errorf("%q: scanJSON %t, json.Valid %t", text, ok, !ok)
+		}
+		if !ok {
+			continue
+		}
+		var want []string
+		var walk func(any)
+		walk = func(v any) {
+			switch v := v.(type) {
+			case string:
+				want = append(want, v)
+			case []any:
+				for _, m := range v {
+					walk(m)
+				}
+			case map[string]any:
+				for _, m := range v {
+					walk(m)
+				}
+			}
+		}
+		var v any
+		if err := json.Unmarshal([]byte(text), &v); err != nil {
+			t.Fatal(err)
+		}
+		walk(v)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: strings %q, want %q", text, got, want)
+		}
+	}
+}
+
+// JE-53: the rule does not check a sleep. The sleep of the step that
+// produced a reference reads it as result, and a sleep must be an
+// integer, so the string fails as any string does, with the rule and
+// without it, before b starts. Local: no Windmill 1.917.0 observation
+// matches it; that version's recorded sleep run reads results, which a
+// sleep's scope does not have, so it never sees the reference.
+func TestRefuseComputedReferencesSleepOnProducer(t *testing.T) {
+	flows := map[string]string{"f/t/main": flowOf(
+		mod("a", "value", inputs("v", static(`"`+refWM+`"`)), `"sleep":{"type":"javascript","expr":"result"}`),
+		mod("b", "echo", inputs("x", static(`"ran"`)), ""),
+	)}
+	for _, on := range []bool{false, true} {
+		s := &scripts{}
+		tr := runIt(t, openRefs(t, flows, s, on), `{}`, nil)
+		wantStatus(t, tr, conformance.RunFailure, `{"error":{"name":"InternalError","message":"Expected an integer, found: String(\"$WM_NOPE\")"}}`)
+		if calls := s.calls(); !slices.Equal(calls, []string{"m:a"}) {
+			t.Fatalf("on %t: calls %v", on, calls)
+		}
+	}
+}
+
 // D27: without the rule, an input transform's and an iterator's checks
 // build nothing and allocate nothing: the step label exists only with the
 // rule, which costs one string per javascript input; and an ordinary
 // failed transform's value allocates no more than its text needs.
 func TestRefuseComputedReferencesOffAllocates(t *testing.T) {
+	if racebuild.Enabled {
+		// The race detector's own allocations vary from run to run, by
+		// more than the one string per input that the test measures.
+		t.Skip("allocation counts vary under -race")
+	}
 	ins := make([]string, 0, 2*40)
 	for i := range 40 {
 		ins = append(ins, "x"+strconv.Itoa(i), js("1"))
@@ -578,7 +699,10 @@ func TestRefuseComputedReferencesOffAllocates(t *testing.T) {
 		return testing.AllocsPerRun(20, func() { runIt(t, e, `{}`, nil) })
 	}
 	off, on := allocs(false), allocs(true)
-	if on-off < 40 {
+	// One label per input is 40; the margin keeps an incidental
+	// allocation from failing the test, and moving the labels outside the
+	// flag's check loses all 40.
+	if on-off < 36 {
 		t.Errorf("a run without the rule allocates %.0f, with it %.0f: the rule's work is not all behind its flag", off, on)
 	}
 

@@ -1260,7 +1260,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
     - a for loop's `iterator`.
   - **What is not checked:**
     - static inputs, at any depth;
-    - expressions whose value never becomes arguments: branch predicates, `skip_if`, `stop_after_if`, `sleep`, `timeout` and the flow's result;
+    - expressions whose value never becomes arguments: branch predicates, `skip_if`, `stop_after_if`, `sleep`, `timeout` and the flow's result. For `sleep` this is windmill-lite's reading: the observed sleep read `results`, which a sleep's scope lacks, and failed before it saw a reference;
     - an `identity` step, which passes its input on: the step that reads it is checked;
     - an input transform that reads a `flow_env` entry exactly, where [JE-38](#je-38) stores the entry unresolved: at any step, but into a subflow called by path only for a secret entry.
   - **Unmeasured.** An exact read of a non-secret entry into a subflow called by path stores the entry's resolved value (JE-38, step 2). windmill-lite checks that value, so an entry that resolves to a reference is refused. No observation covers it; `TestRefuseComputedReferencesEnvIntoSubflow` in `internal/engine` tests windmill-lite's choice.
