@@ -955,8 +955,9 @@ They define the rule's textual exception once: `TestReferenceCases` in
   empty object when absent), and either `refuses`, the reference that the
   rule names, or `passes: true`.
 - An `oracle-observed` case names its `run`, `<fixture>/<run>` under
-  `flows/`. The test checks that the run's expectation records the same
-  refusal, or none.
+  `flows/`. The test checks that the run's flow holds the expression and
+  that the run has a recording that meets its expectation. The recording
+  must refuse the case's reference, or none for a passing case.
 - A `policy` case is windmill-lite's own choice where nothing was observed,
   and names no run.
 
