@@ -647,3 +647,52 @@ func TestBatchCoverage(t *testing.T) {
 		}
 	}
 }
+
+// TestReferenceRuleRecordings: every run of a fixture of the reference
+// rule (D27, JE-53, JE-54), the fixtures of the windmill_1917 session, has
+// an expect and a recording; the recording was made on that session's own
+// pin, CE 1.917.0, and meets the expect. The fixtures are in no recording
+// batch's manifest, so this is what requires their recordings.
+func TestReferenceRuleRecordings(t *testing.T) {
+	const session = "windmill_1917"
+	dirs, err := conformance.FindFixtures(flowsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := 0
+	for _, d := range dirs {
+		f, err := conformance.LoadFixture(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Oracle.Session != session && !f.RefuseComputedReferences {
+			continue
+		}
+		if f.Oracle.Session != session || !f.RefuseComputedReferences {
+			t.Errorf("%s: a fixture of the reference rule runs in the %s session with refuse_computed_references", d, session)
+		}
+		for _, r := range f.Runs {
+			runs++
+			name := d + "/" + r.Name
+			if r.Expect == nil || r.Recorded == nil {
+				t.Errorf("%s needs an expect and a recording", name)
+				continue
+			}
+			if err := PinOf(session).CheckRecording(r.Recorded.Provenance); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			opts := f.Compare.Options()
+			opts.WithRecording = true
+			diffs, err := conformance.Compare(r.Recorded.Observation, *r.Expect, opts)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			for _, d := range diffs {
+				t.Errorf("%s: the recording does not meet the expectation: %s", name, d)
+			}
+		}
+	}
+	if runs < 198 {
+		t.Fatalf("%d runs of the reference rule, want at least 198", runs)
+	}
+}

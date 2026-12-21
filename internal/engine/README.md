@@ -879,9 +879,15 @@ It is off by default, and each run of an engine that has it on lists `D27`.
   module, `skip_failures` and `stop_after_if` treat it as any failure. A
   collapsed loop body's refusal names the loop, and an iterator's is the
   iterator's error ([JE-53](../../docs/semantics/expressions.md#je-53)).
+- **Only with the rule on.** With the setting off, the engine builds no
+  label and walks no value, and a failed transform's message is the same.
+- **The whole value.** A value is refused only when its producer text is
+  valid JSON as a whole; a transform whose text is not ends as any such
+  transform does.
 - **One definition.** `refusedReference` is the rule. `TestReferenceCases`
-  runs every case of `conformance/refs/` on it, and checks each observed
-  case's refusal against the run that recorded it on Windmill `v1.917.0`.
+  runs every case of `conformance/refs/` on it. Each observed case's run
+  must hold its expression, and the run's recording on Windmill `v1.917.0`
+  must meet its expect and refuse the case's reference, or none.
 
 ## Expression scopes
 
@@ -1852,7 +1858,9 @@ cache of its platform services (`platform.ResultCache`,
 [FX-40](../../docs/semantics/execution.md#fx-40)). An engine with no
 services keeps one of its own, per engine (`New` makes it), a
 [named deviation](../../docs/design/0001-equivalence-contract.md#5-named-deviations).
-`cache.go` holds the code.
+`cache.go` holds the code. A flow's key has one more field when the
+engine has the reference rule on, so a flow's entries with the rule and
+without it are apart; with the rule off the key is unchanged.
 
 **Which TTL applies:**
 
@@ -2467,6 +2475,7 @@ engine on the real Bun harness in `wltest check`
 | | `TestDispatchedErrorsMasked`: a dispatched script's and flow's failure, and a failed job's record while its flow runs, are masked; a success, and the host's run, are not |
 | | `TestDispatchedToleratedErrorsMasked`: a tracked dispatched flow that ends successfully with its last module's tolerated failure shows it masked in its record and polls once ended, and so does a nested flow job's record while its run goes on |
 | `refs_test.go` | The reference rule: every case of `conformance/refs/` (`TestReferenceCases`), each refusal's text, and the string walk. With the setting off and on: a step's refusal and its empty stored arguments, written, static and flow-input references that pass, a collapsed body's and an iterator's refusal, the retry with empty arguments, and the while loop that never stops |
+| `refs_test.go`, the edges | The while loop's record when it is canceled. The cache keys of a root flow and a subflow with the rule and without it; a producer text that is not whole JSON; the off setting's allocations; a by-path subflow's exact `flow_env` read |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
 | `flowenv_test.go` | What input transforms store from `flow_env`, with the sealed values unmasked (`TestFlowEnvStoredArguments`): exact reads in both spellings, computed reads, a `$res:` entry, a chained reference, a computed key and the whole object. A subflow's input, a collapsed body, the failure module, a host-provided site and a failed secrecy lookup. A secret entry under the empty key (`TestFlowEnvEmptyKey`), and the texts that read an entry by name (`TestReadsByName`) |

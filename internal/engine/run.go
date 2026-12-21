@@ -2503,9 +2503,10 @@ func (r *run) args(ctx context.Context, fr *frame, i int, ins []ir.Input, site c
 				scope = r.transformScope(fr, i, prev, prevID)
 			}
 			v, err := r.evaluate(ctx, fr, x, site, scope)
-			if err == nil {
+			if err == nil && r.e.refuseRefs {
 				// JE-53: a computed reference, before any sealing of
-				// what it read from flow_env.
+				// what it read from flow_env. The label is built only
+				// with the rule on.
 				err = r.computedRef(fr, x.Text, v, fr.stepID(i), "input `"+in.Name+"`")
 			}
 			if err == nil && readsEnv {

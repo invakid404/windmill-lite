@@ -72,8 +72,11 @@ func writtenIn(text, ref string) bool {
 // returns the first string of produced, in the order of its text, that is
 // a reference, is not written in text ([JE-54]) and is not equal to a
 // string value of input at any depth; ok is false when there is none.
-// Object keys are never references. A value that is not JSON, which its
-// storage refuses later ([JE-15]), refuses nothing here.
+// Object keys are never references. A value that is not one whole JSON
+// text, which its storage refuses later ([JE-15]), refuses nothing here,
+// even when a reference comes before the point where it stops being JSON:
+// the walk can see that string first, so a candidate counts only once the
+// whole text is valid.
 //
 // [JE-53]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-53
 // [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
@@ -102,6 +105,9 @@ func refusedReference(text string, produced, input []byte) (ref string, ok bool)
 		ref, ok = s, true
 		return false
 	})
+	if ok && !json.Valid(produced) {
+		return "", false
+	}
 	return ref, ok
 }
 
@@ -182,13 +188,12 @@ func (e *refusedRef) Error() string {
 		" Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or " + instead
 }
 
-// computedRef applies the rule, when Config.RefuseComputedReferences is
-// on, to v, the value that the expression text computed in fr's flow for
-// site of step: a refusedRef, or nil.
+// computedRef applies the rule to v, the value that the expression text
+// computed in fr's flow for site of step: a refusedRef, or nil. Its
+// callers call it only when Config.RefuseComputedReferences is on, and
+// build its step and site only then, so the rule costs a run without it
+// nothing (TestRefuseComputedReferencesOffAllocates).
 func (r *run) computedRef(fr *frame, text string, v jsonval.Value, step, site string) error {
-	if !r.e.refuseRefs {
-		return nil
-	}
 	if ref, ok := refusedReference(text, v.Producer(), fr.input.Producer()); ok {
 		return &refusedRef{step: step, site: site, ref: ref}
 	}

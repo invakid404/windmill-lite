@@ -1,0 +1,40 @@
+# a:mk(k="res") b:echo(x="ran")[sleep]
+# Windmill 1.862.0: fail, {"error": {"name": "InternalError", "message": "Expected a number value, had error instead…, scripts run: 1
+# Windmill 1.917.0: fail, {"error": {"name": "InternalError", "message": "Expected a number value, had error instead…, scripts run: 1
+spec: [JE-53/f]
+target: f/wl_refs/sleep
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "InternalError",
+        "message": "Expected a number value, had error instead: ExecutionErr(\"Error during evaluation of expression `results.a`:\\nQuickJS evaluation error: Error: results is not defined\\n    at <anonymous> (eval_script:1:1)\\n    at <anonymous> (eval_script:1:67)\\n\")"
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "ran"
+        },
+        "result": {
+          "got": "ran"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "ran"
+      }
+    ]
+  }

@@ -16,7 +16,7 @@ defined in the [index](README.md#legend).
 
 - [JE-16/c](conformance.md#je-16) and [JE-V5/a](conformance.md#je-v5) are evaluator- or host-level cases that no flow run can observe: a raw `-0` that no flow input can carry, and a count of the reads. windmill-lite checks the raw negative-zero case against its own evaluator instead (`internal/expr/testdata/pipeline/je-16.json`);
 - [JE-19/e](conformance.md#je-19) and [JE-19/f](conformance.md#je-19) need a restarted run, which is `EE`: the CE image has no restart;
-- [JE-53/q](conformance.md#je-53), a loop that never stops, cannot be compared: windmill-lite ends a canceled loop as failed ([CF-28](control-flow.md#cf-28));
+- [JE-53/q](conformance.md#je-53), a loop that never stops, cannot be compared: windmill-lite records a canceled loop as failed, where Windmill records it canceled with its module in progress ([CF-28](control-flow.md#cf-28));
 - [JE-49/e](conformance.md#je-49) is not recorded because deploying its flow crashed the CE server. The design README's [recording requests](../design/README.md#recording-requests) ask for it again;
 - nine are derived from Windmill's source, at the version that their finding's tag line names, and are not recorded yet: [JE-10/e](conformance.md#je-10), [JE-11/b and JE-11/d](conformance.md#je-11), [JE-16/g and JE-16/h](conformance.md#je-16), [JE-17/d](conformance.md#je-17), [JE-18/e](conformance.md#je-18), [JE-42/k](conformance.md#je-42) and [JE-44/f](conformance.md#je-44).
 
@@ -1262,7 +1262,8 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
     - static inputs, at any depth;
     - expressions whose value never becomes arguments: branch predicates, `skip_if`, `stop_after_if`, `sleep`, `timeout` and the flow's result;
     - an `identity` step, which passes its input on: the step that reads it is checked;
-    - an input transform that reads a `flow_env` entry exactly, which stores the entry ([JE-38](#je-38)).
+    - an input transform that reads a `flow_env` entry exactly, where [JE-38](#je-38) stores the entry unresolved: at any step, but into a subflow called by path only for a secret entry.
+  - **Unmeasured.** An exact read of a non-secret entry into a subflow called by path stores the entry's resolved value (JE-38, step 2). windmill-lite checks that value, so an entry that resolves to a reference is refused. No observation covers it; `TestRefuseComputedReferencesEnvIntoSubflow` in `internal/engine` tests windmill-lite's choice.
   - **References.** A string value, at any depth of the computed value (object members' values and array items, never keys), that starts with `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_`. Whatever follows the marker counts: `$res:` alone, `$res:x`, a missing resource, a path with `..`, a trailing newline, `$WM_NOPE`. Arrays count at any depth, deeper than [JE-42](#je-42)'s walk.
   - **Not references:** a marker inside a longer string (`"x $res:…"`, `"db=$res:…"`, a leading space), a reference inside a JSON-encoded string, an object key, `$RES:…`, `$wm_flow_path`, `$NAME`, `$` and `$res`.
   - **Two exceptions.** A reference passes when the expression's text writes it ([JE-54](#je-54)), or when it equals a string value anywhere in the current flow's input:
@@ -1286,17 +1287,17 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
 | Setting | What happens |
 |---|---|
 | none | the flow fails with the refusal |
-| `retry`, constant or exponential | a retry runs the script with the stored `{}` ([JE-V2](#je-v2)), so its parameter is missing; a retried `flow` step starts the subflow with an empty input |
+| `retry`, constant or exponential | a retry runs the script with the stored `{}` ([JE-V2](#je-v2)), so its parameter is missing. A `flow` step whose own input was refused starts the subflow with an empty input on the retry. When a step inside the child is refused instead, the retry runs the child again, the step is refused again, and the flow fails |
 | `retry` with `retry_if` false | no retry; the flow fails |
-| `continue_on_error` | the next step gets the refusal as the step's result |
-| `stop_after_if` | not evaluated on the failed step; the flow fails, `skip_if_stopped` or not |
+| `continue_on_error` | the next step gets the refusal as the step's result, and the flow goes on |
+| `stop_after_if` | not evaluated on the failed step. Without `continue_on_error` the flow fails, `skip_if_stopped` or not; with it the flow goes on |
 | failure module | runs, with the refusal as `error` and `previous_result`; its own inputs are checked, so an `error.message` that is a reference refuses it, unless the flow's input holds that reference |
 | `skip_failures` in a loop body | the iteration's result is the refusal, and the loop goes on |
 | `skip_failure` of a `branchall` branch | the branch's result is the refusal, and the other branches run |
 | a refused iterator | `continue_on_error`, `skip_failures`, `retry` and a failure module on a later step do not catch it |
-| a `whileloopflow` with `skip_failures` whose `stop_after_if` is on the refused step | **the loop never stops**: the condition is never evaluated. At `v1.862.0` the same loop stopped after one iteration |
+| a `whileloopflow` with `skip_failures` whose `stop_after_if` is on the refused step | **the loop never stops**: the condition is never evaluated. At `v1.862.0` the same loop stopped after one iteration. Without `skip_failures` the loop fails at its first iteration |
 
-- **Evidence:** observed on unmodified CE `v1.917.0` images and compared with CE `v1.862.0`. The recordings of the fixtures `conformance/flows/je/je-53-values`, `je-53-inputs`, `je-53-sites`, `je-53-handling` and `je-53-sealed` (session `windmill_1917`, [OR-1](oracle.md#or-1)) hold every case but [JE-53/q](conformance.md#je-53), which a measurement observed: canceled after 12 s, the loop had run eight iterations. Release notes of Windmill `v1.901.0`.
+- **Evidence:** observed on unmodified CE `v1.917.0` images and compared with CE `v1.862.0`. The recordings of the fixtures `conformance/flows/je/je-53-values`, `je-53-inputs`, `je-53-sites`, `je-53-handling` and `je-53-sealed` (session `windmill_1917`, [OR-1](oracle.md#or-1)) hold every case but [JE-53/q](conformance.md#je-53), which a measurement observed: canceled after 12 s, the loop had run five iterations. Release notes of Windmill `v1.901.0`.
 - **Conformance:** [JE-53/a–r](conformance.md#je-53)
 
 <a id="je-54"></a>

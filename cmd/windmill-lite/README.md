@@ -301,10 +301,13 @@ windmill-lite run f/app/main --bundle app.wlb -identity identity.json \
   process that it starts inherits it. No error, outcome or diagnostic
   line holds it.
 - **The token's scopes.** On Windmill 1.898.0 and later, the references in
-  a dispatched job's arguments resolve with the token's own access. Give it
-  `resources:read` and `variables:read` beside its run scope: otherwise
-  each reference becomes a "not resolved" text, and the job still succeeds
-  ([WA-51](../../docs/semantics/client-api.md#wa-51)).
+  a dispatched job's arguments resolve with the token's own access. For
+  general dispatch, give it `resources:read` and `variables:read` beside
+  its run scope. With the run scope alone, each reference silently becomes
+  a "not resolved" text and the job still succeeds, while a path-scoped
+  grant covers only some arguments
+  ([WA-51](../../docs/semantics/client-api.md#wa-51) has the partial-grant
+  and mixed-argument cases).
 - **The workspace** of each request is the run's, so `-identity` sets the
   real Windmill's workspace, for `run` and `host` alike
   ([job identity](../../wl/README.md#job-identity)).
@@ -758,6 +761,7 @@ gives the setup.
 |---|---|
 | `main_test.go` | The version output, the link-time version, the usage errors and `selfcheck`. `build` and `verify` end to end: the fixture of `internal/bundle`, built as a directory and as an archive, gives one digest. `verify` confirms it against the release manifest, a changed file fails verification, and `build` does not overwrite an archive. |
 | `runcmd_test.go` | `run`'s usage errors, which exit with status 2. Arguments, a bundle or a profile file that do not open exit with status 1, and print nothing on standard output. A synthetic folder's flow, run `warm` and `fresh`, reads a host's secret through its arguments. A run that succeeds exits 0 with its result, trace and CPU profile, a run that fails exits 1, and a run without the harness runtime does not start. |
+| `runcmd_test.go`, the reference rule | A flow that computes a reference succeeds without `-refuse-computed-references` and fails with it, the error naming the reference. |
 | `runcmd_test.go`, the hello bound | A negative `-harness-hello-timeout`, or one that is not a duration, is a usage error. With a bound of 1 ms, which no harness process meets, a run exits with status 1, `warm` and `fresh`, and the error names the setting. |
 | `runcmd_test.go`, the resource store | On `-resource-store memory`, each run starts without the state the last one wrote. An unknown store, `redis` without `WL_REDIS_URL`, an unreachable Redis or Sentinel, and URLs that do not parse do not start; each runs in an engine process of its own, whose whole standard error holds no password. With `WL_TEST_REDIS_URL` ([wl/redisstore](../../wl/redisstore/README.md#tests)), two engine processes on one Redis share the state: the second's create is refused as taken, and it reads the first's value. |
 | `remote_test.go`, the flags and `run` | `TestRemoteFlags`, without Bun: the token comes from its variable, unset once read, and `-remote-windmill-reads` needs no target. A missing token, and another flag without `-remote-windmill`, are refused, naming no value; `run` unsets the variable even when it fails. |
@@ -853,7 +857,7 @@ How these tests run:
 | `TestHostStaticIntercept` | The static form of the intercept hook, through the run frame |
 | `TestHostStepLatency` | Reports the latency of each step in host mode |
 | `TestHostReadCacheOption` | The SDK's `readCache` reaches the engine: the run lists the read-cache deviation, and without the option it does not. |
-| `TestHostRefuseComputedReferencesOption` | The SDK's `refuseComputedReferences` reaches the engine: the run lists the reference rule's deviation, D27, and without the option it does not. |
+| `TestHostRefuseComputedReferencesOption` | The SDK's `refuseComputedReferences` reaches the engine: the run lists the reference rule's deviation, D27, and without the option it does not. `f/host/refs`, which computes a reference, succeeds without the option and is refused with it. |
 | `TestHostResourceStoreOption` | The SDK's `resourceStore` of kind `memory` reaches the engine, and the run lists the memory store's deviation, as it does without the option. |
 | `TestReadCacheHostCalls` | On the plugin host, the read cache makes one call of the plugin's hook for each run and path, and every step sees the first read's value. Without it, each read is a call, as on Windmill. A value that holds `$WM_JOB_ID` resolves for each step's own job either way. |
 | `TestHostArgsFileSharedReader`, `TestHostArgsFileHookReader` | By default, a step that reads `args.json` while the eight-step chain runs reads the chain's latest arguments, and a plugin's `onRunEnd` reads the run's last invocation's arguments. |

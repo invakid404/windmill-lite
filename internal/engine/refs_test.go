@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/invakid404/windmill-lite/internal/conformance"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
+	"github.com/invakid404/windmill-lite/internal/platform"
 )
 
 const (
@@ -38,15 +41,15 @@ type refCase struct {
 // TestReferenceCases runs every case of conformance/refs (JE-53, JE-54)
 // on the rule itself, refusedReference, and checks each case's evidence:
 // an observed case names the flow fixture run that recorded it on
-// Windmill 1.917.0, whose expect must name the same refused reference, or
-// none when the case passes; a policy case, windmill-lite's own choice,
-// names none.
+// Windmill 1.917.0 (checkRefEvidence); a policy case, windmill-lite's
+// own choice, names none.
 func TestReferenceCases(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(refsDir, "*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no reference cases under %s (%v)", refsDir, err)
 	}
 	total := 0
+	fixtures := map[string]*conformance.Fixture{}
 	for _, file := range files {
 		finding := strings.ToUpper(strings.TrimSuffix(filepath.Base(file), ".yaml"))
 		data, err := os.ReadFile(file)
@@ -96,7 +99,7 @@ func TestReferenceCases(t *testing.T) {
 				t.Errorf("%s: %s produced %s: refused %q, want it to pass", id, c.Expr, c.Produced, ref)
 			}
 			if c.Run != "" {
-				checkRefEvidence(t, id, c)
+				checkRefEvidence(t, id, c, fixtures)
 			}
 		}
 	}
@@ -105,32 +108,142 @@ func TestReferenceCases(t *testing.T) {
 	}
 }
 
-// checkRefEvidence checks that the run that c names agrees with it: its
-// expect names c's refused reference, or no refusal when c passes.
-func checkRefEvidence(t *testing.T, id string, c refCase) {
+// checkRefEvidence checks c against the run it names, which
+// conformance.LoadFixture loads (fixtures caches them by directory): the
+// run's flow holds c's expression as written; the run has an expect and a
+// recording, and the recording meets the expect; and the recorded
+// observation refuses c's reference, in the structured error of a step or
+// of the run, or refuses nothing when c passes.
+func checkRefEvidence(t *testing.T, id string, c refCase, fixtures map[string]*conformance.Fixture) {
 	t.Helper()
 	i := strings.LastIndexByte(c.Run, '/')
 	if i < 0 {
 		t.Errorf("%s: run %q is not <fixture>/<run>", id, c.Run)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(flowsDir, c.Run[:i], "runs", c.Run[i+1:]+".yaml"))
+	dir := filepath.Join(flowsDir, c.Run[:i])
+	f, ok := fixtures[dir]
+	if !ok {
+		var err error
+		if f, err = conformance.LoadFixture(dir); err != nil {
+			t.Errorf("%s: %v", id, err)
+			return
+		}
+		fixtures[dir] = f
+	}
+	var run *conformance.Run
+	for k := range f.Runs {
+		if f.Runs[k].Name == c.Run[i+1:] {
+			run = &f.Runs[k]
+		}
+	}
+	switch {
+	case run == nil:
+		t.Errorf("%s: fixture %s has no run %s", id, c.Run[:i], c.Run[i+1:])
+		return
+	case run.Expect == nil || run.Recorded == nil:
+		t.Errorf("%s: run %s needs an expect and a recording", id, c.Run)
+		return
+	}
+	flow, err := os.ReadFile(filepath.Join(dir, conformance.SyncTreeDir, filepath.FromSlash(run.Target)+".flow", "flow.yaml"))
 	if err != nil {
 		t.Errorf("%s: %v", id, err)
 		return
 	}
-	const produced = "the expression produced `"
-	text := string(data)
-	if c.Passes {
-		if strings.Contains(text, produced) {
-			t.Errorf("%s: the case passes, but run %s records a refusal", id, c.Run)
-		}
+	j, err := conformance.YAMLToJSON(flow)
+	if err != nil {
+		t.Errorf("%s: %v", id, err)
 		return
 	}
-	quoted, _ := json.Marshal(*c.Refuses)
-	if !strings.Contains(text, produced+string(quoted[1:len(quoted)-1])+"`") {
-		t.Errorf("%s: run %s does not record the refusal of %q", id, c.Run, *c.Refuses)
+	if !slices.Contains(exprTexts(j), c.Expr) {
+		t.Errorf("%s: the flow of run %s has no expression %s", id, c.Run, c.Expr)
 	}
+	opts := f.Compare.Options()
+	opts.WithRecording = true
+	diffs, err := conformance.Compare(run.Recorded.Observation, *run.Expect, opts)
+	if err != nil {
+		t.Errorf("%s: %v", id, err)
+	}
+	for _, d := range diffs {
+		t.Errorf("%s: run %s's recording does not meet its expect: %s", id, c.Run, d)
+	}
+	refused := recordedRefusals(run.Recorded.Observation)
+	switch {
+	case c.Passes && len(refused) > 0:
+		t.Errorf("%s: the case passes, but run %s's recording refuses %q", id, c.Run, refused)
+	case c.Refuses != nil && !slices.Contains(refused, *c.Refuses):
+		t.Errorf("%s: run %s's recording refuses %q, not %q", id, c.Run, refused, *c.Refuses)
+	}
+}
+
+// exprTexts returns the text of every "expr" member of the JSON text, at
+// any depth: a flow's javascript transforms, iterators and predicates.
+func exprTexts(text []byte) []string {
+	var v any
+	if json.Unmarshal(text, &v) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, m := range v {
+				if s, ok := m.(string); ok && k == "expr" {
+					out = append(out, s)
+				}
+				walk(m)
+			}
+		case []any:
+			for _, m := range v {
+				walk(m)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+// recordedRefusals returns the references that an observation's errors
+// refuse: the reference that each message of an error object, the run's
+// result or a step's, names as "the expression produced `<ref>`, which is
+// neither written ...".
+func recordedRefusals(o conformance.Observation) []string {
+	const lead, tail = "the expression produced `", "`, which is neither written"
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if e, ok := v["error"].(map[string]any); ok {
+				if msg, ok := e["message"].(string); ok {
+					if i := strings.Index(msg, lead); i >= 0 {
+						if j := strings.Index(msg[i+len(lead):], tail); j >= 0 {
+							out = append(out, msg[i+len(lead):i+len(lead)+j])
+						}
+					}
+				}
+			}
+			for _, m := range v {
+				walk(m)
+			}
+		case []any:
+			for _, m := range v {
+				walk(m)
+			}
+		}
+	}
+	results := []json.RawMessage{o.Result}
+	for _, st := range o.Steps {
+		results = append(results, st.Result)
+	}
+	for _, r := range results {
+		var v any
+		if json.Unmarshal(r, &v) == nil {
+			walk(v)
+		}
+	}
+	return out
 }
 
 // TestRefusedRefText checks the refusal's text for each kind of reference
@@ -184,7 +297,13 @@ func refusal(ref string) string {
 // openRefs opens flows with the reference rule on or off.
 func openRefs(t *testing.T, flows map[string]string, exec StepExecutor, on bool) *Engine {
 	t.Helper()
-	e, err := New(Config{Program: compileFlows(t, flows), Bundle: "sha256:test", Exec: exec, JS: jsEng, RefuseComputedReferences: on})
+	return openRefsWith(t, flows, exec, on, nil)
+}
+
+// openRefsWith is openRefs with the platform services p.
+func openRefsWith(t *testing.T, flows map[string]string, exec StepExecutor, on bool, p *platform.Services) *Engine {
+	t.Helper()
+	e, err := New(Config{Program: compileFlows(t, flows), Bundle: "sha256:test", Exec: exec, JS: jsEng, RefuseComputedReferences: on, Platform: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +446,174 @@ func TestRefuseComputedReferencesWhileNeverStops(t *testing.T) {
 	if tr.Status != conformance.RunCanceled {
 		t.Fatalf("status %s, want canceled after 5 iterations", tr.Status)
 	}
+	// The loop's own record is windmill-lite's for a canceled while loop
+	// (CF-28), with or without the rule: failure, where Windmill keeps the
+	// module in_progress and its job canceled. So no recording of this
+	// run can compare (JE-53/q).
+	if w := at(t, tr, "m:w"); w.Status != conformance.StepFailure || w.Module != conformance.ModuleFailure {
+		t.Fatalf("the loop's record: status %s, module %s", w.Status, w.Module)
+	}
 	for _, p := range []string{"m:w/i:0/m:b", "m:w/i:3/m:b"} {
 		sameJSON(t, p, at(t, tr, p).Result, refusal(refWM))
 	}
+}
+
+// D27, FX-40: a flow's cache entries of an engine with the rule are its
+// own, for a root and for a subflow called by path, in both directions;
+// engines that agree on the setting share them; and the key of an engine
+// without the rule is the one it always was.
+func TestRefuseComputedReferencesCache(t *testing.T) {
+	steps := func(retry string) string {
+		return strings.TrimSuffix(flowOf(
+			mod("a", "value", inputs("v", static(`"`+refWM+`"`)), ""),
+			mod("b", "echo", inputs("x", js("results.a")), retry),
+		), "}")
+	}
+	const retry = `"retry":{"constant":{"attempts":1,"seconds":0}}`
+	cached := func(body string) string { return withTTL(body+"}", 60) }
+	for _, c := range []struct {
+		name  string
+		flows func(retry string) map[string]string
+		// cachedAt is the site of the cached flow's record: none for the
+		// root, whose hit has no steps.
+		cachedAt string
+	}{
+		{"root", func(r string) map[string]string { return map[string]string{"f/t/main": cached(steps(r))} }, ""},
+		{"subflow", func(r string) map[string]string {
+			return map[string]string{"f/t/child": cached(steps(r)), "f/t/main": flowOf(subflowOf("s", "f/t/child", "", ""))}
+		}, "m:s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hit := func(tr *Trace) bool {
+				if c.cachedAt == "" {
+					return tr.Cached
+				}
+				return at(t, tr, c.cachedAt).Cached
+			}
+			run := func(flows map[string]string, on bool, store platform.ResultCache) *Trace {
+				t.Helper()
+				return runIt(t, openRefsWith(t, flows, &scripts{}, on, &platform.Services{Results: store}), `{}`, nil)
+			}
+			// Off, then on: the entry of the run without the rule does
+			// not spare the run with it its refusal.
+			store := platform.NewMemoryResults()
+			wantStatus(t, run(c.flows(""), false, store), conformance.RunSuccess, `{"x":"`+refWM+`"}`)
+			if tr := run(c.flows(""), true, store); hit(tr) || tr.Status != conformance.RunFailure {
+				t.Fatalf("on after off: cached %t, status %s", hit(tr), tr.Status)
+			}
+			// On, then off: the retry's {} of the run with the rule
+			// does not answer the run without it.
+			store = platform.NewMemoryResults()
+			wantStatus(t, run(c.flows(retry), true, store), conformance.RunSuccess, `{}`)
+			if tr := run(c.flows(retry), false, store); hit(tr) {
+				t.Fatal("off after on hit the entry of the run with the rule")
+			} else {
+				wantStatus(t, tr, conformance.RunSuccess, `{"x":"`+refWM+`"}`)
+			}
+			// Two engines with the rule share their entries.
+			if tr := run(c.flows(retry), true, store); !hit(tr) {
+				t.Fatal("on after on missed")
+			}
+		})
+	}
+	// The key of an engine without the rule, as before the rule existed;
+	// with it, a flow's key differs and a script's does not.
+	ctx := context.Background()
+	args := jsonval.FromProducer([]byte(`{"x":"` + refWM + `"}`))
+	off := mustOpen(t, map[string]string{"f/t/main": flowOf()}, &scripts{})
+	on := mustOpen(t, map[string]string{"f/t/main": flowOf()}, &scripts{})
+	on.refuseRefs = true
+	for _, k := range []struct {
+		kind, want string
+	}{
+		{cacheKindFlow, "13b3ec2924fbc7644c9a0231e8e007d20916c4cf17a8784b11a9c57d6e85edab"},
+		{cacheKindFlowScript, "ab084495a776ece66afbce35e6f372d08aeef6e1c65339c2d0ca5efcdb001e7e"},
+	} {
+		got, _ := off.cacheKey(ctx, platform.DefaultHost.Workspace, k.kind, "f/t/main", args, false)
+		if got != k.want {
+			t.Errorf("%s key without the rule %s, want %s", k.kind, got, k.want)
+		}
+		withRule, _ := on.cacheKey(ctx, platform.DefaultHost.Workspace, k.kind, "f/t/main", args, false)
+		if (withRule != got) != (k.kind == cacheKindFlow) {
+			t.Errorf("%s key with the rule %s, without %s", k.kind, withRule, got)
+		}
+	}
+}
+
+// JE-15, FX-50, JE-53: a value that is not one whole JSON text refuses
+// nothing, even when a reference comes before the point where it stops
+// being JSON. Its push fails as without the rule, and the step's retry
+// never runs its script.
+func TestRefuseComputedReferencesPartialJSON(t *testing.T) {
+	if ref, ok := refusedReference("x", []byte(`["$WM_NOPE",`), []byte(`{}`)); ok {
+		t.Fatalf("refused %q in text that is not JSON", ref)
+	}
+	flows := map[string]string{"f/t/main": flowOf(
+		value("a", "1", ""),
+		mod("b", "echo", inputs("x", js(`(JSON.stringify = () => '["$' + 'WM_NOPE",', 1)`)), `"retry":{"constant":{"attempts":1,"seconds":0}}`),
+	)}
+	for _, on := range []bool{false, true} {
+		s := &scripts{}
+		tr := runIt(t, openRefs(t, flows, s, on), `{}`, nil)
+		wantStatus(t, tr, conformance.RunFailure, `{"error":{"name":"InternalError","message":"SqlErr: error returned from database: invalid input syntax for type json"}}`)
+		if b := step(t, tr, "b"); b.Ran || slices.Contains(s.calls(), "m:b") {
+			t.Fatalf("on %t: b %+v, calls %v", on, b, s.calls())
+		}
+	}
+}
+
+// D27: without the rule, an input transform's and an iterator's checks
+// build nothing and allocate nothing: the step label exists only with the
+// rule, which costs one string per javascript input; and an ordinary
+// failed transform's value allocates no more than its text needs.
+func TestRefuseComputedReferencesOffAllocates(t *testing.T) {
+	ins := make([]string, 0, 2*40)
+	for i := range 40 {
+		ins = append(ins, "x"+strconv.Itoa(i), js("1"))
+	}
+	flows := map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs(ins...), ""))}
+	allocs := func(on bool) float64 {
+		e := openRefs(t, flows, &scripts{}, on)
+		runIt(t, e, `{}`, nil)
+		return testing.AllocsPerRun(20, func() { runIt(t, e, `{}`, nil) })
+	}
+	off, on := allocs(false), allocs(true)
+	if on-off < 40 {
+		t.Errorf("a run without the rule allocates %.0f, with it %.0f: the rule's work is not all behind its flag", off, on)
+	}
+
+	err := &transformFailure{text: "boom()", err: errors.New("ReferenceError: boom is not defined")}
+	want := testing.AllocsPerRun(100, func() {
+		text := ""
+		var tf *transformFailure
+		if errors.As(error(err), &tf) {
+			text = tf.text
+		}
+		_ = engineError("ExecutionErr", "Error during isolated evaluation of expression `"+text+"`:\n"+evalText(err))
+	})
+	if got := testing.AllocsPerRun(100, func() { _ = transformError(err, false) }); got > want {
+		t.Errorf("an ordinary failed transform's value allocates %.0f, its text alone %.0f", got, want)
+	}
+}
+
+// JE-38/g, JE-53: into a subflow called by path, an exact flow_env read
+// of an entry that is not secret is evaluated, not kept, so the rule
+// checks the value it resolves to. Here C's variable holds V's
+// reference: without the rule the child gets that reference and its step
+// resolves it; with the rule the caller refuses the subflow's input.
+// Windmill 1.917.0 was not observed on this combination; this is
+// windmill-lite's reading of JE-38 and JE-53 together.
+func TestRefuseComputedReferencesEnvIntoSubflow(t *testing.T) {
+	flows := map[string]string{
+		"f/t/child": flowOf(mod("e", "echo", inputs("x", js("flow_input.x")), "")),
+		"f/t/main":  withEnv(flowOf(subflowOf("s", "f/t/child", inputs("x", js("flow_env.C")), "")), envRefs),
+	}
+	p, _ := envServices(t)
+	off := runIt(t, openRefsWith(t, flows, &scripts{}, false, p), `{}`, nil)
+	wantStatus(t, off, conformance.RunSuccess, `{"x":"plain"}`)
+	sameJSON(t, "the subflow's input", at(t, off, "m:s").RecordedArgs, `{"x":"$var:u/t/v"}`)
+	p, _ = envServices(t)
+	on := runIt(t, openRefsWith(t, flows, &scripts{}, true, p), `{}`, nil)
+	msg, _ := json.Marshal((&refusedRef{step: "s", site: "input `x`", ref: "$var:u/t/v"}).Error())
+	wantStatus(t, on, conformance.RunFailure, `{"error":{"name":"ExecutionErr","message":`+string(msg)+`}}`)
 }

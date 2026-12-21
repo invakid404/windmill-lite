@@ -132,7 +132,7 @@ the oracle harness's ([internal/oracle](../../internal/oracle/README.md#a-sessio
 | `--session NAME` | `""` | The oracle configuration: `native`, `long`, `result_size`, `flow_script_off` or `windmill_1917`; empty is the reference configuration. Only the fixtures whose `oracle.session` names it are recorded; an unknown name is refused ([internal/oracle](../../internal/oracle/README.md#oracle-configurations)) |
 | `--skip-unmet-session` | off | Report the runs of a fixture that needs another configuration as `skipped`, instead of refusing them |
 | `--listen-interval N` | 0, which means the oracle's 1 | The oracle's `LISTEN_NEW_EVENTS_INTERVAL_SEC`, which is in every recording's provenance ([OR-7](../../docs/semantics/oracle.md#or-7)) |
-| `--cli CMD` | `npx -y windmill-cli@<version>`, the session's | The command that runs the CLI. Its `--version` must report exactly the session's version: `1.862.0`, or `1.917.0` for `windmill_1917`. A pre-release such as `1.862.0-beta` is refused |
+| `--cli CMD` | `npx -y windmill-cli@<version>`, the session's | The command that runs the CLI. Its `--version` must report exactly the session's version: `1.862.0`, or `1.917.0` for `windmill_1917`. A pre-release such as `1.862.0-beta` is refused, and so is an empty or blank command |
 | `--docker-data-root DIR` | Docker's data root | The directory whose filesystem the disk preflight measures |
 | `--sink-listen ADDR` | `0.0.0.0:0` | The effect sink's address. The oracle reaches it through `host.docker.internal`, which on Linux is the Docker bridge gateway, so the default listens beyond loopback. On a shared network, pass a narrower address |
 | `--run-timeout D` | `5m`; `0` also means 5 minutes | Bounds a run's wait for its job to complete, and a run and wait's response and poll; the asynchronous submissions and the walk use the session's context. A value below 60 s is raised to 60 s ([OR-10](../../docs/semantics/oracle.md#or-10)). When it passes, the session tries to cancel the job, and waits up to 30 s for that |
@@ -926,6 +926,7 @@ can run in different jobs. The Redis tests run in the `Redis` job
 | `testmode_test.go` | (an `init`) | Turns on QuickJS-only mode for the flow fixtures and expression files that any test runs, when `WL_TEST_QUICKJS_ONLY=1`; step cases evaluate no expression | — |
 | `main_test.go` | `TestMain` | Lets the test binary serve as host mode's engine proxy | — |
 | | `TestUsage`, `TestPrintRuns`, `TestStub`, `TestHarnessInfo` | The verbs' flag refusals, `--mismatched` at the working directory or at `--out` among them, before Docker is asked anything; `record`'s per-run lines; `stub`'s output and refusal; the build's provenance | — |
+| `refs_test.go` | `TestCheckRefuseComputedReferencesFlag` | `check -refuse-computed-references` turns the rule on for a fixture that does not: without the flag a refused run fails, and with it the run passes | Bun |
 | `ledger_test.go` | `TestLedgerGuard`, `TestParseMarker` | [The ledger guard](#the-ledger-guard) on generated Git trees, staged and untracked; the marker form | — |
 
 The sessions behind `record` are tested in

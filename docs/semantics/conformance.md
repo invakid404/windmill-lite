@@ -5826,16 +5826,16 @@ The cases bracket the limit; none locates it. The oracle recorded them ([Q-JE-11
   - **Expect:** each read of a reference is refused; a missing member gives `null` and runs.
   - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `path_ab`, `prev`, `prev_ab`, `identity`, `mock`, `var_helper`, `res_helper_wm`, `raw_inline`, `path_n` and `prev_n`.
 - **JE-53/f** · oracle-observed · what is not checked
-  - **Given:** static `R`, `{"a": R}`, `$var:` and `$WM_FLOW_PATH` inputs; the flow's result `R`; a branch predicate, `skip_if` and `stop_after_if` reading `R`; a while loop's result; exact and evaluated `flow_env` reads, a secret entry's among them.
-  - **Expect:** nothing is refused: a static or exact `flow_env` reference reaches the script resolved, and a predicate sees the string.
-  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `static_ref`, `static_obj`, `static_var`, `static_wm`, `flow_result` and `var_helper_plain`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `br_cmp`, `skipif`, `skipif_input`, `stop_truthy`, `wh_value`, `env_exact`, `env_chain_exact` and `env_ev`; [`flows/je/je-53-sealed`](../../conformance/flows/je/je-53-sealed) run `env_secret_ev`.
+  - **Given:** static `R`, `{"a": R}`, `$var:` and `$WM_FLOW_PATH` inputs; the flow's result `R`; a branch predicate, `skip_if`, `stop_after_if`, `sleep` and `timeout` reading `R`; a while loop's result; exact and evaluated `flow_env` reads, a secret entry's among them.
+  - **Expect:** nothing is refused: a static or exact `flow_env` reference reaches the script resolved, and a predicate sees the string. `sleep` and `timeout` fail with their own errors for a value that is not a number.
+  - **Recorded:** [`flows/je/je-53-values`](../../conformance/flows/je/je-53-values) runs `static_ref`, `static_obj`, `static_var`, `static_wm`, `flow_result` and `var_helper_plain`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `br_cmp`, `skipif`, `skipif_input`, `stop_truthy`, `sleep`, `timeout`, `wh_value`, `env_exact`, `env_chain_exact` and `env_ev`; [`flows/je/je-53-sealed`](../../conformance/flows/je/je-53-sealed) run `env_secret_ev`.
 - **JE-53/g** · oracle-observed · a reference of the flow's input passes
   - **Given:** the flow input holds `R` at the top, nested, deep in arrays, or in a loop's iterator; `x` reads it, a step result that equals it, or `JSON.parse` that yields it.
   - **Expect:** `b` runs, and the reference resolves.
   - **Recorded:** [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) runs `in_top`, `in_nested`, `in_nested_ev`, `in_whole`, `in_arr_deep`, `in_wm`, `in_var`, `rs_same_top`, `rs_same_nested`, `rs_same_obj`, `re_same_top`, `json_parse_ok` and `fail_input_ref`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_input`, `it_static`, `it_static_nested`, `it_body_same`, `it_mid`, `it_index_key`, `it_value_exempts`, `it_partial_ok` and `wh_same`.
 - **JE-53/h** · oracle-observed · what the input exception does not cover
   - **Given:** the input holds `R` as a key, after `x `, after a space, inside a JSON string, a sibling path, the folder prefix or the path only; or a `flow_env` entry holds it.
-  - **Expect:** the computed `R` is refused.
+  - **Expect:** the computed `R` is refused. In `in_mid`, a passing control, the step forwards the input's longer string unchanged, which holds no reference, and runs.
   - **Recorded:** [`flows/je/je-53-inputs`](../../conformance/flows/je/je-53-inputs) runs `in_key`, `in_mid`, `in_mid_slice`, `in_lead`, `in_json_str`, `in_folder`, `in_built`, `rs_same_other`, `rs_same_key` and `rs_same_mid`; [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `env_same`, `env_chain_ev` and `env_wm_ev`.
 - **JE-53/i** · oracle-observed · each flow is checked against its own input
   - **Given:** a subflow step given a static `R`, through a middle flow too, to a child that reads its input. Also a parent whose input holds `R` and a child that computes it, a computed `R` given to a subflow step, and a subflow that returns `R`.
@@ -5855,11 +5855,11 @@ The cases bracket the limit; none locates it. The oracle recorded them ([Q-JE-11
   - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_result`, `it_mixed`, `it_par` and `it_first_ref`; [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `it_skip`, `it_coe`, `it_fail` and `it_retry`.
 - **JE-53/m** · oracle-observed · a retry runs the script with empty arguments
   - **Given:** `b` refused, with a constant or exponential `retry` of one attempt, with `continue_on_error` too, on a script and on a subflow step; and with `retry_if` false.
-  - **Expect:** the retry runs `echo` with no `x`, and the flow succeeds with `{"got": null}`; a retried subflow runs with an empty input; with `retry_if` false the flow fails.
+  - **Expect:** the retry runs `echo` with no `x`, and the step's result is `{"got": null}`, so the flow succeeds (`{"got":{"got":null}}` where a later step echoes it). A subflow step whose own input was refused runs the child with an empty input on the retry. When the child's own step is refused instead (`ref_sub_retry`), the retry runs the child again, the step is refused again, and the flow fails. With `retry_if` false the flow fails.
   - **Recorded:** [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_retry`, `ev_retry`, `ref_coe_retry`, `ref_sub_retry`, `retry_exp`, `sub_retry` and `retry_if_false`.
 - **JE-53/n** · oracle-observed · `continue_on_error` and `stop_after_if`
   - **Given:** `b` refused, with `continue_on_error`, on a script and a subflow step; with `stop_after_if`, with and without `continue_on_error`; with a `stop_after_if` that reads the result.
-  - **Expect:** with `continue_on_error` the next step gets the refusal; `stop_after_if` is not evaluated, and the flow fails.
+  - **Expect:** with `continue_on_error` the next step gets the refusal, and the flow succeeds. `stop_after_if` is not evaluated: without `continue_on_error` the flow fails, and with it (`ref_stop_coe`) the flow succeeds.
   - **Recorded:** [`flows/je/je-53-handling`](../../conformance/flows/je/je-53-handling) runs `ref_coe`, `ev_coe`, `ref_sub_coe`, `sub_coe`, `ref_stop`, `ref_stop_coe` and `ref_stop_expr`.
 - **JE-53/o** · oracle-observed · the failure module
   - **Given:** `b` refused, with a failure module that reads `error`, `previous_result` or `error.message`; one whose step throws an error whose message is `R`; and one whose input holds `R`.
@@ -5872,10 +5872,10 @@ The cases bracket the limit; none locates it. The oracle recorded them ([Q-JE-11
 - **JE-53/q** · source-derived · a while loop that never stops
   - **Given:** a `whileloopflow` with `skip_failures` whose body is `a` and then `b` (`x = results.a`) with `stop_after_if: true`; canceled after 12 s.
   - **Expect:** the loop keeps running: each iteration's `b` is refused, and its `stop_after_if` is never evaluated. With the rule off the loop stops after one iteration.
-  - **Not recorded:** a measurement on CE `v1.917.0` observed it (eight iterations in 12 s). windmill-lite ends a canceled loop as `failure` ([CF-28](control-flow.md#cf-28)), where this loop ends `canceled` with its module in progress, so a recording would not compare. `TestRefuseComputedReferencesWhileNeverStops` in `internal/engine` checks the loop.
+  - **Not recorded:** a measurement on CE `v1.917.0` observed it (five iterations in 12 s). Both runtimes end the run `canceled`. windmill-lite records the canceled loop as `failure` with a failed module ([CF-28](control-flow.md#cf-28)), where Windmill records it `canceled` with its module in progress, so a recording would not compare. `TestRefuseComputedReferencesWhileNeverStops` in `internal/engine` checks the loop.
 - **JE-53/r** · oracle-observed · loop and branch bodies are checked
   - **Given:** a step that reads `R` in a for loop body, sequential and parallel, in a while loop body, in a branch, and after a loop; a while loop's `stop_after_if` after the refused step.
-  - **Expect:** each such step is refused; the loop or branch fails as its settings say.
+  - **Expect:** each such step is refused; the loop or branch fails as its settings say. A while loop without `skip_failures` fails at its first iteration. In `wh_same`, a passing control, the flow's input holds `R`, so both iterations run.
   - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_body_result`, `it_body_par_skip`, `it_par_body`, `it_after`, `br_body`, `wh_body`, `wh_body_stop`, `wh_after_stop` and `wh_same`.
 
 <a id="je-54"></a>

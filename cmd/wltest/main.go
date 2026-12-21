@@ -132,6 +132,14 @@ func record(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
+	// An omitted --cli takes the session's CLI; one given as blank names
+	// no command, and is refused rather than read as omitted.
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "cli" })
+	if given && strings.TrimSpace(*cli) == "" {
+		fmt.Fprintln(stderr, "wltest: --cli names no command")
+		return 2
+	}
 	// An explicit file must be an expression file: anything else would be
 	// silently skipped.
 	for _, a := range fs.Args() {

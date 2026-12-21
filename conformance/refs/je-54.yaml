@@ -139,9 +139,10 @@ cases:
     spec: JE-54/b
     provenance: oracle-observed
     run: je/je-54-written/two_refs_one_ok
-    note: "The run's flow input also holds the step result it reads; here only the two built references: the first literal covers both."
-    expr: "[\"$var:f/wl_refs/\" + \"v\", \"$var:\" + \"f/wl_refs/v\"]"
-    produced: "[\"$var:f/wl_refs/v\", \"$var:f/wl_refs/v\"]"
+    note: "Both exceptions at once: results.a[0] equals the flow input's r, and the first literal's folder covers both built $var: references."
+    expr: "[results.a[0], \"$var:f/wl_refs/\" + \"v\", \"$var:\" + \"f/wl_refs/v\"]"
+    produced: "[\"$res:f/wl_refs/r\", \"$var:f/wl_refs/v\", \"$var:f/wl_refs/v\"]"
+    flow_input: "{\"r\": \"$res:f/wl_refs/r\"}"
     passes: true
   - name: lit-comment-quoted
     spec: JE-54/c

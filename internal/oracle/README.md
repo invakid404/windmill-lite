@@ -102,7 +102,7 @@ the package's tests.
 |---|---|---|---|
 | `Docker`, `ExecDocker` | interface, struct | Runs the docker CLI; `ExecDocker` runs the binary on `PATH`, each call checked by `CheckDockerArgs` | `wltest` |
 | `CheckDockerArgs` | function | Refuses a docker command outside the allowlist ([Decisions](#decisions-where-the-reference-is-silent)) | `ExecDocker` |
-| `Compose` (`Up`, `Down`, `ContainerID`), `ComposeFile`, `WriteComposeFile` | struct, functions | The compose project and its file, which `WriteComposeFile` writes with the session's Windmill image | the session; `ComposeFile` by `TestComposeFile` |
+| `Compose` (`Up`, `Down`, `ContainerID`), `ComposeFile`, `WriteComposeFile` | struct, functions | The compose project and its file, which `WriteComposeFile` writes with the session's Windmill image in every Windmill service, the server and the worker | the session; `ComposeFile` by `TestComposeFile` |
 | `DockerArch`, `DockerDataRoot`, `Leftovers`, `MemoryPeak` | functions | The server's architecture; the directory the disk policy measures; what a teardown left; a container's cgroup memory peak | the session |
 | `MinFreeToPull`, `Reserve`, `TransientMargin`, `GiB` | constants | The disk policy's figures ([The disk policy](#the-disk-policy)) | the session |
 | `FreeSpace`, `PullNeed`, `CheckPull`, `Watch`, `SettledFree` | type, functions | The disk policy's steps | the session |
@@ -1025,10 +1025,11 @@ on the real oracle runs only in the Oracle workflow
 | `locate_test.go` | `TestLocatorFindsALateJob`, `TestLocatorGivesUp`, `TestLocatorSites`, `TestCheckReplay` | The locator on job trees that change while it looks, its deadline and every site shape; each failure of `checkReplay` but `replay_unresolved` |
 | `sink_test.go` | `TestSinkGroupsByOuterRoot`, `TestSinkKeepsConcurrentRunsApart`, `TestSinkRoutesReplayCalls`, `TestSinkAnswersTheUserAgent`, `TestSinkListen` | Effects grouped by outer root and kept apart per open run; `/replay`; `GET /user-agent`; the listen address |
 | `disk_test.go` | `TestRefusalForms`, `TestCheckPull`, `TestPullNeed`, `TestWatchAbortsBelowFloor`, `TestWatchLetsWorkFinish`, `TestSettledFree` | The refusals' JSON, and each step of the disk policy |
-| `docker_test.go` | `TestDockerAllowlist`, `TestComposeFile`, `TestImageIdentity`, `TestDockerEnvDropsTopologyVariables` | The allowlist; the compose file against the pins, `OracleEnv` and its `env_file`; image identity; the dropped variables |
+| `docker_test.go` | `TestDockerAllowlist`, `TestComposeFile`, `TestWriteComposeFilePins`, `TestImageIdentity`, `TestDockerEnvDropsTopologyVariables` | The allowlist; the compose file against the pins, `OracleEnv` and its `env_file`; each session's written file, whose Windmill services all run the session's image; image identity; the dropped variables |
 | `openapi_test.go` | `TestClientUsesTheOpenAPISurface` | Every client call's method and path against the vendored description, and its body's top-level property names where the description's could be read |
 | `lint_test.go` | `TestGuardCases`, `TestRepositoryPassesTheChecks` | The repository checks on their cases, and on this repository |
 | `coverage_test.go` | `TestCatalogueCoverage` | Every case of the oracle and licensing findings in the catalogue is cited by a case, checked by every session, or deferred with a reason (`testdata/coverage.json`) |
 | `recordings_test.go` | `TestExprFilesLift`, `TestBatchFixturesDecode` | Every expression file lifts into flows that the walker reads back; every flow fixture decodes |
+| | `TestReferenceRuleRecordings` | Every run of the reference rule's fixtures has a recording on CE `v1.917.0` that meets its expect |
 | | `TestRecordingsSatisfyClaims`, `TestExprCasesAgreeWithRecordings`, `TestUnitCasesMatchRecordings`, `TestBatchCoverage` | Committed recordings against what their cases claim; the coverage of the expression findings (`conformance/exprs/deferred.yaml`) |
 | `batch_test.go` | `TestRecordingBatches` | Every recording manifest ([Recording batches](#recording-batches)) |

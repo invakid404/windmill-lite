@@ -154,8 +154,10 @@ func (r *run) iterator(ctx context.Context, fr *frame, m *ir.Module, site confor
 		if err != nil {
 			return nil, "Error: " + evalText(err), err
 		}
-		if err := r.computedRef(fr, it.Expr.Text, v, m.ID, "iterator"); err != nil {
-			return nil, err.Error(), err
+		if r.e.refuseRefs {
+			if err := r.computedRef(fr, it.Expr.Text, v, m.ID, "iterator"); err != nil {
+				return nil, err.Error(), err
+			}
 		}
 		text = v.Producer()
 	default:

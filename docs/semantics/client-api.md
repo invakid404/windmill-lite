@@ -2831,19 +2831,22 @@ interface); `WA-Vn` findings come from the independent check of the draft.
   a run's scope is not enough for the references in its arguments. Each
   `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_` reference in a
   dispatched job's arguments resolves with the caller's own access.
-  - A token with every scope, or a session, resolves them as at the pin.
+  - A token with no scope list, and the admin's session that was
+    measured, resolve them as at the pin.
   - A token scoped `jobs:run`, alone or with `jobs:read` or
     `resources:read` alone, gets each reference **replaced by a text**,
     such as `The following resource reference was not resolved: f/app/db`
     (`variable` for `$var:`, `$jsonvar:` and `$WM_`,
     `The following encrypted value was not resolved: …` for
-    `$encrypted:`). The job succeeds with that text, and its stored
-    arguments hold it.
+    `$encrypted:`). The job succeeds with that text.
+  - The stored arguments hold the text, but for an argument that is a lone
+    `$WM_` reference, such as `$WM_WORKSPACE`: it is stored as an
+    `$encrypted:` value, while the script still gets the text.
   - A missing resource is replaced the same way, so its job succeeds too,
     where at the pin it fails as not found.
-  - A path-scoped `variables:read:f/shared/*` resolves a lone
-    `$var:f/shared/…`, but nothing in an argument that also holds a
-    `$res:`.
+  - A path-scoped `variables:read:f/shared/*` beside `jobs:run` resolves
+    an argument that is a lone `$var:f/shared/…`, but nothing in an
+    argument that also holds a `$res:`.
   - So a dispatching token needs `resources:read` and `variables:read`
     beside its run scope whenever the arguments can hold references.
   - Evidence: measured with tokens of each scope on CE `v1.862.0` and

@@ -267,7 +267,7 @@ const SessionEnvFile = "session.env"
 
 // WriteComposeFile writes the compose file into dir, with the session
 // environment file of env beside it, and returns the compose file's path.
-// The Windmill service runs image, the reference pin's when it is "".
+// Every Windmill service runs image, the reference pin's when it is "".
 func WriteComposeFile(dir string, env map[string]string, image string) (string, error) {
 	keys := make([]string, 0, len(env))
 	for k := range env {
@@ -284,13 +284,21 @@ func WriteComposeFile(dir string, env map[string]string, image string) (string, 
 	p := filepath.Join(dir, "compose.yaml")
 	file := composeFile
 	if image != "" && image != WindmillImage {
-		file = bytes.Replace(composeFile, []byte("image: "+WindmillImage+"\n"), []byte("image: "+image+"\n"), 1)
-		if bytes.Equal(file, composeFile) {
-			return "", fmt.Errorf("oracle: the compose file does not run %s", WindmillImage)
+		// Every Windmill service runs the session's image: the server and
+		// the second worker of a two-worker session alike, so no job of
+		// the session runs on another release.
+		line := []byte("image: " + WindmillImage + "\n")
+		if n := bytes.Count(composeFile, line); n != composeWindmillServices {
+			return "", fmt.Errorf("oracle: the compose file runs %s in %d services, want %d", WindmillImage, n, composeWindmillServices)
 		}
+		file = bytes.ReplaceAll(composeFile, line, []byte("image: "+image+"\n"))
 	}
 	return p, os.WriteFile(p, file, 0o644)
 }
+
+// composeWindmillServices is the number of compose.yaml's services that run
+// Windmill: the server and the second worker.
+const composeWindmillServices = 2
 
 func (c Compose) args(sub ...string) []string {
 	a := []string{"compose", "-p", ProjectName, "-f", c.File}

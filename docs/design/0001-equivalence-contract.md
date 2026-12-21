@@ -379,9 +379,13 @@ runtime that has it on lists D27 in its trace.
 - **What it follows.** Windmill `v1.901.0` and later, as measured on CE
   `v1.917.0`: the same refusals, exceptions, error object and text, and the
   same handling through retry, `continue_on_error`, the failure module,
-  `skip_failures`, `stop_after_if` and iterators. A retry runs the script
-  with the empty arguments that the refused attempt stored, and a while
-  loop whose `stop_after_if` sits on a refused step never stops, as there.
+  `skip_failures`, `stop_after_if` and iterators. The text of a refused
+  iterator at the root's first module lacks the location suffix
+  ([D14](#5-named-deviations)).
+- **Retries and loops.** A retry runs the script with the empty arguments
+  that the refused attempt stored. A while loop with `skip_failures` whose
+  `stop_after_if` sits on a refused step never stops, as there; without
+  `skip_failures` it fails at its first iteration.
 - **Why opt-in.** windmill-lite stays pinned to `v1.862.0`, which resolves
   every reference ([JE-41](../semantics/expressions.md#je-41)). The rule is
   one of that release's successors, so following it by default would
@@ -393,9 +397,10 @@ runtime that has it on lists D27 in its trace.
 - **Evidence.** The fixtures `conformance/flows/je/je-53-*` and
   `je-54-written` are recorded on CE `v1.917.0` in the oracle session
   `windmill_1917`, and windmill-lite runs them with the rule on.
-- **Not followed.** A canceled while loop ends `failure` here and
-  `canceled` there with its module in progress, with the rule or without
-  it ([CF-28](../semantics/control-flow.md#cf-28)); that is why no recording
+- **Not followed.** Both runtimes end the canceled run `canceled`, but the
+  canceled while loop's record is `failure` with a failed module here and
+  `canceled` with its module in progress there, with the rule or without it
+  ([CF-28](../semantics/control-flow.md#cf-28)). That is why no recording
   holds the loop that never stops.
 - **Not part of it.** How Windmill `v1.898.0` and later resolve the
   references in the arguments of a job started through the API, or that a
