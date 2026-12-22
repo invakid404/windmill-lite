@@ -3,7 +3,7 @@
 **Current state:** the catalogue of the conformance cases of the findings
 in this reference that have cases: 1,135 cases, grouped by area. The
 [oracle](../glossary.md#oracle) has recorded 740 of them, 386 are
-source-derived, and 8 are windmill-lite policy checks
+source-derived, and 9 are windmill-lite policy checks
 ([Summary](#summary)). No case is `disputed`.
 
 The executable fixtures that encode these cases live under

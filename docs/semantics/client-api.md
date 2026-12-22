@@ -2842,7 +2842,7 @@ interface); `WA-Vn` findings come from the independent check of the draft.
     (`variable` for `$var:`, `$jsonvar:` and `$WM_`,
     `The following encrypted value was not resolved: …` for
     `$encrypted:`). The job succeeds with that text.
-  - With `resources:read` alone beside `jobs:run`, the one resource
+  - With `jobs:run`, `jobs:read` and `resources:read`, the one resource
     measured, `f/app/db`, was replaced too. Its value holds a
     `$var:` reference, so the replacement may come from that variable.
   - The stored arguments hold the text, but for an argument that is a lone
@@ -2855,10 +2855,11 @@ interface); `WA-Vn` findings come from the independent check of the draft.
     argument that also holds a `$res:`.
   - So a dispatching token needs `resources:read` and `variables:read`
     beside its run scope whenever the arguments can hold references.
-    Whether the two are enough for `$WM_` and `$encrypted:` references
-    was not measured.
+    With the full-access token only a `$res:` argument, whose value holds
+    a `$var:`, was measured; the other kinds were not.
   - Evidence: measured with tokens of each scope on CE `v1.862.0` and
-    `v1.917.0`; the release notes of `v1.898.0` ("resolve job argument
+    `v1.917.0`, where the `$jsonvar:` and `$encrypted:` texts come from the
+    preprocessor runs; the release notes of `v1.898.0` ("resolve job argument
     references only with the caller's own access").
 - **Evidence:** `backend/windmill-api/src/jobs.rs:5834` (flows), `:5869`
   (scripts), `:6470`/`:6489` (`run_preview_script`), `:6570`/`:6585`

@@ -145,8 +145,8 @@ How to read the columns:
 - **Question entries** include answered questions, which keep their
   numbers. The licence question in openflow.md points to licensing.md,
   where it lives as [Q-OF-7](licensing.md#q-of-7).
-- **Conformance cases:** 715 are `oracle-observed`, 385 are
-  `source-derived`, and 7 are windmill-lite `policy` checks rather than
+- **Conformance cases:** 740 are `oracle-observed`, 386 are
+  `source-derived`, and 9 are windmill-lite `policy` checks rather than
   Windmill behaviour ([conformance.md](conformance.md#summary)).
 
 <a id="legend"></a>
