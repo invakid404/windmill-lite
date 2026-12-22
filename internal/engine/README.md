@@ -873,6 +873,9 @@ It is off by default, and each run of an engine that has it on lists `D27`.
   keys. The first reference that the expression does not write
   ([JE-54](../../docs/semantics/expressions.md#je-54), `writtenRefs`) and
   that is no string of the frame's flow input (`iter` included) is refused.
+  The check comes before an iterator's array check and jsonb's checks of
+  the stored arguments, windmill-lite's choice
+  ([JE-53/s](../../docs/semantics/conformance.md#je-53)).
 - **The refusal** is the error of a failed transform, and everything after
   it follows. The module's stored arguments are `{}`, a retry runs the
   script with them, and `continue_on_error`, the failure
