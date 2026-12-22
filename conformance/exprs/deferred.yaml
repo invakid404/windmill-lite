@@ -47,6 +47,9 @@ deferred:
   - case: JE-53/q
     reason: a while loop whose stop_after_if sits on a refused step never stops on Windmill v1.917.0, and only a cancellation ends it; a canceled while loop ends failure in windmill-lite and canceled on Windmill with its module in progress (CF-28), so no recording of it can compare
     checked_in: internal/engine, TestRefuseComputedReferencesWhileNeverStops (the loop runs on until the host cancels it, and each refused iteration holds the refusal)
+  - case: JE-53/s
+    reason: a policy case, windmill-lite's choices where Windmill v1.917.0 was not observed (which of several refused strings in one value is named, and that the rule runs before the iterator's array check and the storage checks)
+    checked_in: internal/engine, TestReferenceCases (the policy cases of conformance/refs/je-53.yaml) and TestRefuseComputedReferencesIteratorString
   - case: JE-54/i
     reason: a policy case, windmill-lite's reading of what Windmill v1.917.0 was not observed doing (an escaped quote, a quote inside a literal that starts with other text, a first path segment other than f and u)
     checked_in: internal/engine, TestReferenceCases (the policy cases of conformance/refs/je-54.yaml)

@@ -303,7 +303,8 @@ windmill-lite run f/app/main --bundle app.wlb -identity identity.json \
 - **The token's scopes.** On Windmill 1.898.0 and later, the references in
   a dispatched job's arguments resolve with the token's own access. For
   general dispatch, give it `resources:read` and `variables:read` beside
-  its run scope. With the run scope alone, each reference silently becomes
+  its run scope; whether those suffice for `$WM_` and `$encrypted:`
+  references was not measured. With the run scope alone, each reference silently becomes
   a "not resolved" text and the job still succeeds, while a path-scoped
   grant covers only some arguments
   ([WA-51](../../docs/semantics/client-api.md#wa-51) has the partial-grant

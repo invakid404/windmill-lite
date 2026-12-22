@@ -28,6 +28,10 @@ import (
 
 const fakeCLIFlag = "--wltest-fake-cli"
 
+// fakeCLIVersion prefixes the version that the fake CLI prints, as an
+// argument after its marker.
+const fakeCLIVersion = "--wltest-fake-cli-version="
+
 // Modes of the fake CLI, in place of its hang marker: fakeCLIEcho prints
 // its arguments; fakeCLIRegenerate and fakeCLIResign make generate-metadata
 // rewrite the metadata, without and with a changed stub signature.
@@ -86,7 +90,9 @@ func fakeGenerateMetadata(resign bool) error {
 // the tree's script metadata (fakeGenerateMetadata). Like the real push, sync push
 // removes the workspace's variables, which it asks the fake oracle to do
 // (fakePushPath); sync pull writes the smoke flow, as the fake oracle
-// holds it, into its working directory.
+// holds it, into its working directory. An argument
+// fakeCLIVersion<v> after the marker makes --version print v in place of
+// CLIVersion.
 func TestFakeCLI(t *testing.T) {
 	args := os.Args
 	for i, a := range args {
@@ -100,7 +106,13 @@ func TestFakeCLI(t *testing.T) {
 			f.Close()
 		}
 		if strings.Contains(cli, "--version") {
-			fmt.Println("CLI version: " + CLIVersion)
+			version := CLIVersion
+			for _, a := range args[i+3:] {
+				if v, ok := strings.CutPrefix(a, fakeCLIVersion); ok {
+					version = v
+				}
+			}
+			fmt.Println("CLI version: " + version)
 		}
 		if args[i+2] == fakeCLIEcho {
 			fmt.Println("fake CLI:", cli)
@@ -266,15 +278,18 @@ type fakeOracle struct {
 	mu      sync.Mutex
 	t       *testing.T
 	version string
-	tag     string
-	jitter  bool
-	extra   bool // a's result gains a member
-	hang    bool // roots never complete until canceled
-	cancels []string
-	docker  *fakeDocker
-	jobs    map[string]fakeJob
-	n       int
-	runs    int
+	// anonymous, when set, is what /version answers a request without a
+	// token, as Windmill does from 1.902.0 on.
+	anonymous string
+	tag       string
+	jitter    bool
+	extra     bool // a's result gains a member
+	hang      bool // roots never complete until canceled
+	cancels   []string
+	docker    *fakeDocker
+	jobs      map[string]fakeJob
+	n         int
+	runs      int
 	// workspaces are the live workspaces besides admins; like CE, the
 	// fake refuses a third (deleted counts them).
 	workspaces map[string]bool
@@ -320,6 +335,9 @@ func (o *fakeOracle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, body)
 	}
 	switch {
+	case p == "/version" && o.anonymous != "" && r.Header.Get("Authorization") == "":
+		write(200, o.anonymous)
+		return
 	case p == "/version":
 		write(200, o.version)
 		return

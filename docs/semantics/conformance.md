@@ -1,7 +1,7 @@
 # Conformance catalogue
 
 **Current state:** the catalogue of the conformance cases of the findings
-in this reference that have cases: 1,134 cases, grouped by area. The
+in this reference that have cases: 1,135 cases, grouped by area. The
 [oracle](../glossary.md#oracle) has recorded 740 of them, 386 are
 source-derived, and 8 are windmill-lite policy checks
 ([Summary](#summary)). No case is `disputed`.
@@ -92,12 +92,12 @@ behaviour each. Paths such as `f/demo/...` are invented.
 | [OpenFlow model and the sync folder](#openflow) | 156 | 131 | 24 | 1 | 0 | 22 | 0 | 0 |
 | [Flow execution](#execution) | 180 | 121 | 58 | 1 | 0 | 167 | 0 | 1 |
 | [Loops, branches and subflows](#control-flow) | 124 | 84 | 36 | 0 | 4 | 114 | 0 | 0 |
-| [Expressions](#expressions) | 230 | 131 | 97 | 0 | 2 | 214 | 0 | 1 |
+| [Expressions](#expressions) | 231 | 131 | 98 | 0 | 2 | 214 | 0 | 2 |
 | [Languages and script wrappers](#languages) | 217 | 132 | 85 | 0 | 0 | 96 | 0 | 0 |
 | [The wmill client API and the platform interface](#client-api) | 135 | 86 | 44 | 5 | 0 | 59 | 0 | 6 |
 | [The oracle](#oracle) | 89 | 78 | 6 | 2 | 3 | 68 | 0 | 0 |
 | [Licensing and the clean room](#licensing) | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
-| **Total** | 1134 | 766 | 350 | 9 | 9 | 740 | 0 | 8 |
+| **Total** | 1135 | 766 | 351 | 9 | 9 | 740 | 0 | 9 |
 
 A case counts under its own scope tag, or else under its entry's primary
 scope: the first tag of the entry's **Scope**. The cases that are neither
@@ -4685,9 +4685,9 @@ O1 is not the only point where pre-database values matter: a step can compute so
 
 **Provenance.**
 
-- The oracle recorded 214 of this area's 230 cases. Each case's **Recorded:** line names its fixture, and its run and oracle run where it has them. The 25 recorded cases of [JE-53](#je-53) and [JE-54](#je-54) are recorded on CE `v1.917.0`, in the session `windmill_1917`.
+- The oracle recorded 214 of this area's 231 cases. Each case's **Recorded:** line names its fixture, and its run and oracle run where it has them. The 25 recorded cases of [JE-53](#je-53) and [JE-54](#je-54) are recorded on CE `v1.917.0`, in the session `windmill_1917`.
 - Cases of the expression files `conformance/exprs/je-*.yaml` were recorded as one-module flows: step `b` is module 0, so its `previous_result` is the flow input. The observation is `b`'s recorded argument (O2), unless the case's **Expect** line names another, such as `b`'s error or its skip. The other recorded cases are runs of the flow fixtures that their **Recorded:** lines name.
-- Of the other 16 cases, [JE-54/i](#je-54) is a `policy` case and 15 are `source-derived`. The opening of [expressions.md](expressions.md) lists them in groups: the cases that no flow run can observe, the `EE` restart cases, the case whose deploy crashed the server, the case whose loop never stops, and the cases not recorded yet.
+- Of the other 17 cases, [JE-53/s](#je-53) and [JE-54/i](#je-54) are `policy` cases and 15 are `source-derived`. The opening of [expressions.md](expressions.md) lists them in groups: the cases that no flow run can observe, the `EE` restart cases, the case whose deploy crashed the server, the case whose loop never stops, and the cases not recorded yet.
 
 <a id="je-1"></a>
 ### JE-1 · QuickJS-ng evaluates every expression that reaches the engine
@@ -5879,13 +5879,17 @@ The cases bracket the limit; none locates it. The oracle recorded them ([Q-JE-11
   - **Given:** a step that reads `R` in a for loop body, sequential and parallel, in a while loop body, in a branch, and after a loop; a while loop's `stop_after_if` after the refused step.
   - **Expect:** each such step is refused; the loop or branch fails as its settings say. A while loop without `skip_failures` fails at its first iteration. In `wh_same`, a passing control, the flow's input holds `R`, so both iterations run.
   - **Recorded:** [`flows/je/je-53-sites`](../../conformance/flows/je/je-53-sites) runs `it_body_result`, `it_body_par_skip`, `it_par_body`, `it_after`, `br_body`, `wh_body`, `wh_body_stop`, `wh_after_stop` and `wh_same`.
+- **JE-53/s** · policy · windmill-lite's choices where nothing was observed
+  - **Given:** `x = results.a`, where `results.a` is `["$var:f/wl_refs/v", "$res:f/wl_refs/r"]`; `"\u0024res:f/wl_refs/r"`; `[results.a, "$var:f/wl_refs/v"]` producing `["$res:f/wl_refs/r", "$var:f/wl_refs/v"]`; and a for loop whose iterator gives the string `"$res:f/x/y"`.
+  - **Expect:** the first refused string in the value's text is named, here `$var:f/wl_refs/v`; an escaped dollar sign still refuses; a written string does not cover another; the iterator is refused, not reported as no array.
+  - **Not recorded:** windmill-lite's own rule; the policy cases of [`conformance/refs/je-53.yaml`](../../conformance/refs/je-53.yaml) hold the value cases.
 
 <a id="je-54"></a>
 ### JE-54 · When a reference counts as written in the expression
 
 **Scope:** later · **Finding:** [JE-54](expressions.md#je-54)
 
-*Setup for all cases:* as for [JE-53](#je-53); every case is recorded in [`flows/je/je-54-written`](../../conformance/flows/je/je-54-written), with the run that the case names. [`conformance/refs/je-54.yaml`](../../conformance/refs/je-54.yaml) restates each case as an expression and the value it produced, and windmill-lite's test of the rule runs those.
+*Setup for all cases:* as for [JE-53](#je-53); every case but JE-54/i is recorded in [`flows/je/je-54-written`](../../conformance/flows/je/je-54-written), with the run that the case names. [`conformance/refs/je-54.yaml`](../../conformance/refs/je-54.yaml) restates each case as an expression and the value it produced, and windmill-lite's test of the rule runs those.
 
 - **JE-54/a** · oracle-observed · the whole reference, quoted
   - **Given:** `x` is `"R"`, `'R'`, `` `R` ``, `{db: "R"}`, `["R"] && results.a`, `({"R": 1}) && results.a`, and the same for `$var:` and `$jsonvar:` references.

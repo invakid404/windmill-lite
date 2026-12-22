@@ -302,21 +302,21 @@ cases:
     flow_input: "{\"p\": \"f/wl_refs/r\"}"
     refuses: "$res:f/wl_refs/r"
   - name: first-in-text-order
-    spec: JE-53/j
+    spec: JE-53/s
     provenance: policy
     note: "Of several refused strings in one value, the first in the order of the value's text is named."
     expr: "results.a"
     produced: "[\"$var:f/wl_refs/v\", \"$res:f/wl_refs/r\"]"
     refuses: "$var:f/wl_refs/v"
   - name: escaped-dollar-in-value
-    spec: JE-53/c
+    spec: JE-53/s
     provenance: policy
     note: "The value's JSON text escapes the dollar sign; the string it holds is the reference."
     expr: "results.a"
     produced: "\"\\u0024res:f/wl_refs/r\""
     refuses: "$res:f/wl_refs/r"
   - name: written-and-refused
-    spec: JE-53/c
+    spec: JE-53/s
     provenance: policy
     note: "Each string is tested on its own: a written one does not cover another."
     expr: "[results.a, \"$var:f/wl_refs/v\"]"

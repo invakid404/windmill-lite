@@ -12,7 +12,7 @@ defined in the [index](README.md#legend).
 
 **ID prefixes in this file:** `JE-` (flow expression evaluation); `JE-Vn` findings come from the independent check of the draft. Each `JE-Vn` finding is placed directly after the finding it extends. `JE-4` is withdrawn.
 
-**Cases:** a finding's **Conformance** line links its cases in [conformance.md](conformance.md#expressions). The [oracle](../glossary.md#oracle) has recorded 214 of this area's 230 cases, and each recorded case names its recording. The 25 recorded cases of [JE-53](#je-53) and [JE-54](#je-54) are of CE `v1.917.0`, since the pin does not have their rule. [JE-54/i](conformance.md#je-54) is a policy case, and the other 15 are source-derived:
+**Cases:** a finding's **Conformance** line links its cases in [conformance.md](conformance.md#expressions). The [oracle](../glossary.md#oracle) has recorded 214 of this area's 231 cases, and each recorded case names its recording. The 25 recorded cases of [JE-53](#je-53) and [JE-54](#je-54) are of CE `v1.917.0`, since the pin does not have their rule. [JE-53/s](conformance.md#je-53) and [JE-54/i](conformance.md#je-54) are policy cases, and the other 15 are source-derived:
 
 - [JE-16/c](conformance.md#je-16) and [JE-V5/a](conformance.md#je-v5) are evaluator- or host-level cases that no flow run can observe: a raw `-0` that no flow input can carry, and a count of the reads. windmill-lite checks the raw negative-zero case against its own evaluator instead (`internal/expr/testdata/pipeline/je-16.json`);
 - [JE-19/e](conformance.md#je-19) and [JE-19/f](conformance.md#je-19) need a restarted run, which is `EE`: the CE image has no restart;
@@ -1279,6 +1279,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
     - `$WM_<NAME>`: ``read the `WM_<NAME>` environment variable in the script.``;
     - `$encrypted:`: `pass the original value through unchanged.`
   - **Several references.** With several bad inputs, one is named, and which one varies, as with [JE-23](#je-23)'s order.
+  - **windmill-lite's choice** ([JE-53/s](conformance.md#je-53)), not observed: within one value, the first refused string in the value's text is named. The rule runs right after evaluation, before the iterator's array check and the storage checks of the arguments ([FX-48](execution.md#fx-48)).
   - **A collapsed loop body** ([JE-36](#je-36)) gives the text the prefix `could not transform input using an expr: ` and names the loop's id, as a failed transform there does.
   - **A refused iterator** fails as a throwing iterator does ([JE-30](#je-30), [JE-35](#je-35)), with the text ``Step `<loop id>`, iterator: …``. At a later transition the flow fails with the chaining `InternalError`; at the root's first module the loop step fails with `Anyhow` and `Error: <text>` plus a location, and the failure module runs.
 
@@ -1298,7 +1299,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
 | a `whileloopflow` with `skip_failures` whose `stop_after_if` is on the refused step | **the loop never stops**: the condition is never evaluated. At `v1.862.0` the same loop stopped after one iteration. Without `skip_failures` the loop fails at its first iteration |
 
 - **Evidence:** observed on unmodified CE `v1.917.0` images and compared with CE `v1.862.0`. The recordings of the fixtures `conformance/flows/je/je-53-values`, `je-53-inputs`, `je-53-sites`, `je-53-handling` and `je-53-sealed` (session `windmill_1917`, [OR-1](oracle.md#or-1)) hold every case but [JE-53/q](conformance.md#je-53), which a measurement observed: canceled after 12 s, the loop had run five iterations. Release notes of Windmill `v1.901.0`.
-- **Conformance:** [JE-53/a–r](conformance.md#je-53)
+- **Conformance:** [JE-53/a–s](conformance.md#je-53)
 
 <a id="je-54"></a>
 ### JE-54 · When a reference counts as written in the expression

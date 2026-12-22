@@ -2831,14 +2831,20 @@ interface); `WA-Vn` findings come from the independent check of the draft.
   a run's scope is not enough for the references in its arguments. Each
   `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_` reference in a
   dispatched job's arguments resolves with the caller's own access.
-  - A token with no scope list, and the admin's session that was
-    measured, resolve them as at the pin.
-  - A token scoped `jobs:run`, alone or with `jobs:read` or
-    `resources:read` alone, gets each reference **replaced by a text**,
-    such as `The following resource reference was not resolved: f/app/db`
+  - Two callers with full access were measured, and resolve them as at
+    the pin: the admin's login session, and a token scoped `jobs:run`,
+    `jobs:read`, `resources:read` and `variables:read`. No token without a
+    scope list was measured with a job: the one minted, for a limited
+    user, got 401 before any job ran.
+  - A token scoped `jobs:run`, alone or with `jobs:read`, gets each
+    reference **replaced by a text**, such as
+    `The following resource reference was not resolved: f/app/db`
     (`variable` for `$var:`, `$jsonvar:` and `$WM_`,
     `The following encrypted value was not resolved: …` for
     `$encrypted:`). The job succeeds with that text.
+  - With `resources:read` alone beside `jobs:run`, the one resource
+    measured, `f/app/db`, was replaced too. Its value holds a
+    `$var:` reference, so the replacement may come from that variable.
   - The stored arguments hold the text, but for an argument that is a lone
     `$WM_` reference, such as `$WM_WORKSPACE`: it is stored as an
     `$encrypted:` value, while the script still gets the text.
@@ -2849,6 +2855,8 @@ interface); `WA-Vn` findings come from the independent check of the draft.
     argument that also holds a `$res:`.
   - So a dispatching token needs `resources:read` and `variables:read`
     beside its run scope whenever the arguments can hold references.
+    Whether the two are enough for `$WM_` and `$encrypted:` references
+    was not measured.
   - Evidence: measured with tokens of each scope on CE `v1.862.0` and
     `v1.917.0`; the release notes of `v1.898.0` ("resolve job argument
     references only with the caller's own access").

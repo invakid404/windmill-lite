@@ -388,6 +388,33 @@ func TestRefuseComputedReferencesIterator(t *testing.T) {
 	wantStatus(t, tr, conformance.RunFailure, `{"e":{"name":"Anyhow","message":`+string(first)+`}}`)
 }
 
+// JE-53/s, windmill-lite's choice: the rule runs right after the
+// iterator's evaluation, so an iterator that gives a reference string is
+// refused for its reference, not reported as giving no array. With the
+// rule off the same loop fails for giving no array.
+func TestRefuseComputedReferencesIteratorString(t *testing.T) {
+	const ref = "$res:f/x/y"
+	body := []string{mod("b", "echo", inputs("x", static(`1`)), "")}
+	fields := `"iterator":` + js(`"$" + "res:f/x/y"`) + `,"parallel":false,"skip_failures":false`
+	flows := map[string]string{"f/t/main": flowOf(mod("a", "echo", "", ""), loopOf("l", body, fields, ""))}
+	refused, _ := json.Marshal((&refusedRef{step: "l", site: "iterator", ref: ref}).Error())
+	for _, on := range []bool{true, false} {
+		s := &scripts{}
+		tr, err := openRefs(t, flows, s, on).Run(context.Background(), RunRequest{Path: "f/t/main", Args: jsonval.FromProducer([]byte(`{}`)), Seed: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := string(tr.Result.Producer())
+		want := "Expected an array value in the iterator expression"
+		if on {
+			want = string(refused[1 : len(refused)-1])
+		}
+		if tr.Status != conformance.RunFailure || !strings.Contains(result, want) || !slices.Equal(s.calls(), []string{"m:a"}) {
+			t.Errorf("on %t: status %s, calls %v, result %.300s; want %q", on, tr.Status, s.calls(), result, want)
+		}
+	}
+}
+
 // JE-53/m: a retry of a refused step runs its script with the arguments
 // it stored, {}, as for a transform that throws (JE-V2).
 func TestRefuseComputedReferencesRetry(t *testing.T) {
