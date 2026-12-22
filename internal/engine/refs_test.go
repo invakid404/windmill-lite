@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -784,9 +785,9 @@ func writtenIn(text, ref string) bool {
 // reference differs from writtenIn's.
 func sameAsWrittenIn(t testing.TB, text string, refs []string) {
 	t.Helper()
-	written, live := writtenRefs(text, refs, &refsPace{ctx: context.Background()})
-	if !live {
-		t.Fatal("writtenRefs stopped with a live context")
+	written, err := writtenRefs(text, refs, &refsPace{ctx: context.Background()})
+	if err != nil {
+		t.Fatal(err)
 	}
 	for i, ref := range refs {
 		if want := writtenIn(text, ref); written[i] != want {
@@ -877,25 +878,8 @@ func TestRefuseComputedReferencesHonoursContext(t *testing.T) {
 // instrumentation slows this run about sevenfold, the deadline is 1 s,
 // which the quadratic search still misses several times over.
 func TestRefuseComputedReferencesManyWritten(t *testing.T) {
-	deadline := 100 * time.Millisecond
-	if racebuild.Enabled {
-		deadline = time.Second
-	}
 	text, _ := writtenLiterals(16000)
-	flows := map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(text)), ""))}
-	for _, on := range []bool{false, true} {
-		s := &scripts{}
-		e := openRefs(t, flows, s, on)
-		ctx, cancel := context.WithTimeout(context.Background(), deadline)
-		tr, err := e.Run(ctx, RunRequest{Path: "f/t/main", Args: jsonval.FromProducer([]byte(`{}`)), Seed: 1})
-		cancel()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tr.Status != conformance.RunSuccess || !slices.Equal(s.calls(), []string{"m:b"}) {
-			t.Fatalf("on %t: status %s, calls %v", on, tr.Status, s.calls())
-		}
-	}
+	runWithin(t, map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(text)), ""))})
 }
 
 // BenchmarkRefusedReferenceWritten: the rule on a value of n distinct
@@ -916,19 +900,19 @@ func BenchmarkRefusedReferenceWritten(b *testing.B) {
 }
 
 // clusteredLong is an array expression of n distinct $WM_ references,
-// each written between two q quotes, followed by a comment of 4 MiB of
-// letters that no search needs to read.
-func clusteredLong(n int, q string) string {
+// each written between two q quotes, followed by a comment of tail bytes
+// of letters that no search needs to read.
+func clusteredLong(n int, q string, tail int) string {
 	refs := make([]string, n)
 	for i := range refs {
 		refs[i] = fmt.Sprintf(`%s$WM_%08d%s`, q, i, q)
 	}
 	rnd := rand.New(rand.NewPCG(250, 0))
-	tail := make([]byte, 4<<20)
-	for i := range tail {
-		tail[i] = byte('a' + rnd.IntN(26))
+	letters := make([]byte, tail)
+	for i := range letters {
+		letters[i] = byte('a' + rnd.IntN(26))
 	}
-	return "[" + strings.Join(refs, ",") + "] /* " + string(tail) + " */"
+	return "[" + strings.Join(refs, ",") + "] /* " + string(letters) + " */"
 }
 
 // nearMatches is the expression of a single reference of 16 n bytes, made
@@ -945,6 +929,8 @@ func nearMatches(n int) string {
 // runWithin runs f/t/main, a one-step echo flow, with the rule off and
 // on, and fails unless each run succeeds inside a deadline of 100 ms (1 s
 // under -race, whose instrumentation slows these runs about sevenfold).
+// Each run starts after a garbage collection, so that it does not pay for
+// the large values of the tests before it.
 func runWithin(t *testing.T, flows map[string]string) {
 	t.Helper()
 	deadline := 100 * time.Millisecond
@@ -954,6 +940,7 @@ func runWithin(t *testing.T, flows map[string]string) {
 	for _, on := range []bool{false, true} {
 		s := &scripts{}
 		e := openRefs(t, flows, s, on)
+		runtime.GC()
 		ctx, cancel := context.WithTimeout(context.Background(), deadline)
 		tr, err := e.Run(ctx, RunRequest{Path: "f/t/main", Args: jsonval.FromProducer([]byte(`{}`)), Seed: 1})
 		cancel()
@@ -966,24 +953,26 @@ func runWithin(t *testing.T, flows map[string]string) {
 	}
 }
 
-// A step whose 4 MiB expression writes its references near its start, in
-// any of the three quotes, finishes inside its deadline with the rule on,
-// as it does without the rule. The rule stops reading the expression once
-// every reference is found: 4 MiB would take at least 64 checks of the
-// context, and it makes no more than eight.
+// The rule stops reading a 4 MiB expression that writes its references
+// near its start, in any of the three quotes, once every reference is
+// found: 4 MiB would take at least 64 checks of the context, and it makes
+// no more than eight. A step whose 1 MiB expression does so finishes
+// inside its deadline with the rule on, as it does without the rule; the
+// engine alone takes about 45 ms on 4 MiB, too near the deadline on a
+// busy host.
 func TestRefuseComputedReferencesClusteredLong(t *testing.T) {
 	for _, q := range []string{`"`, `'`, "`"} {
 		for _, n := range []int{9, 256} {
 			_, produced := writtenLiterals(n)
 			ctx := &errCounter{Context: context.Background()}
-			if ref, ok, err := refusedReferenceIn(ctx, clusteredLong(n, q), []byte(produced), []byte(`{}`)); ok || err != nil {
+			if ref, ok, err := refusedReferenceIn(ctx, clusteredLong(n, q, 4<<20), []byte(produced), []byte(`{}`)); ok || err != nil {
 				t.Fatalf("%s, %d: %q, %t, %v", q, n, ref, ok, err)
 			}
 			if ctx.n > 8 {
 				t.Errorf("%s, %d references: %d checks of the context", q, n, ctx.n)
 			}
 		}
-		runWithin(t, map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(clusteredLong(9, q))), ""))})
+		runWithin(t, map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(clusteredLong(9, q, 1<<20))), ""))})
 	}
 }
 
@@ -1169,5 +1158,130 @@ func TestRefsPace(t *testing.T) {
 	}
 	if want := []int{0, 1, 4, 10}; !slices.Equal(at, want) {
 		t.Fatalf("read at %v, want %v", at, want)
+	}
+}
+
+// A batch of short references that the expression is too short to write
+// and that the flow input allows: the rule checks the context every 256 of
+// them in each of its steps over the batch (finding the covers, answering
+// for them, comparing them with the flow input), not only while it reads
+// the value. Reading the value alone makes 16 checks.
+func TestRefuseComputedReferencesBatchPolling(t *testing.T) {
+	produced := "[" + strings.Repeat(`"$WM_WORKSPACE",`, 4095) + `"$WM_WORKSPACE"]`
+	ctx := &errCounter{Context: context.Background()}
+	if ref, ok, err := refusedReferenceIn(ctx, "results.a", []byte(produced), []byte(`{"x":"$WM_WORKSPACE"}`)); ok || err != nil {
+		t.Fatalf("%q, %t, %v", ref, ok, err)
+	}
+	if want := 4 * 4096 / refsCheckEvery; ctx.n < want {
+		t.Fatalf("%d checks of the context, want at least %d", ctx.n, want)
+	}
+}
+
+// walkJSON reports its progress at least every refsCheckBytes bytes and up
+// to the end, through a run of closing brackets as through any other: the
+// longest gap between two reports, or after the last, is measured.
+func TestWalkJSONLongestGap(t *testing.T) {
+	const depth = 1 << 20
+	for _, text := range []string{
+		strings.Repeat("[", depth) + "0" + strings.Repeat("]", depth),
+		strings.Repeat(`{"k":`, depth/4) + "0" + strings.Repeat("}", depth/4),
+	} {
+		last, gap := 0, 0
+		if !walkJSON([]byte(text), nil, func(i int) bool {
+			gap, last = max(gap, i-last), i
+			return true
+		}) {
+			t.Fatalf("%.8s…: not one value", text)
+		}
+		if gap = max(gap, len(text)-last); gap > refsCheckBytes+1 {
+			t.Errorf("%.8s… of %d bytes: a gap of %d bytes between reports", text, len(text), gap)
+		}
+	}
+}
+
+// A long chain of failure links is followed within the run's context: a
+// mismatch after a cover of 131,072 repeats of $WM_a' follows a failure
+// link for each, and with a done context the step stops at the check that
+// its first 64 Ki links reach.
+func TestQuoteTrieChainPolling(t *testing.T) {
+	base := strings.Repeat(`$WM_a'`, 1<<17)
+	text := "'" + base + "X"
+	tr, _, _, err := newQuoteTrie(text, []string{base + "Y", "$WM_a"}, &refsPace{ctx: context.Background()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := int32(0)
+	for i := range len(base) {
+		if u = tr.child(u, base[i]); u < 0 {
+			t.Fatalf("no node at byte %d", i)
+		}
+	}
+	tr.pace = &refsPace{ctx: context.Background()}
+	if _, ok := tr.step(u, 'X', base[len(base)-1]); !ok {
+		t.Fatal("the step stopped with a live context")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tr.pace = &refsPace{ctx: ctx}
+	if _, ok := tr.step(u, 'X', base[len(base)-1]); ok {
+		t.Fatal("the step followed every failure link with a done context")
+	}
+}
+
+// A value whose covers need more nodes than the trie can number fails the
+// rule with errRefsTooLarge, whether its last cover adds a new chain or
+// branches from a node already there; it never passes a reference
+// unanswered. The limit is lowered here: on a host, it is 2^31-1 nodes.
+func TestRefuseComputedReferencesTooLarge(t *testing.T) {
+	defer func(n int) { refsMaxNodes = n }(refsMaxNodes)
+	long := "$WM_" + strings.Repeat("a", 50)
+	branch := "$WM_" + strings.Repeat("a", 49) + "b"
+	text := fmt.Sprintf("[%q, %q]", long, branch)
+	for _, c := range []struct {
+		max  int
+		refs []string
+	}{{len(long), []string{long}}, {len(long) + 1, []string{long, branch}}} {
+		refsMaxNodes = c.max
+		produced, _ := json.Marshal(c.refs)
+		if ref, ok, err := refusedReferenceIn(context.Background(), text, produced, []byte(`{}`)); ok || err != errRefsTooLarge {
+			t.Errorf("%d nodes at most, %d references: %q, %t, %v", c.max, len(c.refs), ref, ok, err)
+		}
+		refsMaxNodes = c.max + 1
+		if ref, ok, err := refusedReferenceIn(context.Background(), text, produced, []byte(`{}`)); ok || err != nil {
+			t.Errorf("%d nodes at most, %d references: %q, %t, %v", c.max+1, len(c.refs), ref, ok, err)
+		}
+	}
+	// In a run, the step fails before its script starts.
+	refsMaxNodes = len(long)
+	s := &scripts{}
+	tr := runIt(t, openRefs(t, map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(fmt.Sprintf("[%q]", long))), ""))}, s, true), `{}`, nil)
+	if tr.Status != conformance.RunFailure || len(s.calls()) > 0 || !strings.Contains(string(tr.Result.Producer()), errRefsTooLarge.Error()) {
+		t.Fatalf("status %s, calls %v, result %.300s", tr.Status, s.calls(), tr.Result.Producer())
+	}
+}
+
+// Marking follows a chain of failure links within the run's context: on a
+// chain of 131,072 unmarked nodes, with a done context, it stops at the
+// check that its first 64 Ki nodes reach, and with a live one it marks
+// them all.
+func TestQuoteTrieMarkPolling(t *testing.T) {
+	chain := func() *quoteTrie {
+		tr := &quoteTrie{nodes: make([]acNode, 1<<17+1)}
+		for i := range tr.nodes {
+			tr.nodes[i] = acNode{kid: -1, sib: -1, fail: int32(max(i-1, 0)), end: true}
+		}
+		return tr
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tr := chain()
+	tr.pace = &refsPace{ctx: ctx}
+	if found, ok := tr.mark(1 << 17); ok || found > refsCheckBytes {
+		t.Fatalf("a done context: %d marked, %t", found, ok)
+	}
+	tr = chain()
+	tr.pace = &refsPace{ctx: context.Background()}
+	if found, ok := tr.mark(1 << 17); !ok || found != 1<<17 {
+		t.Fatalf("a live context: %d marked, %t", found, ok)
 	}
 }

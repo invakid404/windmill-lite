@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -37,37 +39,47 @@ func referenceMarker(s string) string {
 	return ""
 }
 
-// coversOf returns the strings that cover ref, a reference that an
-// expression produced, when a quote precedes them in the expression's text
-// ([JE-54]): a quote, ', " or a backtick, immediately followed by the
+// coverOf returns the shortest string that covers ref, a reference that
+// an expression produced, when a quote precedes it in the expression's
+// text ([JE-54]). A quote, ', " or a backtick, immediately followed by the
 // whole reference covers it, wherever the quote stands, in a string, a
 // template literal's head or a comment. For $res:, $var: and $jsonvar:, a
 // quote followed by the marker and the path's first two segments with
 // their slashes, such as "$res:f/folder/", covers every reference of that
-// marker below them. $encrypted: and $WM_ references are covered only
-// whole. Every cover starts with the marker's dollar sign.
+// marker below them; it is a prefix of each, so it is written wherever one
+// of them is, and it is the cover returned. $encrypted: and $WM_
+// references are covered only whole. Every cover starts with the marker's
+// dollar sign.
 //
 // [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
-func coversOf(ref string) []string {
-	covers := []string{ref}
+func coverOf(ref string) string {
 	switch m := referenceMarker(ref); m {
 	case "$res:", "$var:", "$jsonvar:":
 		path := ref[len(m):]
 		if i := strings.IndexByte(path, '/'); i >= 0 {
 			if j := strings.IndexByte(path[i+1:], '/'); j >= 0 {
-				covers = append(covers, m+path[:i+1+j+1])
+				return m + path[:i+1+j+1]
 			}
 		}
 	}
-	return covers
+	return ref
 }
 
 func isQuote(b byte) bool { return b == '"' || b == '\'' || b == '`' }
 
+// refsMaxNodes is the most nodes that writtenRefs's trie may hold: its
+// node numbers are int32. A variable, so that a test can lower it.
+var refsMaxNodes = math.MaxInt32
+
+// errRefsTooLarge is the rule's error for a value whose references need
+// more than refsMaxNodes nodes: the rule cannot tell whether they are
+// written, so it refuses to let the step run rather than pass them.
+var errRefsTooLarge = errors.New("the computed value holds too many reference bytes for the reference rule to check")
+
 // writtenRefs reports, for each of refs, whether the expression text
-// covers it: whether text holds a quote immediately followed by one of its
-// covers (coversOf). It reads the text once, with an Aho-Corasick automaton
-// over the covers whose matches must start right after a quote.
+// covers it: whether text holds a quote immediately followed by its cover
+// (coverOf). It reads the text once, with an Aho-Corasick automaton over
+// the covers whose matches must start right after a quote.
 //
 // The automaton's states are the nodes of a trie of the covers, a node
 // standing for the bytes on its path. After each byte of the text, the
@@ -87,54 +99,133 @@ func isQuote(b byte) bool { return b == '"' || b == '\'' || b == '`' }
 // most one; marking stops at a node already marked, so it visits each node
 // once. A node finds a child in its list of at most acWide children, or in
 // a map past them. A cover longer than the text, less its quote, cannot
-// match and is left out. The pass stops once every cover is found. pace
-// is charged one byte for each byte of a cover inserted, after the cover,
-// each node linked and each byte of the text read; live is false once the run has ended.
-// The trie has a node for each byte of the covers at most, of 16 bytes
-// and 4 more in the queue of the failure links; the children of a node
-// with more than acWide take a map entry each as well.
-func writtenRefs(text string, refs []string, pace *refsPace) (written []bool, live bool) {
-	// covers holds each reference's covers, and size their bytes, which
-	// bound the trie's nodes.
-	covers := make([][]string, len(refs))
+// match and is left out. The pass stops once every cover is found.
+//
+// pace is charged for all of it: a string and its bytes for each
+// reference whose cover is found, a string for each answered, a byte for
+// each byte of the text read, and a unit for each byte of a cover
+// inserted, each node linked and each failure link or marked node
+// followed, refsCheckUnits units at a time, so that no chain of failure
+// links runs far past a check. The trie has a node for each byte of the covers at
+// most, of 16 bytes and 4 more in the queue of the failure links; the
+// children of a node with more than acWide take a map entry each as well.
+// err is the context's cause once the run has ended, or errRefsTooLarge.
+func writtenRefs(text string, refs []string, pace *refsPace) (written []bool, err error) {
+	t, ends, remaining, err := newQuoteTrie(text, refs, pace)
+	if err != nil {
+		return nil, err
+	}
+	stop := func() ([]bool, error) { return nil, pace.err }
+	// The pass. In the root state only a dollar sign after a quote leads
+	// anywhere, so the pass skips to the next dollar sign, refsCheckBytes
+	// at most at a time.
+	state, read, j := int32(0), 0, 0
+	for ; j < len(text) && remaining > 0; j++ {
+		if j-read >= refsCheckBytes {
+			if !pace.read(j-read, 0) {
+				return stop()
+			}
+			read = j
+		}
+		ok := true
+		if state == 0 {
+			k := strings.IndexByte(text[j:min(len(text), read+refsCheckBytes)], '$')
+			if k < 0 {
+				j = min(len(text), read+refsCheckBytes) - 1
+				continue
+			}
+			if j += k; j == 0 || !isQuote(text[j-1]) {
+				continue
+			}
+			state, ok = t.step(0, '$', text[j-1])
+		} else {
+			state, ok = t.step(state, text[j], text[j-1])
+		}
+		if !ok {
+			return stop()
+		}
+		found, ok := t.mark(state)
+		if !ok {
+			return stop()
+		}
+		remaining -= found
+	}
+	if !t.flush() || !pace.read(min(j, len(text))-read, 0) {
+		return stop()
+	}
+	written = make([]bool, len(refs))
+	for i, u := range ends {
+		if !pace.read(0, 1) {
+			return stop()
+		}
+		written[i] = u >= 0 && t.nodes[u].seen
+	}
+	return written, nil
+}
+
+// newQuoteTrie builds writtenRefs's automaton for the covers of refs
+// that are shorter than text: the trie and its failure links. ends holds
+// each reference's cover node, -1 for none, and remaining counts the
+// distinct cover nodes.
+func newQuoteTrie(text string, refs []string, pace *refsPace) (t *quoteTrie, ends []int32, remaining int, err error) {
+	stop := func() (*quoteTrie, []int32, int, error) {
+		if pace.err != nil {
+			return nil, nil, 0, pace.err
+		}
+		return nil, nil, 0, errRefsTooLarge
+	}
+	// covers holds each reference's cover, "" for one at least as long as
+	// the text, and size their bytes: the nodes reserved, up to 1 Mi,
+	// since shared prefixes and repeated covers need fewer.
+	covers := make([]string, len(refs))
 	size := 1
 	for i, ref := range refs {
-		for _, c := range coversOf(ref) {
-			if len(c) < len(text) {
-				covers[i] = append(covers[i], c)
-				size += len(c)
-			}
+		if !pace.read(len(ref), 1) {
+			return stop()
+		}
+		if c := coverOf(ref); len(c) < len(text) {
+			covers[i] = c
+			size += len(c)
 		}
 	}
-	t := quoteTrie{nodes: make([]acNode, 1, size)}
+	t = &quoteTrie{nodes: make([]acNode, 1, max(1, min(size, 1<<20))), pace: pace}
 	t.nodes[0] = acNode{kid: -1, sib: -1}
-	// ends holds each reference's cover nodes, -1 for none.
-	ends := make([][2]int32, len(refs))
-	remaining := 0
-	for i := range refs {
-		ends[i] = [2]int32{-1, -1}
-		for k, c := range covers[i] {
-			u, j := int32(0), 0
-			// Follow the trie while it holds c, then add the rest as a
-			// chain of new nodes.
-			for ; j < len(c) && t.nodes[u].kid >= 0; j++ {
-				u = t.add(u, c[j])
-			}
-			for ; j < len(c); j++ {
-				v := int32(len(t.nodes))
-				t.nodes = append(t.nodes, acNode{kid: -1, sib: -1, b: c[j]})
-				t.nodes[u].kid = v
-				u = v
-			}
-			if !pace.read(len(c), 0) {
-				return nil, false
-			}
-			if !t.nodes[u].end {
-				t.nodes[u].end = true
-				remaining++
-			}
-			ends[i][k] = u
+	ends = make([]int32, len(refs))
+	for i, c := range covers {
+		ends[i] = -1
+		if c == "" {
+			continue
 		}
+		if !pace.read(0, 1) {
+			return stop()
+		}
+		u, j := int32(0), 0
+		// Follow the trie while it holds c, then add the rest as a chain of
+		// new nodes.
+		for ; j < len(c) && t.nodes[u].kid >= 0; j++ {
+			if !t.charge() {
+				return stop()
+			}
+			v, ok := t.add(u, c[j])
+			if !ok {
+				return stop()
+			}
+			u = v
+		}
+		for ; j < len(c); j++ {
+			if !t.charge() || len(t.nodes) >= refsMaxNodes {
+				return stop()
+			}
+			v := int32(len(t.nodes))
+			t.nodes = append(t.nodes, acNode{kid: -1, sib: -1, b: c[j]})
+			t.nodes[u].kid = v
+			u = v
+		}
+		if !t.nodes[u].end {
+			t.nodes[u].end = true
+			remaining++
+		}
+		ends[i] = u
 	}
 	// Failure links, in breadth-first order: the root's child, the
 	// dollar sign, fails to the root.
@@ -145,54 +236,21 @@ func writtenRefs(text string, refs []string, pace *refsPace) (written []bool, li
 	for q := 0; q < len(queue); q++ {
 		u := queue[q]
 		for v := t.nodes[u].kid; v >= 0; v = t.nodes[v].sib {
-			if !pace.read(1, 0) {
-				return nil, false
+			if !t.charge() {
+				return stop()
 			}
-			t.nodes[v].fail = t.step(t.nodes[u].fail, t.nodes[v].b, t.nodes[u].b)
+			f, ok := t.step(t.nodes[u].fail, t.nodes[v].b, t.nodes[u].b)
+			if !ok {
+				return stop()
+			}
+			t.nodes[v].fail = f
 			queue = append(queue, v)
 		}
 	}
-	// The pass. In the root state only a dollar sign after a quote leads
-	// anywhere, so the pass skips to the next dollar sign, refsCheckBytes
-	// at most at a time.
-	state, read, j := int32(0), 0, 0
-	for ; j < len(text) && remaining > 0; j++ {
-		if j-read >= refsCheckBytes {
-			if !pace.read(j-read, 0) {
-				return nil, false
-			}
-			read = j
-		}
-		if state == 0 {
-			k := strings.IndexByte(text[j:min(len(text), read+refsCheckBytes)], '$')
-			if k < 0 {
-				j = min(len(text), read+refsCheckBytes) - 1
-				continue
-			}
-			if j += k; j == 0 || !isQuote(text[j-1]) {
-				continue
-			}
-			state = t.step(0, '$', text[j-1])
-		} else {
-			state = t.step(state, text[j], text[j-1])
-		}
-		for v := state; v != 0 && !t.nodes[v].seen; v = t.nodes[v].fail {
-			t.nodes[v].seen = true
-			if t.nodes[v].end {
-				remaining--
-			}
-		}
+	if !t.flush() {
+		return stop()
 	}
-	if !pace.read(min(j, len(text))-read, 0) {
-		return nil, false
-	}
-	written = make([]bool, len(refs))
-	for i, e := range ends {
-		for _, u := range e {
-			written[i] = written[i] || u >= 0 && t.nodes[u].seen
-		}
-	}
-	return written, true
+	return t, ends, remaining, nil
 }
 
 // acNode is a node of a quoteTrie.
@@ -214,6 +272,31 @@ const acWide = 16
 type quoteTrie struct {
 	nodes []acNode
 	wide  map[uint64]int32
+	// pace is charged for the trie's work, which work counts in units of a
+	// byte inserted, a node linked, a failure link followed or a node
+	// marked, refsCheckUnits at a time.
+	pace *refsPace
+	work int
+}
+
+// refsCheckUnits is how many units of work a quoteTrie counts before it
+// charges its pace.
+const refsCheckUnits = 1 << 10
+
+// charge counts one unit of work and reports whether the run is still
+// live, charging the pace every refsCheckUnits units.
+func (t *quoteTrie) charge() bool {
+	if t.work++; t.work < refsCheckUnits {
+		return true
+	}
+	return t.flush()
+}
+
+// flush charges the pace with the work counted so far.
+func (t *quoteTrie) flush() bool {
+	n := t.work
+	t.work = 0
+	return t.pace.read(n, 0)
 }
 
 // child returns u's child on b, or -1.
@@ -232,17 +315,21 @@ func (t *quoteTrie) child(u int32, b byte) int32 {
 	return -1
 }
 
-// add returns u's child on b, adding it when there is none.
-func (t *quoteTrie) add(u int32, b byte) int32 {
+// add returns u's child on b, adding it when there is none; ok is false
+// when the trie already holds refsMaxNodes nodes.
+func (t *quoteTrie) add(u int32, b byte) (v int32, ok bool) {
 	if v := t.child(u, b); v >= 0 {
-		return v
+		return v, true
 	}
-	v := int32(len(t.nodes))
+	if len(t.nodes) >= refsMaxNodes {
+		return -1, false
+	}
+	v = int32(len(t.nodes))
 	t.nodes = append(t.nodes, acNode{kid: -1, sib: t.nodes[u].kid, b: b})
 	t.nodes[u].kid = v
 	if t.nodes[u].wide {
 		t.wide[uint64(u)<<8|uint64(b)] = v
-		return v
+		return v, true
 	}
 	n := 0
 	for k := t.nodes[u].kid; k >= 0; k = t.nodes[k].sib {
@@ -257,25 +344,46 @@ func (t *quoteTrie) add(u int32, b byte) int32 {
 			t.wide[uint64(u)<<8|uint64(t.nodes[k].b)] = k
 		}
 	}
-	return v
+	return v, true
+}
+
+// mark marks state and the nodes of its chain of failure links that are
+// not marked yet, stopping at the first that is, whose chain is marked
+// already. It returns how many of them end a cover, and charges pace a
+// unit of work for each node marked; ok is false once the run has ended.
+func (t *quoteTrie) mark(state int32) (found int, ok bool) {
+	for v := state; v != 0 && !t.nodes[v].seen; v = t.nodes[v].fail {
+		if !t.charge() {
+			return found, false
+		}
+		t.nodes[v].seen = true
+		if t.nodes[v].end {
+			found++
+		}
+	}
+	return found, true
 }
 
 // step returns the state after state reads b, with prev the byte before b:
 // state's child on b, or its failure link's, and so on; at the root, its
-// child on a dollar sign that follows a quote.
-func (t *quoteTrie) step(state int32, b, prev byte) int32 {
+// child on a dollar sign that follows a quote. It counts a unit of work for
+// each failure link it follows; ok is false once the run has ended.
+func (t *quoteTrie) step(state int32, b, prev byte) (next int32, ok bool) {
 	for state != 0 {
 		if v := t.child(state, b); v >= 0 {
-			return v
+			return v, true
 		}
 		state = t.nodes[state].fail
+		if !t.charge() {
+			return 0, false
+		}
 	}
 	if b == '$' && isQuote(prev) {
 		if v := t.child(0, '$'); v >= 0 {
-			return v
+			return v, true
 		}
 	}
-	return 0
+	return 0, true
 }
 
 // refusedReference applies the rule to one computed value ([JE-53]): text
@@ -387,12 +495,15 @@ func refusedReferenceIn(ctx context.Context, text string, produced, input []byte
 	if pace.err != nil || len(refs) == 0 {
 		return "", false, pace.err
 	}
-	written, live := writtenRefs(text, refs, &pace)
-	if !live {
-		return "", false, pace.err
+	written, err := writtenRefs(text, refs, &pace)
+	if err != nil {
+		return "", false, err
 	}
 	var inputs map[string]bool
 	for i, s := range refs {
+		if !pace.read(0, 1) {
+			return "", false, pace.err
+		}
 		if written[i] {
 			continue
 		}
@@ -405,12 +516,15 @@ func refusedReferenceIn(ctx context.Context, text string, produced, input []byte
 				return "", false, pace.err
 			}
 		}
+		if !pace.read(len(s), 0) {
+			return "", false, pace.err
+		}
 		if !inputs[s] {
 			ref, ok = s, true
 			break
 		}
 	}
-	if ok && !oneValueWith(produced, read()) {
+	if ok && (!pace.check() || !oneValueWith(produced, read())) {
 		return "", false, pace.err
 	}
 	return ref, ok, nil
@@ -456,8 +570,9 @@ func scanJSON(text []byte, f func(string) bool) bool {
 
 // walkJSON is scanJSON with read, when it is not nil, called with the
 // count of bytes read so far before each value and after each
-// refsCheckBytes more bytes inside a string, a number or white space; it stops, and reports
-// false, once read returns false. Decoding one string with escapes, after
+// refsCheckBytes more bytes inside a string, a number, white space or a
+// run of closing brackets; it stops, and reports false, once read returns
+// false. Decoding one string with escapes, after
 // it is read, is not interrupted.
 func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 	i := 0
@@ -634,6 +749,9 @@ func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 				return false
 			}
 			if text[i] == open[len(open)-1] {
+				if i >= mark && !poll() {
+					return false
+				}
 				i++
 				open = open[:len(open)-1]
 				continue

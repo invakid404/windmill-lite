@@ -888,20 +888,23 @@ It is off by default, and each run of an engine that has it on lists `D27`.
   levels.
 - **One pass.** After collecting the value's references, `writtenRefs`
   reads the expression once, with an Aho-Corasick automaton over their
-  covers whose matches must start after a quote. Its time is linear in
-  the bytes of the expression and of the covers, whatever they hold, and
-  it stops once every cover is found. Its trie takes about 20 bytes for
-  each byte of the covers.
+  shortest covers whose matches must start after a quote. Its time is
+  linear in the bytes of the expression and of the covers, whatever they
+  hold, and it stops once every cover is found.
+- **Its size.** The trie takes about 20 bytes for each byte of the
+  covers. Past 2^31-1 nodes, which its node numbers cannot hold, the rule
+  fails the transform with its own error rather than pass a reference
+  unanswered.
 - **Within the run.** The rule checks the run's context on entry, every
-  256 strings or 64 KiB that it reads, and on every exit. Once the run
-  has ended it returns the context's cause, as an evaluation does, and
-  drops any refusal, so a run that ends while the rule reads does not
-  start the step.
+  256 strings or 64 KiB of work, and on every exit. The work counted
+  includes each step over the collected references, each failure link and
+  marked node, and each closing bracket. Once the run has ended the rule
+  returns the context's cause and drops any refusal, so the step does not
+  start.
 - **Uninterrupted work.** Some steps finish before the next check: the
   test for a dollar sign, which reads the value at most twice; `json.Valid`,
-  which reads it once; decoding one escaped string; and adding one cover,
-  shorter than the expression, to the trie. Everything else stops within
-  64 KiB or 256 strings.
+  which reads it once; decoding one escaped string; and finding one
+  reference's cover, which reads that reference.
 - **One definition.** `refusedReference` is the rule. `TestReferenceCases`
   runs every case of `conformance/refs/` on it. Each observed case's run
   must hold its expression, and the run's recording on Windmill `v1.917.0`
@@ -2494,8 +2497,9 @@ engine on the real Bun harness in `wltest check`
 | | `TestDispatchedToleratedErrorsMasked`: a tracked dispatched flow that ends successfully with its last module's tolerated failure shows it masked in its record and polls once ended, and so does a nested flow job's record while its run goes on |
 | `refs_test.go` | The reference rule: every case of `conformance/refs/` (`TestReferenceCases`), each refusal's text, and the string walk. With the setting off and on: a step's refusal and its empty stored arguments, written, static and flow-input references that pass, a collapsed body's and an iterator's refusal, the retry with empty arguments, and the while loop that never stops |
 | `refs_test.go`, the edges | The while loop's record when it is canceled. The cache keys of a root flow and a subflow with the rule and without it. A producer text that is not whole JSON, a valid one nested past 10000 levels, and `scanJSON` against `json.Valid`. A sleep on the producing step, and a by-path subflow's exact `flow_env` read |
-| `refs_test.go`, scale | `writtenRefs` answers as the plain search per cover does, on chosen and random cases and in `FuzzWrittenRefs`. Steps that write 16,000 references, nine early in a 4 MiB expression in each quote, or a 256 KiB reference among near matches, finish inside a 100 ms run with the rule on (1 s under `-race`). Four times the near matches take less than ten times as long. `BenchmarkRefusedReferenceWritten` times the rule per reference at 1,000, 4,000 and 16,000 |
-| `refs_test.go`, cancellation | A done context, on entry or as the rule returns, gives its cause and drops a refusal. A run that ends while the rule reads an input or an iterator ends canceled without calling the executor. The pace checks at its bounds. The rule checks the context inside a long string, an escaped one, white space, a long number and the deep fallback, and stops reading an expression whose references are all found |
+| `refs_test.go`, scale | `writtenRefs` answers as the plain search per cover does, on chosen and random cases and in `FuzzWrittenRefs`. Steps that write 16,000 references, nine early in a 1 MiB expression in each quote, or a 256 KiB reference among near matches, finish inside a 100 ms run with the rule on (1 s under `-race`). Four times the near matches take less than ten times as long. `BenchmarkRefusedReferenceWritten` times the rule per reference at 1,000, 4,000 and 16,000 |
+| `refs_test.go`, cancellation | A done context, on entry or as the rule returns, gives its cause and drops a refusal. A run that ends while the rule reads an input or an iterator ends canceled without calling the executor. Past the trie's node limit the rule fails the step |
+| `refs_test.go`, polling | The pace checks at its bounds. The rule checks the context inside long strings, white space, numbers and the deep fallback, and in each of its steps over 4,096 references. The longest gap between `walkJSON`'s reports, and in a long chain of failure links or of marking, stays within the bound. The rule stops reading an expression whose references are all found |
 | `refs_test.go`, allocations | The off setting's allocations, in a build without `-race` only: the race detector's own allocations vary |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
