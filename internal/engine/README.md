@@ -58,6 +58,7 @@ share one vocabulary.
 | `engine.go` | `Engine`, `Config`, `New`, `Run`, `ProvideFunc`, `ErrProviderDeclined`: opening a program, the checks of `New`, each run's registration |
 | `run.go` | A run: the module cursor, the decision list, the failure module, the completion of a flow |
 | `values.go` | The argument pipeline and the stored values of a module |
+| `refs.go` | The opt-in reference rule: which computed strings it refuses, and the refusal's text ([The reference rule](#the-reference-rule)) |
 | `frame.go` | A flow's frame: its results scope, its records, its retry state, its job identity |
 | `loop.go`, `branch.go`, `subflow.go` | For and while loops, branches, subflows by path |
 | `executor.go` | `StepExecutor`, `Invocation`, `StepOutcome`, `Reporter`, `CancelReason`, `SettleKind` |
@@ -858,6 +859,59 @@ design record defines the pipeline. The engine applies it so:
 - **Rewritten arguments.** Arguments that `RewriteArgs` rewrote are
   canonicalised from their bytes. The stored text depends on the bytes
   alone, so the stored arguments are the same either way.
+
+### The reference rule
+
+`Config.RefuseComputedReferences` turns on the reference rule of Windmill
+`v1.901.0` and later ([JE-53](../../docs/semantics/expressions.md#je-53),
+deviation
+[D27](../../docs/design/0001-equivalence-contract.md#d27-the-reference-rule)).
+It is off by default, and each run of an engine that has it on lists `D27`.
+
+- **Where.** After a javascript input transform's evaluation, and after a
+  for loop's iterator's, the engine walks the value's strings, never its
+  keys. The first reference that the expression does not write
+  ([JE-54](../../docs/semantics/expressions.md#je-54), `writtenRefs`) and
+  that is no string of the frame's flow input (`iter` included) is refused.
+  The check comes before an iterator's array check and jsonb's checks of
+  the stored arguments, windmill-lite's choice
+  ([JE-53/s](../../docs/semantics/conformance.md#je-53)).
+- **The refusal** is the error of a failed transform, and everything after
+  it follows. The module's stored arguments are `{}`, a retry runs the
+  script with them, and `continue_on_error`, the failure
+  module, `skip_failures` and `stop_after_if` treat it as any failure. A
+  collapsed loop body's refusal names the loop, and an iterator's is the
+  iterator's error ([JE-53](../../docs/semantics/expressions.md#je-53)).
+- **Only with the rule on.** With the setting off, the engine builds no
+  label and walks no value, and a failed transform's message is the same.
+- **The whole value.** A value is refused only when its producer text is
+  one JSON value as a whole, at any nesting depth; a transform whose text
+  is not ends as any such transform does. `scanJSON` reads the strings and
+  the syntax with a stack of its own, since encoding/json stops at 10000
+  levels.
+- **One pass.** After collecting the value's references, `writtenRefs`
+  reads the expression once, with an Aho-Corasick automaton over their
+  shortest covers whose matches must start after a quote. Its time is
+  linear in the bytes of the expression and of the covers, whatever they
+  hold, and it stops once every cover is found.
+- **Its size.** The trie takes about 20 bytes for each byte of the
+  covers. Past 2^31-1 nodes, which its node numbers cannot hold, the rule
+  fails the transform with its own error rather than pass a reference
+  unanswered.
+- **Within the run.** The rule checks the run's context on entry, every
+  256 strings or 64 KiB of work, and on every exit. The work counted
+  includes each step over the collected references, each failure link and
+  marked node, and each closing bracket. Once the run has ended the rule
+  returns the context's cause and drops any refusal, so the step does not
+  start.
+- **Uninterrupted work.** Some steps finish before the next check: the
+  test for a dollar sign, which reads the value at most twice; `json.Valid`,
+  which reads it once; decoding one escaped string; and finding one
+  reference's cover, which reads that reference.
+- **One definition.** `refusedReference` is the rule. `TestReferenceCases`
+  runs every case of `conformance/refs/` on it. Each observed case's run
+  must hold its expression, and the run's recording on Windmill `v1.917.0`
+  must meet its expect and refuse the case's reference, or none.
 
 ## Expression scopes
 
@@ -1828,7 +1882,9 @@ cache of its platform services (`platform.ResultCache`,
 [FX-40](../../docs/semantics/execution.md#fx-40)). An engine with no
 services keeps one of its own, per engine (`New` makes it), a
 [named deviation](../../docs/design/0001-equivalence-contract.md#5-named-deviations).
-`cache.go` holds the code.
+`cache.go` holds the code. A flow's key has one more field when the
+engine has the reference rule on, so a flow's entries with the rule and
+without it are apart; with the rule off the key is unchanged.
 
 **Which TTL applies:**
 
@@ -2442,6 +2498,12 @@ engine on the real Bun harness in `wltest check`
 | `dispatch_test.go` | The dispatcher: a script root and a flow root as separate runs, a failure's value, the arguments resolved and stored. The script job's identity, alone and with a dispatch's links; the refusals (`TestDispatchRefusesUnstorableArguments`). `Close`, a scheduled start, links that outlive the parent, a script job's own timeout, the records following their root, `flow_user_state()`, and a script root's own `cache_ttl` (`TestRunScriptCache`) |
 | | `TestDispatchedErrorsMasked`: a dispatched script's and flow's failure, and a failed job's record while its flow runs, are masked; a success, and the host's run, are not |
 | | `TestDispatchedToleratedErrorsMasked`: a tracked dispatched flow that ends successfully with its last module's tolerated failure shows it masked in its record and polls once ended, and so does a nested flow job's record while its run goes on |
+| `refs_test.go` | The reference rule: every case of `conformance/refs/` (`TestReferenceCases`), each refusal's text, and the string walk. With the setting off and on: a step's refusal and its empty stored arguments, written, static and flow-input references that pass, a collapsed body's and an iterator's refusal, the retry with empty arguments, and the while loop that never stops |
+| `refs_test.go`, the edges | The while loop's record when it is canceled. The cache keys of a root flow and a subflow with the rule and without it. A producer text that is not whole JSON, a valid one nested past 10000 levels, and `scanJSON` against `json.Valid`. A sleep on the producing step, and a by-path subflow's exact `flow_env` read |
+| `refs_test.go`, scale | `writtenRefs` answers as the plain search per cover does, on chosen and random cases and in `FuzzWrittenRefs`. Steps that write 16,000 references, nine early in a 1 MiB expression in each quote, or a 256 KiB reference among near matches, finish inside a 100 ms run with the rule on (1 s under `-race`). Four times the near matches take less than ten times as long. `BenchmarkRefusedReferenceWritten` times the rule per reference at 1,000, 4,000 and 16,000 |
+| `refs_test.go`, cancellation | A done context, on entry or as the rule returns, gives its cause and drops a refusal. A run that ends while the rule reads an input or an iterator ends canceled without calling the executor. Past the trie's node limit the rule fails the step |
+| `refs_test.go`, polling | The pace checks at its bounds. The rule checks the context inside long strings, white space, numbers and the deep fallback, and in each of its steps over 4,096 references. The longest gap between `walkJSON`'s reports, and in a long chain of failure links or of marking, stays within the bound. The rule stops reading an expression whose references are all found |
+| `refs_test.go`, allocations | The off setting's allocations, in a build without `-race` only: the race detector's own allocations vary |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
 | `flowenv_test.go` | What input transforms store from `flow_env`, with the sealed values unmasked (`TestFlowEnvStoredArguments`): exact reads in both spellings, computed reads, a `$res:` entry, a chained reference, a computed key and the whole object. A subflow's input, a collapsed body, the failure module, a host-provided site and a failed secrecy lookup. A secret entry under the empty key (`TestFlowEnvEmptyKey`), and the texts that read an entry by name (`TestReadsByName`) |

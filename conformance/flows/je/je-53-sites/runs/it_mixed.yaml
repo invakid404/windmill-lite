@@ -1,0 +1,31 @@
+# a:mk(k="mixed") l:for(results.a){ b:echo(x=flow_input.iter.value) }
+# Windmill 1.862.0: ok, [{"got": "ok"}, {"got": {"host": "h1"}}, {"got": "ok2"}], scripts run: 3
+# Windmill 1.917.0: fail, {"error": {"name": "InternalError", "message": "Step `l`, iterator: the expression produce…, scripts run: 0
+spec: [JE-53/l]
+target: f/wl_refs/it_mixed
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "InternalError",
+        "message": "Step `l`, iterator: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "mixed"
+        },
+        "result": [
+          "ok",
+          "$res:f/wl_refs/r",
+          "ok2"
+        ]
+      },
+      "m:l": {
+        "status": "not_run",
+        "ran": false
+      }
+    }
+  }

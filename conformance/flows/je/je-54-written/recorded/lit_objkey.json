@@ -1,0 +1,191 @@
+{
+  "observation": {
+    "status": "success",
+    "result": {
+      "got": {
+        "host": "h1"
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$res:f/wl_refs/r"
+        },
+        "result": {
+          "got": {
+            "host": "h1"
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": {
+          "host": "h1"
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:12:15Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:40171"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 1118,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:12:13.854883Z",
+          "started_at": "2026-12-21T18:12:13.929131Z",
+          "completed_at": "2026-12-21T18:12:14.759157Z",
+          "duration_ms": 830
+        },
+        "m:a": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:12:13.938931Z",
+          "started_at": "2026-12-21T18:12:14.018213Z",
+          "completed_at": "2026-12-21T18:12:14.263163Z",
+          "duration_ms": 192
+        },
+        "m:b": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:12:14.349955Z",
+          "started_at": "2026-12-21T18:12:14.433280Z",
+          "completed_at": "2026-12-21T18:12:14.689929Z",
+          "duration_ms": 209
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "res"
+                }
+              },
+              "path": "f/wl_refs/mk",
+              "type": "script"
+            }
+          },
+          {
+            "id": "b",
+            "value": {
+              "input_transforms": {
+                "x": {
+                  "expr": "({\"$res:f/wl_refs/r\": 1}) && results.a",
+                  "type": "javascript"
+                }
+              },
+              "path": "f/wl_refs/echo",
+              "type": "script"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "path": "f/wl_refs/mk",
+              "type": "script",
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "res"
+                }
+              }
+            }
+          },
+          {
+            "id": "b",
+            "value": {
+              "path": "f/wl_refs/echo",
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "expr": "({\"$res:f/wl_refs/r\": 1}) && results.a",
+                  "type": "javascript"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "res"
+                }
+              },
+              "path": "f/wl_refs/mk"
+            }
+          },
+          {
+            "id": "b",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "type": "javascript",
+                  "expr": "({\"$res:f/wl_refs/r\": 1}) && results.a"
+                }
+              },
+              "path": "f/wl_refs/echo"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

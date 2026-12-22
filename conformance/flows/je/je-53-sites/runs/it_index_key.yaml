@@ -1,0 +1,40 @@
+# l:for(["$res:f/wl_refs/r"]){ b:echo(x=flow_input.iter.index) }
+# Windmill 1.862.0: ok, [{"got": 0}], scripts run: 1
+# Windmill 1.917.0: ok, [{"got": 0}], scripts run: 1
+spec: [JE-53/g]
+target: f/wl_refs/it_index_key
+expect: {
+    "status": "success",
+    "result": [
+      {
+        "got": 0
+      }
+    ],
+    "steps": {
+      "m:l": {
+        "status": "success",
+        "result": [
+          {
+            "got": 0
+          }
+        ]
+      },
+      "m:l/i:0/m:b": {
+        "status": "success",
+        "args": {
+          "x": 0
+        },
+        "result": {
+          "got": 0
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:l/i:0/m:b>",
+        "step": "echo",
+        "x": 0
+      }
+    ]
+  }

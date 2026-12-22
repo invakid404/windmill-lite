@@ -1,0 +1,48 @@
+# a:mk(k="jsonvar") b:echo(x=["$jsonvar:f/wl_refs/"] && results.a)
+# Windmill 1.862.0: ok, {"got": {"a": 1}}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": {"a": 1}}, scripts run: 1
+spec: [JE-54/b]
+target: f/wl_refs/lit_jsonvar_folder
+expect: {
+    "status": "success",
+    "result": {
+      "got": {
+        "a": 1
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "jsonvar"
+        },
+        "result": "$jsonvar:f/wl_refs/j"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$jsonvar:f/wl_refs/j"
+        },
+        "result": {
+          "got": {
+            "a": 1
+          }
+        },
+        "resolved_args": {
+          "x": {
+            "a": 1
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": {
+          "a": 1
+        }
+      }
+    ]
+  }

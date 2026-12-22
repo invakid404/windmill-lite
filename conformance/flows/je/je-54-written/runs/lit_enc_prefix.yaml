@@ -1,0 +1,33 @@
+# a:mk(k="enc") b:echo(x=["$encrypted:ab"] && results.a)
+# Windmill 1.862.0: fail, {"error": {"name": "ExecutionErr", "message": "execution error:\nInternal: Could not decry…, scripts run: 0
+# Windmill 1.917.0: fail, **refused** Step `b`, input `x`, scripts run: 0
+spec: [JE-54/g]
+target: f/wl_refs/lit_enc_prefix
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "Step `b`, input `x`: the expression produced `$encrypted:abcd`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or pass the original value through unchanged."
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "enc"
+        },
+        "result": "$encrypted:abcd"
+      },
+      "m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `b`, input `x`: the expression produced `$encrypted:abcd`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or pass the original value through unchanged."
+          }
+        }
+      }
+    }
+  }

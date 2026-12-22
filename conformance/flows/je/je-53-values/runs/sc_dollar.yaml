@@ -1,0 +1,37 @@
+# a:mk(k="dollar") b:echo(x=results.a)
+# Windmill 1.862.0: ok, {"got": "$"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "$"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/sc_dollar
+expect: {
+    "status": "success",
+    "result": {
+      "got": "$"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "dollar"
+        },
+        "result": "$"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$"
+        },
+        "result": {
+          "got": "$"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "$"
+      }
+    ]
+  }

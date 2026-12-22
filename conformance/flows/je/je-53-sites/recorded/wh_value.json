@@ -1,0 +1,197 @@
+{
+  "observation": {
+    "status": "success",
+    "result": [
+      "$res:f/wl_refs/r",
+      "$res:f/wl_refs/r"
+    ],
+    "steps": {
+      "m:w": {
+        "status": "success",
+        "result": [
+          "$res:f/wl_refs/r",
+          "$res:f/wl_refs/r"
+        ]
+      },
+      "m:w/i:0/m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:w/i:1/m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      }
+    }
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:10:32Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:40171"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 1057,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:10:31.442686Z",
+          "started_at": "2026-12-21T18:10:31.495049Z",
+          "completed_at": "2026-12-21T18:10:32.349671Z",
+          "duration_ms": 855
+        },
+        "m:w/i:0": {
+          "kind": "flownode",
+          "created_at": "2026-12-21T18:10:31.502650Z",
+          "started_at": "2026-12-21T18:10:31.527982Z",
+          "completed_at": "2026-12-21T18:10:31.790738Z",
+          "duration_ms": 263
+        },
+        "m:w/i:0/m:a": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:10:31.540329Z",
+          "started_at": "2026-12-21T18:10:31.579859Z",
+          "completed_at": "2026-12-21T18:10:31.738722Z",
+          "duration_ms": 79
+        },
+        "m:w/i:1": {
+          "kind": "flownode",
+          "created_at": "2026-12-21T18:10:31.830830Z",
+          "started_at": "2026-12-21T18:10:31.890161Z",
+          "completed_at": "2026-12-21T18:10:32.211602Z",
+          "duration_ms": 321
+        },
+        "m:w/i:1/m:a": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:10:31.961666Z",
+          "started_at": "2026-12-21T18:10:31.974846Z",
+          "completed_at": "2026-12-21T18:10:32.155215Z",
+          "duration_ms": 169
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "modules": [
+          {
+            "id": "w",
+            "value": {
+              "modules": [
+                {
+                  "id": "a",
+                  "stop_after_if": {
+                    "expr": "flow_input.iter.index >= 1",
+                    "skip_if_stopped": false
+                  },
+                  "value": {
+                    "input_transforms": {
+                      "k": {
+                        "type": "static",
+                        "value": "res"
+                      }
+                    },
+                    "path": "f/wl_refs/mk",
+                    "type": "script"
+                  }
+                }
+              ],
+              "skip_failures": false,
+              "type": "whileloopflow"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "w",
+            "value": {
+              "type": "whileloopflow",
+              "modules": [
+                {
+                  "id": "a",
+                  "value": {
+                    "path": "f/wl_refs/mk",
+                    "type": "script",
+                    "input_transforms": {
+                      "k": {
+                        "type": "static",
+                        "value": "res"
+                      }
+                    }
+                  },
+                  "stop_after_if": {
+                    "expr": "flow_input.iter.index >= 1",
+                    "skip_if_stopped": false
+                  }
+                }
+              ],
+              "skip_failures": false
+            }
+          }
+        ]
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "w",
+            "value": {
+              "type": "whileloopflow",
+              "modules": [
+                {
+                  "id": "a",
+                  "value": {
+                    "type": "script",
+                    "input_transforms": {
+                      "k": {
+                        "type": "static",
+                        "value": "res"
+                      }
+                    },
+                    "path": "f/wl_refs/mk"
+                  },
+                  "stop_after_if": {
+                    "expr": "flow_input.iter.index >= 1",
+                    "skip_if_stopped": false
+                  }
+                }
+              ],
+              "skip_failures": false
+            }
+          }
+        ]
+      }
+    }
+  }
+}

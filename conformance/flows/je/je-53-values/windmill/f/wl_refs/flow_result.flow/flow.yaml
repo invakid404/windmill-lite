@@ -1,0 +1,25 @@
+{
+ "summary": "flow_result",
+ "value": {
+  "modules": [
+   {
+    "id": "a",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/mk",
+     "input_transforms": {
+      "k": {
+       "type": "static",
+       "value": "res"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

@@ -1,0 +1,387 @@
+# The direct cases of JE-54, read by TestReferenceCases in internal/engine:
+# whether a reference that an expression produced is written in its text
+# (docs/semantics/expressions.md#je-54). Each case is an expression as
+# written, the JSON text it produced, the flow input (an empty object when
+# absent) and whether the rule passes the value or refuses which
+# reference. A case with a run names the flow fixture run that observed
+# it on Windmill 1.917.0, and the test checks that the run's expect
+# agrees; the policy cases are windmill-lite's choices where nothing was
+# observed. Synthetic, written for this repository.
+cases:
+  - name: spell-whole
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole
+    expr: "\"$res:f/wl_refs/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: spell-whole-single
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole_single
+    expr: "'$res:f/wl_refs/r'"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: spell-whole-backtick
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole_backtick
+    expr: "`$res:f/wl_refs/r`"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: spell-whole-in-obj
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole_in_obj
+    expr: "{db: \"$res:f/wl_refs/r\"}"
+    produced: "{\"db\": \"$res:f/wl_refs/r\"}"
+    passes: true
+  - name: unused-literal
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/unused_literal
+    expr: "[\"$res:f/wl_refs/r\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: spell-whole-var
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole_var
+    expr: "\"$var:f/wl_refs/v\""
+    produced: "\"$var:f/wl_refs/v\""
+    passes: true
+  - name: spell-whole-jsonvar
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole_jsonvar
+    expr: "\"$jsonvar:f/wl_refs/j\""
+    produced: "\"$jsonvar:f/wl_refs/j\""
+    passes: true
+  - name: lit-objkey
+    spec: JE-54/a
+    provenance: oracle-observed
+    run: je/je-54-written/lit_objkey
+    expr: "({\"$res:f/wl_refs/r\": 1}) && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: spell-folder-concat
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/spell_folder_concat
+    expr: "\"$res:f/wl_refs/\" + \"r\""
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: tmpl-folder
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/tmpl_folder
+    expr: "`$res:f/wl_refs/${results.a}`"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: tmpl-user
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/tmpl_user
+    expr: "`$res:u/admin/${results.a}`"
+    produced: "\"$res:u/admin/r\""
+    passes: true
+  - name: tmpl-var-folder
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/tmpl_var_folder
+    expr: "`$var:f/wl_refs/${results.a === 'r' ? 'v' : ''}`"
+    produced: "\"$var:f/wl_refs/v\""
+    passes: true
+  - name: unused-folder
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/unused_folder
+    expr: "[\"$res:f/wl_refs/\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: unused-other-same-folder
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/unused_other_same_folder
+    note: "The literal starts with the folder prefix, so it covers every $res: reference in that folder."
+    expr: "[\"$res:f/wl_refs/other\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: lit-jsonvar-folder
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/lit_jsonvar_folder
+    expr: "[\"$jsonvar:f/wl_refs/\"] && results.a"
+    produced: "\"$jsonvar:f/wl_refs/j\""
+    passes: true
+  - name: lit-user
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/lit_user
+    expr: "[\"$res:u/admin/\"] && results.a"
+    produced: "\"$res:u/admin/x\""
+    passes: true
+  - name: lit-stmt
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/lit_stmt
+    expr: "const p = \"$res:f/wl_refs/\"; return p + results.a;"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: lit-other-quote
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/lit_other_quote
+    expr: "['$res:f/wl_refs/'] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: two-refs-one-ok
+    spec: JE-54/b
+    provenance: oracle-observed
+    run: je/je-54-written/two_refs_one_ok
+    note: "Both exceptions at once: results.a[0] equals the flow input's r, and the first literal's folder covers both built $var: references."
+    expr: "[results.a[0], \"$var:f/wl_refs/\" + \"v\", \"$var:\" + \"f/wl_refs/v\"]"
+    produced: "[\"$res:f/wl_refs/r\", \"$var:f/wl_refs/v\", \"$var:f/wl_refs/v\"]"
+    flow_input: "{\"r\": \"$res:f/wl_refs/r\"}"
+    passes: true
+  - name: lit-comment-quoted
+    spec: JE-54/c
+    provenance: oracle-observed
+    run: je/je-54-written/lit_comment_quoted
+    expr: "[results.a][0] /* \"$res:f/wl_refs/r\" */"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: comment
+    spec: JE-54/c
+    provenance: oracle-observed
+    run: je/je-54-written/comment
+    expr: "[results.a][0] /* $res:f/wl_refs/r */"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: escaped-dollar
+    spec: JE-54/d
+    provenance: oracle-observed
+    run: je/je-54-written/escaped_dollar
+    expr: "\"\\u0024res:f/wl_refs/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: lit-regex
+    spec: JE-54/d
+    provenance: oracle-observed
+    run: je/je-54-written/lit_regex
+    expr: "[/\"\\$res:f\\/wl_refs\\/\"/] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: lit-tag-tail
+    spec: JE-54/d
+    provenance: oracle-observed
+    run: je/je-54-written/lit_tag_tail
+    expr: "`${1}$res:f/wl_refs/r` && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: lit-mid
+    spec: JE-54/d
+    provenance: oracle-observed
+    run: je/je-54-written/lit_mid
+    expr: "[\"x $res:f/wl_refs/\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: spell-kind-only
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/spell_kind_only
+    expr: "\"$res:\" + \"f/wl_refs/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: spell-f-only
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/spell_f_only
+    expr: "\"$res:f/\" + \"wl_refs/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: spell-folder-noslash
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/spell_folder_noslash
+    expr: "\"$res:f/wl_refs\" + \"/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: unused-folder-noslash
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/unused_folder_noslash
+    expr: "[\"$res:f/wl_refs\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: spell-folder-partial-name
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/spell_folder_partial_name
+    expr: "\"$res:f/wl_re\" + \"fs/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: spell-split-kind
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/spell_split_kind
+    expr: "\"$re\" + \"s:f/wl_refs/r\""
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: tmpl-kind
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/tmpl_kind
+    expr: "`$res:${results.a}`"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: lit-user-only
+    spec: JE-54/e
+    provenance: oracle-observed
+    run: je/je-54-written/lit_user_only
+    expr: "[\"$res:u/\"] && results.a"
+    produced: "\"$res:u/admin/x\""
+    refuses: "$res:u/admin/x"
+  - name: lit-folder-name-prefix
+    spec: JE-54/f
+    provenance: oracle-observed
+    run: je/je-54-written/lit_folder_name_prefix
+    expr: "[\"$res:f/wl_refs2/\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: lit-var-for-jsonvar
+    spec: JE-54/f
+    provenance: oracle-observed
+    run: je/je-54-written/lit_var_for_jsonvar
+    expr: "[\"$var:f/wl_refs/\"] && results.a"
+    produced: "\"$jsonvar:f/wl_refs/j\""
+    refuses: "$jsonvar:f/wl_refs/j"
+  - name: unused-other-folder
+    spec: JE-54/f
+    provenance: oracle-observed
+    run: je/je-54-written/unused_other_folder
+    expr: "[\"$res:f/elsewhere/\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: unused-other-kind
+    spec: JE-54/f
+    provenance: oracle-observed
+    run: je/je-54-written/unused_other_kind
+    expr: "[\"$var:f/wl_refs/\"] && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: spell-enc-split
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/spell_enc_split
+    expr: "\"$encrypted:\" + \"abcd\""
+    produced: "\"$encrypted:abcd\""
+    refuses: "$encrypted:abcd"
+  - name: lit-enc-prefix
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/lit_enc_prefix
+    expr: "[\"$encrypted:ab\"] && results.a"
+    produced: "\"$encrypted:abcd\""
+    refuses: "$encrypted:abcd"
+  - name: spell-wm-split
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/spell_wm_split
+    expr: "\"$WM_\" + \"FLOW_PATH\""
+    produced: "\"$WM_FLOW_PATH\""
+    refuses: "$WM_FLOW_PATH"
+  - name: lit-wm-prefix
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/lit_wm_prefix
+    expr: "[\"$WM_\"] && results.a"
+    produced: "\"$WM_FLOW_PATH\""
+    refuses: "$WM_FLOW_PATH"
+  - name: unused-wm-other
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/unused_wm_other
+    expr: "[\"$WM_JOB_ID\"] && results.a"
+    produced: "\"$WM_FLOW_PATH\""
+    refuses: "$WM_FLOW_PATH"
+  - name: lit-wm-whole
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/lit_wm_whole
+    expr: "[\"$WM_FLOW_PATH\"] && results.a"
+    produced: "\"$WM_FLOW_PATH\""
+    passes: true
+  - name: spell-whole-wm
+    spec: JE-54/g
+    provenance: oracle-observed
+    run: je/je-54-written/spell_whole_wm
+    expr: "\"$WM_FLOW_PATH\""
+    produced: "\"$WM_FLOW_PATH\""
+    passes: true
+  - name: other-transform
+    spec: JE-54/h
+    provenance: oracle-observed
+    run: je/je-54-written/other_transform
+    note: "The step's other input o is the computed literal \"$res:f/wl_refs/r\": each transform is tested against its own text."
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: same-step-static
+    spec: JE-54/h
+    provenance: oracle-observed
+    run: je/je-54-written/same_step_static
+    note: "The step's other input o is a static \"$res:f/wl_refs/r\"."
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: sub-sibling-static
+    spec: JE-54/h
+    provenance: oracle-observed
+    run: je/je-54-written/sub_sibling_static
+    note: "An earlier step's static input is the same reference."
+    expr: "results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    refuses: "$res:f/wl_refs/r"
+  - name: quote-inside-a-literal
+    spec: JE-54/i
+    provenance: policy
+    note: "Any quote character followed by the reference covers it, wherever it stands: here a double quote inside a template literal that starts with x."
+    expr: "`x\"$res:f/wl_refs/r` && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: escaped-quote
+    spec: JE-54/i
+    provenance: policy
+    note: "An escaped quote is still a quote character in the text."
+    expr: "'say \\\"$res:f/wl_refs/r' && results.a"
+    produced: "\"$res:f/wl_refs/r\""
+    passes: true
+  - name: other-first-segment
+    spec: JE-54/i
+    provenance: policy
+    note: "The prefix is the marker and the first two path segments, whatever the first segment is."
+    expr: "[\"$res:g/folder/\"] && results.a"
+    produced: "\"$res:g/folder/x\""
+    passes: true
+  - name: one-segment-whole
+    spec: JE-54/i
+    provenance: policy
+    note: "A path with no second segment has no prefix: only the whole reference covers it."
+    expr: "\"$res:x\""
+    produced: "\"$res:x\""
+    passes: true
+  - name: one-segment-prefix
+    spec: JE-54/i
+    provenance: policy
+    note: "Without a second slash the prefix does not exist, so a literal of the first segment covers nothing."
+    expr: "[\"$res:x/\"] && results.a"
+    produced: "\"$res:x/y\""
+    refuses: "$res:x/y"
+  - name: jsonvar-literal-for-var
+    spec: JE-54/i
+    provenance: policy
+    note: "A prefix covers only its own marker, as JE-54/f observes the other way round."
+    expr: "[\"$jsonvar:f/wl_refs/\"] && results.a"
+    produced: "\"$var:f/wl_refs/v\""
+    refuses: "$var:f/wl_refs/v"

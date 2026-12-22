@@ -1,0 +1,19 @@
+# JE-53/f, g, k, l, p and r: the sites the rule checks (input transforms
+# in loop and branch bodies, a for loop's iterator, the body of a
+# collapsed loop) and those it does not (predicates, skip_if,
+# stop_after_if, a while loop's result, flow_env reads).
+#
+# Recorded on Windmill CE 1.917.0 (oracle.session windmill_1917), which
+# has the rule; the pinned 1.862.0 does not. windmill-lite runs the
+# fixture with refuse_computed_references. Each run's expect is the
+# observation of a measurement on 1.917.0 made before the recording.
+# Synthetic, written for this repository from
+# docs/semantics/conformance.md#je-53 and #je-54. Deployed with
+# oracle.deploy api.
+id: je/je-53-sites
+spec: [JE-53/f, JE-53/g, JE-53/h, JE-53/k, JE-53/l, JE-53/o, JE-53/p, JE-53/r]
+scope: later
+provenance: oracle-observed
+languages: [bun]
+oracle: {workers: 1, deploy: api, effects: true, session: windmill_1917}
+refuse_computed_references: true

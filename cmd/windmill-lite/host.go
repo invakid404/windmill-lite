@@ -47,6 +47,7 @@ func runHost(args []string, stderr io.Writer) int {
 	remote := defineRemoteFlags(fs)
 	store := storeFlags(fs)
 	quickJSOnly := fs.Bool("quickjs-only", false, "evaluate every expression the shortcuts and member paths do not answer in QuickJS, without the Go evaluator (ADR 0003)")
+	refuseRefs := fs.Bool("refuse-computed-references", false, "refuse, as Windmill 1.901.0 and later do, a computed step input or iterator that holds a reference neither written in its expression nor passed as a flow input (deviation D27 of ADR 0001)")
 	identity := identityFlag(fs)
 	checkBundle := fs.String("check-bundle", "", "check the bundle against its manifest, -digest and this `digest`, as Open does, and exit without connecting (the host SDK runs it before it loads a bundle's own plugin)")
 	pos, ok := parse(fs, args)
@@ -81,7 +82,7 @@ func runHost(args []string, stderr io.Writer) int {
 		defer children.Close()
 		host.Children = children
 	}
-	opts := wl.Options{DataDir: *data, Digest: *digest, Part: *part, EngineVersion: resolveVersion(), Diagnostics: stderr, Host: host, PluginTimeout: *pluginTimeout, ReadCache: *readCache, QuickJSOnly: *quickJSOnly, ForeignWindmillOrigins: foreign, ResultPollsForAllJobs: *resultPolls}
+	opts := wl.Options{DataDir: *data, Digest: *digest, Part: *part, EngineVersion: resolveVersion(), Diagnostics: stderr, Host: host, PluginTimeout: *pluginTimeout, ReadCache: *readCache, QuickJSOnly: *quickJSOnly, RefuseComputedReferences: *refuseRefs, ForeignWindmillOrigins: foreign, ResultPollsForAllJobs: *resultPolls}
 	// The token is read first, and unset, whatever fails after.
 	opts.RemoteWindmill, err = remote.options()
 	if err == nil {

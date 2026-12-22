@@ -68,11 +68,62 @@ const (
 //   - long: the reference configuration, for the fixtures whose runs wait
 //     a minute or more on the server's own monitors, recorded in a session
 //     of their own with a longer run timeout so that they cannot push the
-//     main session past its time budget.
+//     main session past its time budget;
+//   - windmill_1917: the reference configuration on another Windmill
+//     release (SessionPins).
 var SessionConfigs = map[string]map[string]string{
 	"":                {},
 	"native":          {"WORKER_TAGS": "nativets"},
 	"result_size":     {"MAX_RESULT_SIZE_MB": "3"},
 	"flow_script_off": {"DISABLE_FLOW_SCRIPT": "true"},
 	"long":            {},
+	"windmill_1917":   {},
+}
+
+// A Pin is the Windmill release that an oracle session runs, with the CLI
+// that loads it (OR-1, OR-8).
+type Pin struct {
+	// Tag is the image's tag and Digest the digest of its multi-arch
+	// index.
+	Tag, Digest string
+	// Version is what GET /api/version answers with a token, exactly.
+	// Anonymous is what it answers without one: the same up to Windmill
+	// 1.901.0, and "CE" alone from 1.902.0 on.
+	Version, Anonymous string
+	// CLIVersion is the version of the published windmill-cli package.
+	CLIVersion string
+}
+
+// Image is the full image reference the compose file uses.
+func (p Pin) Image() string { return WindmillRepo + ":" + p.Tag + "@" + p.Digest }
+
+// CLIPackage is the npm package spec of the pin's CLI.
+func (p Pin) CLIPackage() string { return "windmill-cli@" + p.CLIVersion }
+
+// ReferencePin is the pinned oracle, Windmill CE 1.862.0, which every
+// session runs unless SessionPins names another for its configuration.
+var ReferencePin = Pin{Tag: "1.862.0", Digest: WindmillDigest, Version: OracleVersion, Anonymous: OracleVersion, CLIVersion: CLIVersion}
+
+// SessionPins are the configurations of SessionConfigs that run another
+// Windmill release than ReferencePin:
+//   - windmill_1917: Windmill CE 1.917.0 in the reference configuration,
+//     for the fixtures of the reference rule that windmill-lite follows
+//     only with RefuseComputedReferences (JE-53). Its recordings are of
+//     that release, not of the pin.
+var SessionPins = map[string]Pin{
+	"windmill_1917": {
+		Tag:        "1.917.0",
+		Digest:     "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+		Version:    "CE v1.917.0",
+		Anonymous:  "CE",
+		CLIVersion: "1.917.0",
+	},
+}
+
+// PinOf returns the Windmill release that the session configuration runs.
+func PinOf(config string) Pin {
+	if p, ok := SessionPins[config]; ok {
+		return p
+	}
+	return ReferencePin
 }

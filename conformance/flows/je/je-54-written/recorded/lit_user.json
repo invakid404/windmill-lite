@@ -1,0 +1,185 @@
+{
+  "observation": {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "execution error:\nNot found: Resource u/admin/x not found for `x`: Not found: Resource u/admin/x not found",
+        "step_id": "b"
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "user"
+        },
+        "result": "$res:u/admin/x"
+      },
+      "m:b": {
+        "status": "failure",
+        "args": {
+          "x": "$res:u/admin/x"
+        },
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "execution error:\nNot found: Resource u/admin/x not found for `x`: Not found: Resource u/admin/x not found",
+            "step_id": "b"
+          }
+        }
+      }
+    }
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:12:24Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:40171"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 867,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:12:24.186882Z",
+          "started_at": "2026-12-21T18:12:24.205525Z",
+          "completed_at": "2026-12-21T18:12:24.622295Z",
+          "duration_ms": 417
+        },
+        "m:a": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:12:24.223827Z",
+          "started_at": "2026-12-21T18:12:24.243141Z",
+          "completed_at": "2026-12-21T18:12:24.397334Z",
+          "duration_ms": 136
+        },
+        "m:b": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:12:24.468678Z",
+          "started_at": "2026-12-21T18:12:24.534846Z",
+          "completed_at": "2026-12-21T18:12:24.579927Z",
+          "duration_ms": 45
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "user"
+                }
+              },
+              "path": "f/wl_refs/mk",
+              "type": "script"
+            }
+          },
+          {
+            "id": "b",
+            "value": {
+              "input_transforms": {
+                "x": {
+                  "expr": "[\"$res:u/admin/\"] && results.a",
+                  "type": "javascript"
+                }
+              },
+              "path": "f/wl_refs/echo",
+              "type": "script"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "path": "f/wl_refs/mk",
+              "type": "script",
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "user"
+                }
+              }
+            }
+          },
+          {
+            "id": "b",
+            "value": {
+              "path": "f/wl_refs/echo",
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "expr": "[\"$res:u/admin/\"] && results.a",
+                  "type": "javascript"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "k": {
+                  "type": "static",
+                  "value": "user"
+                }
+              },
+              "path": "f/wl_refs/mk"
+            }
+          },
+          {
+            "id": "b",
+            "value": {
+              "type": "script",
+              "input_transforms": {
+                "x": {
+                  "type": "javascript",
+                  "expr": "[\"$res:u/admin/\"] && results.a"
+                }
+              },
+              "path": "f/wl_refs/echo"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

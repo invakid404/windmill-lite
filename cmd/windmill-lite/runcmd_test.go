@@ -44,6 +44,10 @@ func TestRunCommand(t *testing.T) {
   return await r.text();
 }
 `,
+		// A computed reference, which the reference rule refuses (D27).
+		"f/t/echo.ts": "export async function main(x: string) { return x }\n",
+		"f/t/refs.flow/flow.yaml": `{"summary":"t","value":{"modules":[{"id":"b","value":{"type":"script","path":"f/t/echo","input_transforms":{` +
+			`"x":{"type":"javascript","expr":"\"$\" + \"WM_NOPE\""}}}}]}}`,
 		"f/t/keep.flow/flow.yaml": `{"summary":"t","value":{"modules":[{"id":"a","value":{"type":"script","path":"f/t/state","input_transforms":{}}},` +
 			`{"id":"b","value":{"type":"rawscript","language":"bun","content":"export async function main(created: string, x: unknown) { return { created, x } }",` +
 			`"input_transforms":{"created":{"type":"javascript","expr":"results.a"},"x":{"type":"static","value":"$res:f/t/kept"}}}}]}}`,
@@ -94,6 +98,26 @@ func TestRunCommand(t *testing.T) {
 			"-module-state", mode, "-variables", vars}, &stdout, &stderr)
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil || code != 1 || out.Status != "failure" || !strings.Contains(string(out.Result), "no fail") {
 			t.Fatalf("%s: a failing run: exit code %d, stdout %s", mode, code, stdout.String())
+		}
+	}
+	// -refuse-computed-references: omitted, a computed reference reaches
+	// the step, which gets it as written (JE-42); given, the step is
+	// refused before its script starts.
+	for _, c := range []struct {
+		flag           []string
+		code           int
+		status, result string
+	}{
+		{nil, 0, "success", `"$WM_NOPE"`},
+		{[]string{"-refuse-computed-references"}, 1, "failure", "the expression produced `$WM_NOPE`"},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		code := run(append([]string{"run", "f/t/refs", "--bundle", b, "-bun", bun, "-harness-runtime", runtime}, c.flag...), &stdout, &stderr)
+		var out runOutput
+		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil || code != c.code || out.Status != c.status ||
+			!strings.Contains(string(out.Result), c.result) {
+			t.Fatalf("flag %v: exit code %d, stdout %s, stderr %s", c.flag, code, stdout.String(), stderr.String())
 		}
 	}
 	// -resource-store memory: a run keeps the state its step writes, and

@@ -3,6 +3,7 @@ package oracle
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -28,8 +29,13 @@ const (
 // OR-30 gives before a measurement. On amd64 (1,736,847,431 bytes
 // compressed) the stand-in stays, since it lies above the 4,505,115,011
 // bytes measured in CI; arm64 (1,668,393,162 bytes compressed) is
-// unmeasured. For the Postgres image it is the measured size on both.
+// unmeasured. Another release's Windmill image (SessionPins) gets the
+// same estimate. For the Postgres image it is the measured size on both.
 func imageDiskEstimate(image, arch string) uint64 {
+	if strings.HasPrefix(image, WindmillRepo+":") {
+		// Every Windmill release's image gets the pin's estimate.
+		image = WindmillImage
+	}
 	switch image {
 	case WindmillImage:
 		if arch == "arm64" {

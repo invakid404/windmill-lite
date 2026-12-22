@@ -233,7 +233,7 @@ func TestCommittedRecordingsNameThePinnedOracle(t *testing.T) {
 			} else {
 				exprs++
 			}
-			if err := CheckRecordingIdentity(r.Recorded.Provenance); err != nil {
+			if err := PinOf(f.Oracle.Session).CheckRecording(r.Recorded.Provenance); err != nil {
 				t.Errorf("%s run %s: %v", f.Dir, r.Name, err)
 			}
 		}

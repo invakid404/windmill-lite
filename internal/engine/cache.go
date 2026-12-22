@@ -146,6 +146,16 @@ func (e *Engine) cacheKey(ctx context.Context, ws, kind, id string, args jsonval
 		field([]byte("part"))
 		field([]byte(e.part))
 	}
+	if e.refuseRefs && kind == cacheKindFlow {
+		// D27: with the reference rule, a flow's modules can end
+		// otherwise than they do without it (JE-53), so a flow's entries
+		// of an engine with the rule are its own, and never answer an
+		// engine without it, which may share the store (wl.Options.
+		// Results), or the reverse. A script's result depends on its
+		// arguments alone, so its key has no such field; nor has any key
+		// of an engine without the rule, which is the one it always was.
+		field([]byte("refuse computed references"))
+	}
 	field([]byte(kind))
 	field([]byte(id))
 	for _, a := range sorted {

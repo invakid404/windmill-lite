@@ -33,6 +33,8 @@ func TestUsage(t *testing.T) {
 		{[]string{"stub", "--out", t.TempDir() + "/o", t.TempDir()}, 1, "not a sync tree root"},
 		{[]string{"record"}, 2, "usage: wltest record"},
 		{[]string{"record", "--workers", "3", "x"}, 2, "usage: wltest record"},
+		{[]string{"record", "--cli", "", "../../conformance/flows/oracle/smoke"}, 2, "--cli names no command"},
+		{[]string{"record", "--cli=  ", "../../conformance/flows/oracle/smoke"}, 2, "--cli names no command"},
 		{[]string{"record", "--no-such-flag", "x"}, 2, "flag provided but not defined"},
 		{[]string{"record", t.TempDir()}, 1, "no fixtures"},
 		{[]string{"record", "main.go"}, 2, "neither a fixture directory nor an expression file"},

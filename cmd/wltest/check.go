@@ -61,6 +61,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	verbose := fs.Bool("v", false, "print the harness diagnostics of every failed case or run")
 	shared := fs.Bool("shared-code", false, "build every bundle with shared code (ADR 0013): warm and host-mode runs run the scripts' shared-layout modules; a step file can ask for it itself (shared_code)")
 	quickJSOnly := fs.Bool("quickjs-only", false, "evaluate every expression the shortcuts and member paths do not answer in QuickJS, without the Go evaluator (ADR 0003)")
+	refuseRefs := fs.Bool("refuse-computed-references", false, "refuse, as Windmill 1.901.0 and later do, a computed step input or iterator that holds a reference neither written in its expression nor passed as a flow input (JE-53); fixtures that set refuse_computed_references run with it either way")
 	store := fs.String("resource-store", "memory", "the resource store of each flow fixture's runtime: memory, or redis on the Redis that $WL_REDIS_URL names, under a new key prefix per fixture")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -155,7 +156,7 @@ func check(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		defer js.Close()
-		fc := &flowChecker{bun: *bun, repo: root, mode: *mode, sharedCode: *shared, js: js, quickJSOnly: *quickJSOnly, redisURL: redisURL}
+		fc := &flowChecker{bun: *bun, repo: root, mode: *mode, sharedCode: *shared, js: js, quickJSOnly: *quickJSOnly, refuseComputedRefs: *refuseRefs, redisURL: redisURL}
 		for _, fr := range fc.runFixtures(ctx, dirs) {
 			if fr.err != nil {
 				fmt.Fprintln(stdout, "invalid", fr.dir, fr.err)

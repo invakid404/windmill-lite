@@ -1,0 +1,66 @@
+{
+ "summary": "br_cmp",
+ "value": {
+  "modules": [
+   {
+    "id": "a",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/mk",
+     "input_transforms": {
+      "k": {
+       "type": "static",
+       "value": "res"
+      }
+     }
+    }
+   },
+   {
+    "id": "o",
+    "value": {
+     "type": "branchone",
+     "branches": [
+      {
+       "expr": "results.a.endsWith(\"/r\")",
+       "modules": [
+        {
+         "id": "b",
+         "value": {
+          "type": "script",
+          "path": "f/wl_refs/echo",
+          "input_transforms": {
+           "x": {
+            "type": "static",
+            "value": "taken"
+           }
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "default": [
+      {
+       "id": "d",
+       "value": {
+        "type": "script",
+        "path": "f/wl_refs/echo",
+        "input_transforms": {
+         "x": {
+          "type": "static",
+          "value": "default"
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

@@ -1,0 +1,66 @@
+# b:echo(x={"a": {"b": "$res:f/wl_refs/r"}, "w": "$WM_FLOW_PATH"})
+# Windmill 1.862.0: ok, {"got": {"a": {"b": {"host": "h1"}}, "w": "f/wl_refs/static_obj"}}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": {"a": {"b": {"host": "h1"}}, "w": "f/wl_refs/static_obj"}}, scripts run: 1
+spec: [JE-53/f]
+target: f/wl_refs/static_obj
+expect: {
+    "status": "success",
+    "result": {
+      "got": {
+        "a": {
+          "b": {
+            "host": "h1"
+          }
+        },
+        "w": "f/wl_refs/static_obj"
+      }
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": {
+            "a": {
+              "b": "$res:f/wl_refs/r"
+            },
+            "w": "$WM_FLOW_PATH"
+          }
+        },
+        "result": {
+          "got": {
+            "a": {
+              "b": {
+                "host": "h1"
+              }
+            },
+            "w": "f/wl_refs/static_obj"
+          }
+        },
+        "resolved_args": {
+          "x": {
+            "a": {
+              "b": {
+                "host": "h1"
+              }
+            },
+            "w": "f/wl_refs/static_obj"
+          }
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": {
+          "a": {
+            "b": {
+              "host": "h1"
+            }
+          },
+          "w": "f/wl_refs/static_obj"
+        }
+      }
+    ]
+  }

@@ -1,0 +1,27 @@
+# a:mk(k="res") b:echo(x="ran")[timeout]
+# Windmill 1.862.0: fail, {"error": {"name": "InternalError", "message": "Error parsing result as i32: invalid type:…, scripts run: 0
+# Windmill 1.917.0: fail, {"error": {"name": "InternalError", "message": "Error parsing result as i32: invalid type:…, scripts run: 0
+spec: [JE-53/f]
+target: f/wl_refs/timeout
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "InternalError",
+        "message": "Error parsing result as i32: invalid type: string \"$res:f/wl_refs/r\", expected i32 at line 1 column 18. Value was: \"$res:f/wl_refs/r\""
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "not_run",
+        "ran": false
+      }
+    }
+  }

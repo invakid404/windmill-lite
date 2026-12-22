@@ -31,6 +31,9 @@ type CLI struct {
 	ConfigDir string
 	// Stdout and Stderr receive the CLI's output; nil discards it.
 	Stdout, Stderr io.Writer
+	// Pinned is the version Version requires; "" is CLIVersion, the
+	// reference pin's.
+	Pinned string
 }
 
 // Target is the oracle workspace a CLI command acts on.
@@ -109,8 +112,8 @@ func redact(args []string) []string {
 }
 
 // Version returns the CLI's --version output and fails unless it names
-// CLIVersion: a different CLI is a provenance failure, never a silent
-// change of loader (OR-8).
+// the pinned version, Pinned or CLIVersion: a different CLI is a
+// provenance failure, never a silent change of loader (OR-8).
 func (c CLI) Version(ctx context.Context) (string, error) {
 	if len(c.Command) == 0 {
 		return "", fmt.Errorf("oracle: no CLI command")
@@ -126,8 +129,12 @@ func (c CLI) Version(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("oracle: %s --version: %w", strings.Join(c.Command, " "), err)
 	}
 	v := strings.TrimSpace(out.String())
-	if got := reportedVersion(v); got != CLIVersion {
-		return v, refusal("cli_version_mismatch", "want", jsonString(CLIVersion), "got", jsonString(got))
+	want := c.Pinned
+	if want == "" {
+		want = CLIVersion
+	}
+	if got := reportedVersion(v); got != want {
+		return v, refusal("cli_version_mismatch", "want", jsonString(want), "got", jsonString(got))
 	}
 	return v, nil
 }

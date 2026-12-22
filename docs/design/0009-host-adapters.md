@@ -184,6 +184,7 @@ the configuration names no plugin of its own.
 | `read_cache` | The read cache of each run ([D21](0001-equivalence-contract.md#5-named-deviations)) | off |
 | `pool` | A `warm` pool's size, cap, bound on live processes, pinned runs, recycle triggers and warm start ([harness protocol](0004-harness-protocol.md#pooling-processes-the-engine-spawns)) | one process, no cap |
 | `result_polls_for_all_jobs` | Whether the result polls answer for every job of a live run that the job read answers for ([platform interface](0007-platform-interface.md#services)) | off |
+| `refuse_computed_references` | The reference rule, which refuses a computed step input or iterator that holds a reference that its expression does not write ([D27](0001-equivalence-contract.md#5-named-deviations)) | off |
 | `foreign_windmill_origins` | The origins of real Windmill instances, whose requests from steps lose windmill-lite's job ids ([platform interface](0007-platform-interface.md#async-dispatch)) | none |
 | `remote_windmill` | A real Windmill for steps' dispatches of targets outside the bundle and their reads that no local source holds. It has a URL, the reference to its token (`token_env`), the target patterns, `reads`, and the timeout of each request ([remote dispatch](0007-platform-interface.md#remote-dispatch), [remote reads](0007-platform-interface.md#remote-reads)) | none |
 | `engine_recycle_rss` | The engine's own resident set, in bytes, at which it stops serving | off |

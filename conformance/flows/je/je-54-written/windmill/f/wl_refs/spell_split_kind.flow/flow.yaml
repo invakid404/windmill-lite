@@ -1,0 +1,25 @@
+{
+ "summary": "spell_split_kind",
+ "value": {
+  "modules": [
+   {
+    "id": "b",
+    "value": {
+     "type": "script",
+     "path": "f/wl_refs/echo",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "\"$re\" + \"s:f/wl_refs/r\""
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

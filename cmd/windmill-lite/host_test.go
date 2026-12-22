@@ -875,6 +875,39 @@ func TestHostReadCacheOption(t *testing.T) {
 	}
 }
 
+// The SDK's refuseComputedReferences option reaches the engine (`host
+// -refuse-computed-references`): a run on a host connected with it lists
+// deviation D27, the reference rule, among its deviations, and one on a
+// host without it does not; f/host/refs's computed reference reaches its
+// step without it, and is refused with it.
+func TestHostRefuseComputedReferencesOption(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		env := "WL_REFUSE_COMPUTED_REFERENCES=0"
+		if on {
+			env = "WL_REFUSE_COMPUTED_REFERENCES=1"
+		}
+		s := supervise(t, 30000, env)
+		r, err := s.run("f/host/echo", "a", map[string]any{"x": 1}, nil)
+		if err != nil || r.Status != "success" {
+			t.Fatalf("%+v, %v", r, err)
+		}
+		if got := slices.Contains(r.Deviations, "D27"); got != on {
+			t.Fatalf("refuseComputedReferences %t: the run's deviations %v", on, r.Deviations)
+		}
+		// f/host/refs computes a reference: off, its step gets it as
+		// written (JE-42); on, the step is refused before it starts.
+		r, err = s.run("f/host/refs", "a", map[string]any{}, nil)
+		switch {
+		case err != nil:
+			t.Fatal(err)
+		case !on && (r.Status != "success" || string(r.Result) != `{"x":"$WM_NOPE"}`):
+			t.Fatalf("off: f/host/refs %s %s", r.Status, r.Result)
+		case on && (r.Status != "failure" || !strings.Contains(string(r.Result), "the expression produced `$WM_NOPE`")):
+			t.Fatalf("on: f/host/refs %s %s", r.Status, r.Result)
+		}
+	}
+}
+
 // TestHostResourceStoreOption: the SDK's resourceStore of kind memory
 // reaches the engine's -resource-store, and the host's runs list D24 (ADR
 // 0001), as they do with the option left out, memory being the default.

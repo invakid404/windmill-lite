@@ -1,0 +1,25 @@
+{
+ "summary": "sub_static_2",
+ "value": {
+  "modules": [
+   {
+    "id": "c",
+    "value": {
+     "type": "flow",
+     "path": "f/wl_refs/mid",
+     "input_transforms": {
+      "x": {
+       "type": "static",
+       "value": "$res:f/wl_refs/r"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

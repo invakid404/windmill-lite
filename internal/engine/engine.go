@@ -71,6 +71,8 @@ type Engine struct {
 	cacheable func(p *platform.Services, stored json.RawMessage) bool
 	// maskDispatched is Config.MaskDispatched.
 	maskDispatched func(p *platform.Services, result jsonval.Value, errors []string) jsonval.Value
+	// refuseRefs is Config.RefuseComputedReferences.
+	refuseRefs bool
 }
 
 // Config configures an Engine.
@@ -165,6 +167,21 @@ type Config struct {
 	// evaluator answers only what QuickJS would answer the same way; this is
 	// a safety valve. Off by default.
 	QuickJSOnly bool
+	// RefuseComputedReferences turns on the reference rule of Windmill
+	// 1.901.0 and later, measured on 1.917.0 ([JE-53]): a step input or a
+	// for loop's iterator that an expression computes fails when it holds
+	// a $res:, $var:, $jsonvar:, $encrypted: or $WM_ reference that is
+	// neither written in the expression ([JE-54]) nor a string of the
+	// flow's input. The failure takes the route of a failed input
+	// transform or of a failed iterator. Off by default, as at the pinned
+	// Windmill 1.862.0, which resolves such a reference at the leaf step
+	// ([JE-41]). Each flow run of an engine with it on lists deviation D27
+	// in its trace.
+	//
+	// [JE-53]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-53
+	// [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
+	// [JE-41]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-41
+	RefuseComputedReferences bool
 }
 
 // ProvideFunc is Config.Provide.
@@ -199,7 +216,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	e := &Engine{prog: cfg.Program, bundle: cfg.Bundle, part: cfg.Part, exec: cfg.Exec, host: cfg.Host, cap: cfg.InstanceTimeout, platform: cfg.Platform,
 		results: resultCache(cfg.Platform), moduleState: cfg.ModuleState, provide: cfg.Provide, runServices: cfg.RunServices,
-		cacheable: cfg.Cacheable, maskDispatched: cfg.MaskDispatched}
+		cacheable: cfg.Cacheable, maskDispatched: cfg.MaskDispatched, refuseRefs: cfg.RefuseComputedReferences}
 	switch e.moduleState {
 	case "":
 		e.moduleState = ModuleStateWarm

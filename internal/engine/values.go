@@ -355,19 +355,36 @@ func (e *transformFailure) Unwrap() error { return e.err }
 
 // transformError is the failure value of a step whose input transform
 // failed (FX-14, JE-23): ExecutionErr, quoting the expression as written
-// and the evaluator's text; the body step of a collapsed loop prefixes it
-// with "could not transform input using an expr: " (JE-23, JE-39).
+// and the evaluator's text, or a refused reference's own text (JE-53); the
+// body step of a collapsed loop prefixes it with "could not transform
+// input using an expr: " (JE-23, JE-39).
 func transformError(err error, collapsed bool) jsonval.Value {
 	text := ""
 	var tf *transformFailure
 	if errors.As(err, &tf) {
 		text = tf.text
 	}
-	msg := "Error during isolated evaluation of expression `" + text + "`:\n" + evalText(err)
+	var msg string
+	if refused, ok := refusedIn(tf); ok {
+		// args puts a refusal directly under the transformFailure, and
+		// only with the rule on.
+		msg = refused.Error()
+	} else {
+		msg = "Error during isolated evaluation of expression `" + text + "`:\n" + evalText(err)
+	}
 	if collapsed {
 		msg = "could not transform input using an expr: " + msg
 	}
 	return engineError("ExecutionErr", msg)
+}
+
+// refusedIn is the refused reference that tf holds directly, if any.
+func refusedIn(tf *transformFailure) (*refusedRef, bool) {
+	if tf == nil {
+		return nil, false
+	}
+	r, ok := tf.err.(*refusedRef)
+	return r, ok
 }
 
 // evalText is an evaluation's error text: the evaluator's message, with

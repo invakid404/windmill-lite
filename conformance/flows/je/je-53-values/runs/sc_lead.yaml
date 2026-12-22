@@ -1,0 +1,37 @@
+# a:mk(k="lead") b:echo(x=results.a)
+# Windmill 1.862.0: ok, {"got": " $res:f/wl_refs/r"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": " $res:f/wl_refs/r"}, scripts run: 1
+spec: [JE-53/d]
+target: f/wl_refs/sc_lead
+expect: {
+    "status": "success",
+    "result": {
+      "got": " $res:f/wl_refs/r"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "lead"
+        },
+        "result": " $res:f/wl_refs/r"
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": " $res:f/wl_refs/r"
+        },
+        "result": {
+          "got": " $res:f/wl_refs/r"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": " $res:f/wl_refs/r"
+      }
+    ]
+  }

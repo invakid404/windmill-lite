@@ -1,0 +1,37 @@
+# a:mk(k="user") b:echo(x=["$res:u/admin/"] && results.a)
+# Windmill 1.862.0: fail, {"error": {"name": "ExecutionErr", "message": "execution error:\nNot found: Resource u/adm…, scripts run: 0
+# Windmill 1.917.0: fail, {"error": {"name": "ExecutionErr", "message": "execution error:\nNot found: Resource u/adm…, scripts run: 0
+spec: [JE-54/b]
+target: f/wl_refs/lit_user
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "execution error:\nNot found: Resource u/admin/x not found for `x`: Not found: Resource u/admin/x not found",
+        "step_id": "b"
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "user"
+        },
+        "result": "$res:u/admin/x"
+      },
+      "m:b": {
+        "status": "failure",
+        "args": {
+          "x": "$res:u/admin/x"
+        },
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "execution error:\nNot found: Resource u/admin/x not found for `x`: Not found: Resource u/admin/x not found",
+            "step_id": "b"
+          }
+        }
+      }
+    }
+  }

@@ -151,6 +151,14 @@ export type ConnectOptions = {
    * dispatcher's answers.
    * The engine gets it as -result-polls-for-all-jobs. */
   resultPollsForAllJobs?: boolean;
+  /** The reference rule of Windmill 1.901.0 and later (deviation D27 of
+   * ADR 0001), off by default as on the pinned Windmill 1.862.0: a step
+   * input or a for loop's iterator that an expression computes fails when
+   * it holds a $res:, $var:, $jsonvar:, $encrypted: or $WM_ reference
+   * that is neither written in that expression nor passed as a flow
+   * input. Turn it on to fail such flows here as Windmill 1.901.0 and
+   * later fail them. The engine gets it as -refuse-computed-references. */
+  refuseComputedReferences?: boolean;
   /** A real Windmill on which the engine starts the jobs that the host's
    * steps dispatch to targets outside the bundle (ADR 0007, remote
    * dispatch); none by default. The bundle decides first: a root of the
@@ -941,6 +949,7 @@ async function connectOnce(o: ConnectOptions, held: Held): Promise<Host> {
     ...(o.readCache ? ["-read-cache"] : []),
     ...(o.skipArgsFile ? ["-skip-args-file"] : []),
     ...(o.resultPollsForAllJobs ? ["-result-polls-for-all-jobs"] : []),
+    ...(o.refuseComputedReferences ? ["-refuse-computed-references"] : []),
     ...foreignFlags,
     ...remoteFlags,
     ...(store ? ["-resource-store", store.kind] : []),

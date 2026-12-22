@@ -68,7 +68,7 @@ harnesses/bun/              TypeScript: runtime/ (step runner), build/ (bundling
                             host/ (Bun host SDK and its test entry), test/ (developer checks against golden frames)
 proto/                      generate.sh, which generates runner.proto's Go code into wl/plugin (0009)
 proto/windmill_lite/v1/     runner.proto (0009)
-conformance/                flows/, steps/, exprs/, openflow/, jsonb/, syncfolder/, ir/, protocol/, build/: the shared cases (0003)
+conformance/                flows/, steps/, exprs/, openflow/, jsonb/, syncfolder/, ir/, protocol/, build/, refs/: the shared cases (0003)
 ```
 
 Everything except `wl/`, `wl/plugin/`, `wl/storetest/` and `wl/redisstore/` is internal, so the engine can change

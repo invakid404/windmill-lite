@@ -1266,6 +1266,11 @@ names:
   their defaults or fail ([languages.md](languages.md)). A retried `flow`
   step re-launches the subflow with that empty map, so the subflow runs
   with an empty `flow_input`.
+- **Since Windmill `v1.901.0`** (not at the pin): a transform whose value
+  holds a reference that is neither written in it nor passed as flow input
+  fails the step the same way, with its own message
+  ([JE-53](expressions.md#je-53)). Retry, `continue_on_error` and the
+  failure module handle it as this rule says.
 - **Evidence:**
   - `backend/windmill-worker/src/worker_flow.rs:2746-2771`, `:3891-3905`,
     `:4267-4281`, `:4404-4429`

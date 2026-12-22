@@ -1,0 +1,47 @@
+# a:mk(k="res") o:branchone{ b:echo(x="taken") }
+# Windmill 1.862.0: ok, {"got": "taken"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "taken"}, scripts run: 1
+spec: [JE-53/f]
+target: f/wl_refs/br_cmp
+expect: {
+    "status": "success",
+    "result": {
+      "got": "taken"
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "res"
+        },
+        "result": "$res:f/wl_refs/r"
+      },
+      "m:o": {
+        "status": "success",
+        "result": {
+          "got": "taken"
+        },
+        "branch_chosen": {
+          "type": "branch",
+          "branch": 0
+        }
+      },
+      "m:o/b:0/m:b": {
+        "status": "success",
+        "args": {
+          "x": "taken"
+        },
+        "result": {
+          "got": "taken"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:o/b:0/m:b>",
+        "step": "echo",
+        "x": "taken"
+      }
+    ]
+  }

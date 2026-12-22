@@ -1,0 +1,33 @@
+# a:mk(k="jsonvar") b:echo(x=["$var:f/wl_refs/"] && results.a)
+# Windmill 1.862.0: ok, {"got": {"a": 1}}, scripts run: 1
+# Windmill 1.917.0: fail, **refused** Step `b`, input `x`, scripts run: 0
+spec: [JE-54/f]
+target: f/wl_refs/lit_var_for_jsonvar
+expect: {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "Step `b`, input `x`: the expression produced `$jsonvar:f/wl_refs/j`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getVariable(\"f/wl_refs/j\")` (TypeScript) or `wmill.get_variable(\"f/wl_refs/j\")` (Python)."
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "jsonvar"
+        },
+        "result": "$jsonvar:f/wl_refs/j"
+      },
+      "m:b": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `b`, input `x`: the expression produced `$jsonvar:f/wl_refs/j`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getVariable(\"f/wl_refs/j\")` (TypeScript) or `wmill.get_variable(\"f/wl_refs/j\")` (Python)."
+          }
+        }
+      }
+    }
+  }

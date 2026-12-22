@@ -1,0 +1,173 @@
+{
+  "observation": {
+    "status": "failure",
+    "result": {
+      "error": {
+        "name": "ExecutionErr",
+        "message": "Step `failure`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+      }
+    },
+    "steps": {
+      "m:a": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "Error",
+            "stack": "<stack>",
+            "job_id": "<job:m:a>",
+            "message": "$res:f/wl_refs/r",
+            "step_id": "a",
+            "flow_path": "f/wl_refs/msg_fail_obj"
+          }
+        }
+      },
+      "s:failure": {
+        "status": "failure",
+        "args": {},
+        "result": {
+          "error": {
+            "name": "ExecutionErr",
+            "message": "Step `failure`, input `x`: the expression produced `$res:f/wl_refs/r`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or fetch it in the script with `getResource(\"f/wl_refs/r\")` (TypeScript) or `wmill.get_resource(\"f/wl_refs/r\")` (Python)."
+          }
+        }
+      }
+    }
+  },
+  "provenance": {
+    "oracle": {
+      "version": "CE v1.917.0",
+      "image": "ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_id": "sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e",
+      "image_revision": "e7fdc4a6f7c4afaa993f59f17353252bf4b647e3",
+      "postgres_image": "postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "postgres_image_id": "sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+      "cli": "windmill-cli@1.917.0",
+      "cli_version_output": "CLI version: 1.917.0\nCLI is outdated. Latest version 1.918.0 is available. Run `wmill upgrade` to update."
+    },
+    "harness": {
+      "name": "wltest",
+      "version": "(devel)",
+      "go": "go1.27.5"
+    },
+    "host": {
+      "os": "linux",
+      "arch": "amd64",
+      "docker_arch": "amd64"
+    },
+    "recorded_at": "2026-12-21T18:05:17Z",
+    "workers": 1,
+    "env": {
+      "BASE_URL": "http://localhost:8000",
+      "LISTEN_NEW_EVENTS_INTERVAL_SEC": "1",
+      "MODE": "standalone",
+      "WHITELIST_ENVS": "WL_EFFECT_SINK",
+      "WL_EFFECT_SINK": "http://host.docker.internal:37429"
+    },
+    "repeats": 2,
+    "timings": {
+      "submit_to_complete_ms": 279,
+      "jobs": {
+        "": {
+          "kind": "flow",
+          "created_at": "2026-12-21T18:05:17.007336Z",
+          "started_at": "2026-12-21T18:05:17.021016Z",
+          "completed_at": "2026-12-21T18:05:17.189142Z",
+          "duration_ms": 168
+        },
+        "m:a": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:05:17.028899Z",
+          "started_at": "2026-12-21T18:05:17.049032Z",
+          "completed_at": "2026-12-21T18:05:17.108212Z",
+          "duration_ms": 59
+        },
+        "s:failure": {
+          "kind": "script",
+          "created_at": "2026-12-21T18:05:17.128900Z",
+          "started_at": "2026-12-21T18:05:17.165439Z",
+          "completed_at": "2026-12-21T18:05:17.174665Z",
+          "duration_ms": 9
+        }
+      }
+    },
+    "deployment": {
+      "method": "api",
+      "submitted": {
+        "failure_module": {
+          "id": "failure",
+          "value": {
+            "input_transforms": {
+              "x": {
+                "expr": "error",
+                "type": "javascript"
+              }
+            },
+            "path": "f/wl_refs/echo",
+            "type": "script"
+          }
+        },
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "input_transforms": {},
+              "path": "f/wl_refs/boom",
+              "type": "script"
+            }
+          }
+        ]
+      },
+      "materialized": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "path": "f/wl_refs/boom",
+              "type": "script",
+              "input_transforms": {}
+            }
+          }
+        ],
+        "failure_module": {
+          "id": "failure",
+          "value": {
+            "path": "f/wl_refs/echo",
+            "type": "script",
+            "input_transforms": {
+              "x": {
+                "expr": "error",
+                "type": "javascript"
+              }
+            }
+          }
+        }
+      },
+      "cli_generated": {
+        "modules": [
+          {
+            "id": "a",
+            "value": {
+              "type": "script",
+              "input_transforms": {},
+              "path": "f/wl_refs/boom"
+            }
+          }
+        ],
+        "failure_module": {
+          "id": "failure",
+          "value": {
+            "type": "script",
+            "input_transforms": {
+              "x": {
+                "type": "javascript",
+                "expr": "error"
+              }
+            },
+            "path": "f/wl_refs/echo"
+          }
+        }
+      }
+    }
+  }
+}

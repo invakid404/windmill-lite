@@ -1,0 +1,6 @@
+{
+ "defaultTs": "bun",
+ "includes": [
+  "f/**"
+ ]
+}

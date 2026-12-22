@@ -1,0 +1,5 @@
+summary: One step whose input is a computed reference, which the reference rule refuses
+value:
+  modules:
+    - id: a
+      value: {type: script, path: f/host/echo, input_transforms: {x: {type: javascript, expr: '"$" + "WM_NOPE"'}}}

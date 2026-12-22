@@ -23,6 +23,7 @@ roots:
   - flow: f/host/args_host
   - flow: f/host/args_built
   - flow: f/host/identity
+  - flow: f/host/refs
   - script: f/host/sleep
   - script: f/host/lazy_cycle
 host_modules: [f/host/scopes.ts, f/host/pool.ts, ../hostlib/tenant.ts, f/host/lazy/a.ts, f/host/lazy/b.ts, f/host/argsfile.ts]

@@ -284,7 +284,7 @@ func (s *Session) Run(ctx context.Context, fixtures []*conformance.Fixture) (*Re
 	defer sink.Shutdown()
 	sinkURL := fmt.Sprintf("http://host.docker.internal:%d", port)
 
-	file, err := WriteComposeFile(tmp, SessionConfigs[s.Config])
+	file, err := WriteComposeFile(tmp, SessionConfigs[s.Config], PinOf(s.Config).Image())
 	if err != nil {
 		return rep, err
 	}
@@ -328,7 +328,7 @@ func (s *Session) pull(ctx context.Context, rep *Report) error {
 	}
 	rep.Session.Arch = arch
 	var missing []string
-	for _, img := range Images {
+	for _, img := range ImagesOf(PinOf(s.Config)) {
 		_, ok, err := InspectImage(ctx, s.Docker, img.Ref)
 		if err != nil {
 			return err
@@ -371,7 +371,7 @@ func (s *Session) pull(ctx context.Context, rep *Report) error {
 	} else {
 		rep.Session.FreeAfterBytes = free
 	}
-	for _, img := range Images {
+	for _, img := range ImagesOf(PinOf(s.Config)) {
 		info, ok, err := InspectImage(ctx, s.Docker, img.Ref)
 		if err != nil {
 			return err
@@ -416,7 +416,8 @@ func (s *Session) teardown(c Compose, rep *Report) error {
 func (s *Session) session(ctx context.Context, rep *Report, fixtures []*conformance.Fixture, tmp, sinkURL string, sink *Sink, replay *conformance.ReplayService, upAt time.Time) error {
 	c := &Client{BaseURL: s.base()}
 	sinceUp := time.Since(upAt)
-	boot, err := WaitReady(ctx, c, s.Workers, time.Second, 180*time.Second)
+	pin := PinOf(s.Config)
+	boot, err := WaitReadyPin(ctx, c, pin, s.Workers, time.Second, 180*time.Second)
 	rep.Session.VersionAfterMS = (sinceUp + boot.VersionAfter).Milliseconds()
 	rep.Session.HealthyAfterMS = (sinceUp + boot.HealthyAfter).Milliseconds()
 	if err != nil {
@@ -425,7 +426,11 @@ func (s *Session) session(ctx context.Context, rep *Report, fixtures []*conforma
 	if err := Bootstrap(ctx, c); err != nil {
 		return err
 	}
+	if err := CheckVersion(ctx, c, pin); err != nil {
+		return err
+	}
 	cli := s.CLI
+	cli.Pinned = pin.CLIVersion
 	cli.Home = filepath.Join(tmp, "cli-home")
 	cli.ConfigDir = filepath.Join(tmp, "cli-config")
 	for _, d := range []string{cli.Home, cli.ConfigDir} {
@@ -449,13 +454,13 @@ func (s *Session) session(ctx context.Context, rep *Report, fixtures []*conforma
 	}
 	base := Provenance{
 		Oracle: OracleProvenance{
-			Version:       OracleVersion,
-			Image:         WindmillImage,
+			Version:       pin.Version,
+			Image:         pin.Image(),
 			ImageID:       rep.Session.Images["windmill"].ID,
 			ImageRevision: rep.Session.Images["windmill"].Labels["org.opencontainers.image.revision"],
 			Postgres:      PostgresImage,
 			PostgresID:    rep.Session.Images["db"].ID,
-			CLI:           CLIPackage,
+			CLI:           pin.CLIPackage(),
 			CLIVersion:    cliVersion,
 		},
 		Harness: s.Harness,
@@ -501,7 +506,7 @@ func (s *Session) session(ctx context.Context, rep *Report, fixtures []*conforma
 		var runs []conformance.Run
 		for _, r := range f.Runs {
 			if r.Recorded != nil {
-				if err := CheckRecordingIdentity(r.Recorded.Provenance); err != nil {
+				if err := pin.CheckRecording(r.Recorded.Provenance); err != nil {
 					rep.Runs = append(rep.Runs, RunReport{Fixture: name, Run: r.Name, Outcome: OutcomeRefused, Error: err.Error()})
 					continue
 				}
@@ -1304,6 +1309,12 @@ type Provenance struct {
 // recording_identity_mismatch. Dates, timings, the host and the other
 // provenance fields are never checked.
 func CheckRecordingIdentity(provenance json.RawMessage) error {
+	return ReferencePin.CheckRecording(provenance)
+}
+
+// CheckRecording is CheckRecordingIdentity for a recording of a session
+// that runs p (SessionPins): its version, image and CLI must be p's.
+func (pin Pin) CheckRecording(provenance json.RawMessage) error {
 	var p struct {
 		Oracle *struct {
 			Version *string `json:"version"`
@@ -1319,9 +1330,9 @@ func CheckRecordingIdentity(provenance json.RawMessage) error {
 		got  *string
 		want string
 	}{
-		{"oracle.version", p.Oracle.Version, OracleVersion},
-		{"oracle.image", p.Oracle.Image, WindmillImage},
-		{"oracle.cli", p.Oracle.CLI, CLIPackage},
+		{"oracle.version", p.Oracle.Version, pin.Version},
+		{"oracle.image", p.Oracle.Image, pin.Image()},
+		{"oracle.cli", p.Oracle.CLI, pin.CLIPackage()},
 	} {
 		got := "(absent)"
 		if f.got != nil {

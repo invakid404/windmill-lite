@@ -1,7 +1,9 @@
 package oracle
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -173,5 +175,52 @@ func TestDockerEnvDropsTopologyVariables(t *testing.T) {
 	got := dockerEnv([]string{"PATH=/bin", "COMPOSE_PROFILES=workers2", "COMPOSE_FILE=x.yml", "DOCKER_DEFAULT_PLATFORM=linux/arm64", "DOCKER_HOST=unix:///x", "HOME=/h"})
 	if want := []string{"PATH=/bin", "DOCKER_HOST=unix:///x", "HOME=/h"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// WriteComposeFile runs the session's image in every Windmill service, the
+// second worker's included, for the reference pin and for each pin of
+// SessionPins; the reference pin's file is compose.yaml unchanged, and
+// the Postgres service never changes.
+func TestWriteComposeFilePins(t *testing.T) {
+	pins := map[string]Pin{"": ReferencePin}
+	for config, p := range SessionPins {
+		pins[config] = p
+	}
+	for config, p := range pins {
+		for _, image := range []string{p.Image(), ""} {
+			if image == "" && config != "" {
+				continue
+			}
+			dir := t.TempDir()
+			path, err := WriteComposeFile(dir, nil, image)
+			if err != nil {
+				t.Fatalf("%q: %v", config, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config == "" && !bytes.Equal(data, ComposeFile()) {
+				t.Errorf("the reference pin's file (image %q) differs from compose.yaml", image)
+			}
+			var c struct {
+				Services map[string]struct {
+					Image string `yaml:"image"`
+				} `yaml:"services"`
+			}
+			if err := yaml.Unmarshal(data, &c); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"db": PostgresImage, "windmill": p.Image(), "worker": p.Image()}
+			if len(c.Services) != len(want) {
+				t.Fatalf("%q: services %v", config, c.Services)
+			}
+			for name, image := range want {
+				if got := c.Services[name].Image; got != image {
+					t.Errorf("%q: service %s runs %s, want %s", config, name, got, image)
+				}
+			}
+		}
 	}
 }

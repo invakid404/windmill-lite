@@ -1,0 +1,25 @@
+{
+ "summary": "mid",
+ "value": {
+  "modules": [
+   {
+    "id": "m",
+    "value": {
+     "type": "flow",
+     "path": "f/wl_refs/child",
+     "input_transforms": {
+      "x": {
+       "type": "javascript",
+       "expr": "flow_input.x"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "schema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {}
+ }
+}

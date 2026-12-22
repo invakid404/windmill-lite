@@ -1,0 +1,107 @@
+# a:mk(k="mixed") l:for(results.a){ b:echo(x=flow_input.iter.value) } args={"r": "$res:f/wl_refs/r"}
+# Windmill 1.862.0: ok, [{"got": "ok"}, {"got": {"host": "h1"}}, {"got": "ok2"}], scripts run: 3
+# Windmill 1.917.0: ok, [{"got": "ok"}, {"got": {"host": "h1"}}, {"got": "ok2"}], scripts run: 3
+spec: [JE-53/g]
+target: f/wl_refs/it_partial_ok
+args: {"r": "$res:f/wl_refs/r"}
+expect: {
+    "status": "success",
+    "result": [
+      {
+        "got": "ok"
+      },
+      {
+        "got": {
+          "host": "h1"
+        }
+      },
+      {
+        "got": "ok2"
+      }
+    ],
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "mixed"
+        },
+        "result": [
+          "ok",
+          "$res:f/wl_refs/r",
+          "ok2"
+        ]
+      },
+      "m:l": {
+        "status": "success",
+        "result": [
+          {
+            "got": "ok"
+          },
+          {
+            "got": {
+              "host": "h1"
+            }
+          },
+          {
+            "got": "ok2"
+          }
+        ]
+      },
+      "m:l/i:0/m:b": {
+        "status": "success",
+        "args": {
+          "x": "ok"
+        },
+        "result": {
+          "got": "ok"
+        }
+      },
+      "m:l/i:1/m:b": {
+        "status": "success",
+        "args": {
+          "x": "$res:f/wl_refs/r"
+        },
+        "result": {
+          "got": {
+            "host": "h1"
+          }
+        },
+        "resolved_args": {
+          "x": {
+            "host": "h1"
+          }
+        }
+      },
+      "m:l/i:2/m:b": {
+        "status": "success",
+        "args": {
+          "x": "ok2"
+        },
+        "result": {
+          "got": "ok2"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:l/i:0/m:b>",
+        "step": "echo",
+        "x": "ok"
+      },
+      {
+        "root": "<job:>",
+        "job": "<job:m:l/i:1/m:b>",
+        "step": "echo",
+        "x": {
+          "host": "h1"
+        }
+      },
+      {
+        "root": "<job:>",
+        "job": "<job:m:l/i:2/m:b>",
+        "step": "echo",
+        "x": "ok2"
+      }
+    ]
+  }

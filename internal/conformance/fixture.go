@@ -67,8 +67,14 @@ type Fixture struct {
 	// wl.Options.ResultPollsForAllJobs, so that its steps' result polls
 	// answer for every job of a live run. The oracle, where Windmill
 	// always answers them, ignores it.
-	ResultPollsForAllJobs bool   `json:"result_polls_for_all_jobs,omitempty"`
-	Note                  string `json:"note,omitempty"`
+	ResultPollsForAllJobs bool `json:"result_polls_for_all_jobs,omitempty"`
+	// RefuseComputedReferences runs the fixture on windmill-lite with
+	// wl.Options.RefuseComputedReferences: the reference rule of Windmill
+	// 1.901.0 and later, which the pinned release does not have (JE-53).
+	// Such a fixture is recorded on a release that has the rule
+	// (oracle.session windmill_1917), which ignores the field.
+	RefuseComputedReferences bool   `json:"refuse_computed_references,omitempty"`
+	Note                     string `json:"note,omitempty"`
 
 	// Setup is setup.yaml, or nil when the fixture has none.
 	Setup *Setup `json:"-"`

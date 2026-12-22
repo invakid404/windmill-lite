@@ -12,10 +12,11 @@ defined in the [index](README.md#legend).
 
 **ID prefixes in this file:** `JE-` (flow expression evaluation); `JE-Vn` findings come from the independent check of the draft. Each `JE-Vn` finding is placed directly after the finding it extends. `JE-4` is withdrawn.
 
-**Cases:** a finding's **Conformance** line links its cases in [conformance.md](conformance.md#expressions). The [oracle](../glossary.md#oracle) has recorded 189 of this area's 203 cases, and each recorded case names its recording. The other 14 are source-derived:
+**Cases:** a finding's **Conformance** line links its cases in [conformance.md](conformance.md#expressions). The [oracle](../glossary.md#oracle) has recorded 214 of this area's 231 cases, and each recorded case names its recording. The 25 recorded cases of [JE-53](#je-53) and [JE-54](#je-54) are of CE `v1.917.0`, since the pin does not have their rule. [JE-53/s](conformance.md#je-53) and [JE-54/i](conformance.md#je-54) are policy cases, and the other 15 are source-derived:
 
 - [JE-16/c](conformance.md#je-16) and [JE-V5/a](conformance.md#je-v5) are evaluator- or host-level cases that no flow run can observe: a raw `-0` that no flow input can carry, and a count of the reads. windmill-lite checks the raw negative-zero case against its own evaluator instead (`internal/expr/testdata/pipeline/je-16.json`);
 - [JE-19/e](conformance.md#je-19) and [JE-19/f](conformance.md#je-19) need a restarted run, which is `EE`: the CE image has no restart;
+- [JE-53/q](conformance.md#je-53), a loop that never stops, cannot be compared: windmill-lite records a canceled loop as failed, where Windmill records it canceled with its module in progress ([CF-28](control-flow.md#cf-28));
 - [JE-49/e](conformance.md#je-49) is not recorded because deploying its flow crashed the CE server. The design README's [recording requests](../design/README.md#recording-requests) ask for it again;
 - nine are derived from Windmill's source, at the version that their finding's tag line names, and are not recorded yet: [JE-10/e](conformance.md#je-10), [JE-11/b and JE-11/d](conformance.md#je-11), [JE-16/g and JE-16/h](conformance.md#je-16), [JE-17/d](conformance.md#je-17), [JE-18/e](conformance.md#je-18), [JE-42/k](conformance.md#je-42) and [JE-44/f](conformance.md#je-44).
 
@@ -800,6 +801,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
   - Omitted payloads and unknown types: [JE-V4](#je-v4).
   - **On error,** the step is *still pushed*, with an empty argument map and a pre-run error. When it is picked up, it fails without running, with result ``{"error":{"name":"ExecutionErr","message":"Error during isolated evaluation of expression `<expr>`:\n<evaluator error>"}}``. This is an ordinary step failure: `retry`, `continue_on_error` and the failure module apply as for any failure ([execution](execution.md); surrounding error fields such as `step_id` are defined there).
     - When the body of a collapsed loop ([JE-36](#je-36)) fails a transform, the message is prefixed `could not transform input using an expr: `.
+    - Since `v1.901.0` (not at the pin), a transform whose value holds a reference that is neither written in it nor passed as flow input fails the same way, with its own message ([JE-53](#je-53)).
     - If several transforms would fail, the reported one is whichever is evaluated first in that pass's order; the others are never evaluated. Which one that is is not fixed, and may change from pass to pass (JE-23/e records it changing).
   - **Transforms are not evaluated at all** when:
     - the step is skipped by `skip_if`;
@@ -824,7 +826,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
   - When an ordinary step (a script or flow module) is retried, the new attempt's arguments are the failed attempt's **recorded** arguments (O2). Its input transforms are **not** re-evaluated, so `variable()`, `resource()` and `results` reads inside them are not repeated.
   - The restoration of P after a retry ([JE-36](#je-36) rule 3) happens before `skip_if`, iterator and `timeout` evaluation; it does not mean the transforms run again.
   - Marker strings in the recorded arguments are resolved again when the new job runs ([JE-41](#je-41)), so they can pick up changed values.
-  - **After a failed transform,** the first attempt was pushed with an empty argument map plus the pre-run error ([JE-23](#je-23)). An ordinary retry reuses the empty map and runs the script without that error.
+  - **After a failed transform,** the first attempt was pushed with an empty argument map plus the pre-run error ([JE-23](#je-23)). An ordinary retry reuses the empty map and runs the script without that error. Since `v1.901.0` a refused reference ([JE-53](#je-53)) is retried the same way.
   - Collapsed loop bodies ([JE-36](#je-36)) evaluate the body's transforms while building each iteration's arguments; this rule is about ordinary steps only.
 - **Evidence:** `backend/windmill-worker/src/worker_flow.rs:3758-3795`, `:3887-3904`, `:4168-4194`, `:4269-4283`, `:4403-4436`; `backend/windmill-worker/src/common.rs:80-89`.
 - **Conformance:** [JE-V2/a–c](conformance.md#je-v2)
@@ -1171,6 +1173,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
 - **Rule:**
   - **Where:** strings that reference variables and resources are **not** resolved by the expression evaluator or by flow transforms. They are resolved when a **leaf step job** (a script) builds its arguments, just before it runs.
   - **What:** every top-level argument of that job, wherever it came from: a static transform, an expression result (an expression returning `"$var:u/x/y"` is resolved too), or a `flow_input` value passed through.
+  - **Since `v1.901.0`** (not at the pin), a computed argument that holds a reference neither written in its expression nor passed as flow input fails before it is resolved ([JE-53](#je-53)).
   - **What expressions see:** the **unresolved** strings. For example, `flow_input.db` is the literal `"$res:f/x/db"`. The one exception is `flow_env` ([JE-38](#je-38)). Since v1.855.0 an input transform that reads a `flow_env` entry exactly stores the entry as written, so its markers reach the leaf step too (JE-38, re-checked at v1.862.0).
   - **Not resolved on the way:** a loop module's iterator values, branch predicates, and subflow inputs at the subflow boundary. Each is resolved later, in whichever leaf step finally receives it.
   - **Recorded arguments keep the markers.** Resolution writes a separate, per-attempt map or arguments file (O3) and never updates the job's stored arguments (O2) ([JE-V3](#je-v3)). A retry resolves the markers again ([JE-V2](#je-v2)).
@@ -1213,6 +1216,7 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
      - Arrays are walked only at nesting depth ≤ 2 (the top-level value is depth 0) and only when they have ≤ 1000 items. Deeper or larger arrays pass through unresolved.
      - **Any** value reached at depth 50 or more, of any type, fails the step; the check happens before the value's type is looked at. The message is ``Maximum resource/variable interpolation depth (50) exceeded for `<name>`; this usually indicates a circular `$res:` or `$var:` reference``. Since arrays beyond depth 2 are never walked, in practice the guard is reached only through nested objects.
   4. **Errors fail the step.** ``Variable <path> not found for `<name>`: <cause>`` and ``Resource <path> not found for `<name>`: <cause>`` are "not found" errors. `<name>` is the innermost object key, or the argument name at the top level.
+  5. **Since `v1.901.0`** (not at the pin), a computed argument can fail before these rules run, when it holds a reference that its expression does not write and the flow's input does not hold ([JE-53](#je-53)). Its references are those of JE-53, which counts arrays at any depth.
 
   Resolved values are observed at O3.
 - **Evidence:** `backend/windmill-worker/src/common.rs:162-210`, `:260-399` (depth guard `:273-280`); tests `:2275-2345`. Serde's positions: `serde_json` 1.0.151 (`backend/Cargo.lock:11151-11154`) `src/read.rs:421-430` (line and byte column of an index), `:573-581` (the position of the byte read last, or of the byte looked at). `$encrypted:`: `backend/windmill-worker/src/common.rs:320-358` (the key with the root job id, the parse, the masks, the HTTP refusal); `backend/windmill-common/src/variables.rs:150-161` (the key: workspace key, salt, suffix), `:263-271` (the decryption error texts); magic-crypt 3.1.13 (`backend/Cargo.lock:7284-7287`) `src/traits.rs:75-90` (base64 first, then decryption, then UTF-8), `src/errors.rs:50-61` (each cause's own message); base64 0.21.7 `src/engine/general_purpose/mod.rs:257-264`, `:332`, `:347` (canonical padding required), `src/decode.rs:30-41` (the messages); block-modes 0.8.1 `src/traits.rs:68-75` and block-padding 0.2.1 `src/lib.rs:167-182` (a length that is not a whole number of blocks, or bad padding, is the one decryption error). `CUSTOM_INSTANCE_DB/`: `backend/windmill-worker/src/common.rs:305`. `$encrypted:` at v1.862.0: `backend/windmill-worker/src/common.rs:340-378 @ v1.862.0` (the key with the root job id `:345-351`, the parse and its text `:365-369`, the masks `:353-364`, the agent-worker refusal `:372-376`); `backend/windmill-common/src/variables.rs:369-386 @ v1.862.0` (the key: workspace key, salt, suffix), `:511-521` (one text for every failure, the cause only logged); `backend/windmill-common/src/workspace_crypt.rs:9-18 @ v1.862.0` (the two formats), `:155-160` (standard base64, then decryption, then UTF-8), `:186-195` (the GCM format first, then CBC), `:217-235` (the GCM format's checks).
@@ -1243,6 +1247,78 @@ Every flow expression goes through one entry point. It **trims** the text ([JE-5
 - **Evidence:** `backend/windmill-worker/src/common.rs:162-164`, `:320-355` (where `$encrypted:` registers log masks); `backend/windmill-store/src/variables.rs:1476-1482`, `:1539`.
 - **Conformance:** none (the extension point below is not Windmill behaviour).
 - **Design note (not Windmill behaviour):** a windmill-lite host secret resolver would need to cover the leaf-step argument resolution of [JE-41](#je-41) and [JE-42](#je-42) (including the pre-check), `variable()` and `resource()` inside expressions ([JE-20](#je-20)), and `flow_env` resolution ([JE-38](#je-38)). A new prefix would be a windmill-lite extension and must not change how the existing markers behave.
+
+<a id="je-53"></a>
+### JE-53 · Since `v1.901.0`, a computed argument may hold only a written or input reference
+
+**Scope:** later · **Confidence:** high (oracle-observed on CE `v1.917.0`) · **Status:** confirmed · not at the pin: Windmill `v1.901.0` and later, measured on CE `v1.917.0`
+
+- **Version.** The pinned `v1.862.0` has no such rule: it resolves every reference that reaches a leaf step ([JE-41](#je-41)). The release notes of `v1.901.0` announce the rule as "resolve only written or input references in values computed during a flow run", and CE `v1.917.0` shows it. windmill-lite follows it only when a host turns it on ([D27](../design/0001-equivalence-contract.md#5-named-deviations)).
+- **Rule:**
+  - **What is checked.** Every value that an expression computes and that becomes a job's arguments:
+    - an input transform of a `script`, `rawscript` or `flow` step, in a loop or branch body too, and of the failure module;
+    - a for loop's `iterator`.
+  - **What is not checked:**
+    - static inputs, at any depth;
+    - expressions whose value never becomes arguments: branch predicates, `skip_if`, `stop_after_if`, `sleep`, `timeout` and the flow's result. For `sleep` this is windmill-lite's reading: the observed sleep read `results`, which a sleep's scope lacks, and failed before it saw a reference;
+    - an `identity` step, which passes its input on: the step that reads it is checked;
+    - an input transform that reads a `flow_env` entry exactly, where [JE-38](#je-38) stores the entry unresolved: at any step, but into a subflow called by path only for a secret entry.
+  - **Unmeasured.** An exact read of a non-secret entry into a subflow called by path stores the entry's resolved value (JE-38, step 2). windmill-lite checks that value, so an entry that resolves to a reference is refused. No observation covers it; `TestRefuseComputedReferencesEnvIntoSubflow` in `internal/engine` tests windmill-lite's choice.
+  - **References.** A string value, at any depth of the computed value (object members' values and array items, never keys), that starts with `$res:`, `$var:`, `$jsonvar:`, `$encrypted:` or `$WM_`. Whatever follows the marker counts: `$res:` alone, `$res:x`, a missing resource, a path with `..`, a trailing newline, `$WM_NOPE`. Arrays count at any depth, deeper than [JE-42](#je-42)'s walk.
+  - **Not references:** a marker inside a longer string (`"x $res:…"`, `"db=$res:…"`, a leading space), a reference inside a JSON-encoded string, an object key, `$RES:…`, `$wm_flow_path`, `$NAME`, `$` and `$res`.
+  - **Two exceptions.** A reference passes when the expression's text writes it ([JE-54](#je-54)), or when it equals a string value anywhere in the current flow's input:
+    - in a loop body the input includes `iter`, so the iteration's value passes;
+    - a step result or a `JSON.parse` that equals an input string passes too;
+    - `flow_env` values are not input: a step result equal to a `flow_env` entry is refused;
+    - not enough: the reference as an input key, inside a longer input string or a JSON string, a sibling path or a folder prefix in the input, or a value sliced, trimmed or built from input.
+  - **Subflows.** Each flow is checked against its own input. A static reference given to a subflow step reaches the child's `flow_input`, and passes there and in a grandchild. A reference in the parent's input does not help a child that computes it, and a computed reference given to a subflow step is refused at that step, so the child never starts.
+  - **The refusal.** The step's job is created and fails before its script starts, with the stored arguments `{}`. Its result is `{"error":{"name":"ExecutionErr","message":"<text>"}}`, with no `step_id` and no location. `<text>` is ``Step `<id>`, input `<name>`: the expression produced `<ref>`, which is neither written in the expression nor passed as a flow input. References built at runtime are not resolved. Write it literally (at least up to its folder or user, as in `$res:f/folder/${...}`), pass it as a flow input, or <ending>``.
+  - **The ending** names what to use instead, `<path>` being the reference without its marker:
+    - `$res:`: ``fetch it in the script with `getResource("<path>")` (TypeScript) or `wmill.get_resource("<path>")` (Python).``;
+    - `$var:` and `$jsonvar:`: the same with `getVariable` and `wmill.get_variable`;
+    - `$WM_<NAME>`: ``read the `WM_<NAME>` environment variable in the script.``;
+    - `$encrypted:`: `pass the original value through unchanged.`
+  - **Several references.** With several bad inputs, one is named, and which one varies, as with [JE-23](#je-23)'s order.
+  - **windmill-lite's choice** ([JE-53/s](conformance.md#je-53)), not observed: within one value, the first refused string in the value's text is named. The rule runs right after evaluation, before the iterator's array check and the storage checks of the arguments ([FX-48](execution.md#fx-48)).
+  - **A collapsed loop body** ([JE-36](#je-36)) gives the text the prefix `could not transform input using an expr: ` and names the loop's id, as a failed transform there does.
+  - **A refused iterator** fails as a throwing iterator does ([JE-30](#je-30), [JE-35](#je-35)), with the text ``Step `<loop id>`, iterator: …``. At a later transition the flow fails with the chaining `InternalError`; at the root's first module the loop step fails with `Anyhow` and `Error: <text>` plus a location, and the failure module runs.
+
+**Handling.** A refused step fails like a step whose transform throws ([JE-23](#je-23), [FX-14](execution.md#fx-14)):
+
+| Setting | What happens |
+|---|---|
+| none | the flow fails with the refusal |
+| `retry`, constant or exponential | a retry runs the script with the stored `{}` ([JE-V2](#je-v2)), so its parameter is missing. A `flow` step whose own input was refused starts the subflow with an empty input on the retry. When a step inside the child is refused instead, the retry runs the child again, the step is refused again, and the flow fails |
+| `retry` with `retry_if` false | no retry; the flow fails |
+| `continue_on_error` | the next step gets the refusal as the step's result, and the flow goes on |
+| `stop_after_if` | not evaluated on the failed step. Without `continue_on_error` the flow fails, `skip_if_stopped` or not; with it the flow goes on |
+| failure module | runs, with the refusal as `error` and `previous_result`; its own inputs are checked, so an `error.message` that is a reference refuses it, unless the flow's input holds that reference |
+| `skip_failures` in a loop body | the iteration's result is the refusal, and the loop goes on |
+| `skip_failure` of a `branchall` branch | the branch's result is the refusal, and the other branches run |
+| a refused iterator | `continue_on_error`, `skip_failures`, `retry` and a failure module on a later step do not catch it |
+| a `whileloopflow` with `skip_failures` whose `stop_after_if` is on the refused step | **the loop never stops**: the condition is never evaluated. At `v1.862.0` the same loop stopped after one iteration. Without `skip_failures` the loop fails at its first iteration |
+
+- **Evidence:** observed on unmodified CE `v1.917.0` images and compared with CE `v1.862.0`. The recordings of the fixtures `conformance/flows/je/je-53-values`, `je-53-inputs`, `je-53-sites`, `je-53-handling` and `je-53-sealed` (session `windmill_1917`, [OR-1](oracle.md#or-1)) hold every case but [JE-53/q](conformance.md#je-53), which a measurement observed: canceled after 12 s, the loop had run five iterations. Release notes of Windmill `v1.901.0`.
+- **Conformance:** [JE-53/a–s](conformance.md#je-53)
+
+<a id="je-54"></a>
+### JE-54 · When a reference counts as written in the expression
+
+**Scope:** later · **Confidence:** high (oracle-observed on CE `v1.917.0`) · **Status:** confirmed · not at the pin: Windmill `v1.901.0` and later, measured on CE `v1.917.0`
+
+- **Rule:** the first exception of [JE-53](#je-53) reads the expression's text as written, not its value.
+  - **A whole reference.** A quote character (`"`, `'` or a backtick) immediately followed by the whole reference covers it, wherever it stands: used or unused, as an object key, in a statement, or inside a comment.
+  - **A folder or user prefix.** For `$res:`, `$var:` and `$jsonvar:`, a quote followed by the marker and the path's first two segments with the trailing slash covers every reference of **that marker** below them. `"$res:f/wl_refs/"` covers `$res:f/wl_refs/r`, so `` `$res:f/wl_refs/${name}` `` passes, and so does `"$res:u/admin/" + name`.
+  - **Whole only.** `$encrypted:` and `$WM_` references are covered only whole: `"$encrypted:ab"` does not cover `$encrypted:abcd`, and `"$WM_"` covers nothing.
+- **Not enough:**
+  - an unquoted mention in a comment; a `\u0024` escape; a regular-expression literal;
+  - text after `${…}` in a template literal (`` `${1}$res:…` ``), or a literal that starts with other text (`"x $res:f/wl_refs/"`);
+  - too short a prefix: `$res:` alone, `$res:f/`, `$res:u/`, a folder without its trailing slash (`"$res:f/wl_refs" + "/r"`), a partial folder name, or the marker split across literals (`"$re" + "s:…"`);
+  - another folder that shares a prefix (`$res:f/wl_refs2/`), or another marker (`"$var:f/x/"` does not cover `$jsonvar:f/x/…`);
+  - a literal in another input of the same step, in that step's static input, or in another step.
+- **Evidence:** observed on unmodified CE `v1.917.0` images; the recordings of the fixture `conformance/flows/je/je-54-written` (session `windmill_1917`, [OR-1](oracle.md#or-1)). Release notes of Windmill `v1.901.0`.
+- **Conformance:** [JE-54/a–i](conformance.md#je-54)
+- **Not observed:** what an escaped quote, a quote inside a literal that starts with other text, or a first path segment other than `f` and `u` do. [JE-54/i](conformance.md#je-54) states windmill-lite's choices for them.
 
 ## F. JSON at the database boundary
 

@@ -485,6 +485,11 @@ host's identity sets it, must be the real Windmill's.
   no job there, in any spelling of the UUID that the job API takes. Any
   other value goes as the step sent it.
 - The token goes as the bearer token. The job belongs to the token's user.
+- On Windmill 1.898.0 and later, the references in the job's arguments
+  resolve with the token's own access. A token scoped to running jobs alone
+  gets each reference replaced by a "not resolved" text, and the job still
+  succeeds, so the token also needs `resources:read` and `variables:read`
+  ([WA-51](../semantics/client-api.md#wa-51)).
 - Redirects are not followed: the step gets the redirect as the answer, and
   the token goes nowhere else.
 - The request is sent at most once, as a run request is not idempotent.

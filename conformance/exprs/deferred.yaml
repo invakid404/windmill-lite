@@ -44,6 +44,15 @@ deferred:
   - case: JE-49/e
     reason: a flow_env member nested 128 levels deep deploys and fails at the binding, its column counted in the member's own text (Q-JE-15); batch E3f could not record it, because deploying that flow stopped the CE standalone server (it answered nothing within two seconds of the deployment, oracle run 40990751153), which ended the session; the spec team is asked to settle it (internal/oracle/testdata/batches/e3f.json)
     checked_in: B2b (internal/expr's recursion limit on a bound context value, JE-49), end to end with PF2's resolution of flow_env; not encoded yet
+  - case: JE-53/q
+    reason: a while loop whose stop_after_if sits on a refused step never stops on Windmill v1.917.0, and only a cancellation ends it; a canceled while loop ends failure in windmill-lite and canceled on Windmill with its module in progress (CF-28), so no recording of it can compare
+    checked_in: internal/engine, TestRefuseComputedReferencesWhileNeverStops (the loop runs on until the host cancels it, and each refused iteration holds the refusal)
+  - case: JE-53/s
+    reason: a policy case, windmill-lite's choices where Windmill v1.917.0 was not observed (which of several refused strings in one value is named, and that the rule runs before the iterator's array check and the storage checks)
+    checked_in: internal/engine, TestReferenceCases (the policy cases of conformance/refs/je-53.yaml) and TestRefuseComputedReferencesIteratorString
+  - case: JE-54/i
+    reason: a policy case, windmill-lite's reading of what Windmill v1.917.0 was not observed doing (an escaped quote, a quote inside a literal that starts with other text, a first path segment other than f and u)
+    checked_in: internal/engine, TestReferenceCases (the policy cases of conformance/refs/je-54.yaml)
   - case: JE-V5/a
     reason: the transforms are taken in a hash map's order, which is not fixed and may change between runs, so on the oracle which one fails first is not stable and neither is a recording; it is a host- or evaluator-level case, with a variable service that records its calls
     checked_in: B2b, PF2

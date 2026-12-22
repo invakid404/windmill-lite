@@ -1,0 +1,72 @@
+# a:mk(k="list") b:echo(x=[results.a[0], "$var:f/wl_refs/" + "v", "$var:" + "f/wl_refs/v"]) args={"r": "$res:f/wl_refs/r"}
+# Windmill 1.862.0: ok, {"got": [{"host": "h1"}, "plain", "plain"]}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": [{"host": "h1"}, "plain", "plain"]}, scripts run: 1
+spec: [JE-54/b]
+target: f/wl_refs/two_refs_one_ok
+args: {"r": "$res:f/wl_refs/r"}
+expect: {
+    "status": "success",
+    "result": {
+      "got": [
+        {
+          "host": "h1"
+        },
+        "plain",
+        "plain"
+      ]
+    },
+    "steps": {
+      "m:a": {
+        "status": "success",
+        "args": {
+          "k": "list"
+        },
+        "result": [
+          "$res:f/wl_refs/r",
+          "$res:f/wl_refs/r"
+        ]
+      },
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": [
+            "$res:f/wl_refs/r",
+            "$var:f/wl_refs/v",
+            "$var:f/wl_refs/v"
+          ]
+        },
+        "result": {
+          "got": [
+            {
+              "host": "h1"
+            },
+            "plain",
+            "plain"
+          ]
+        },
+        "resolved_args": {
+          "x": [
+            {
+              "host": "h1"
+            },
+            "plain",
+            "plain"
+          ]
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": [
+          {
+            "host": "h1"
+          },
+          "plain",
+          "plain"
+        ]
+      }
+    ]
+  }

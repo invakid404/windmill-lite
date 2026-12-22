@@ -1,11 +1,11 @@
 # Windmill semantics reference
 
-**Current state:** 352 [findings](../glossary.md#finding) in eight area
-files, and a catalogue of 1,107
+**Current state:** 354 [findings](../glossary.md#finding) in eight area
+files, and a catalogue of 1,135
 [conformance cases](../glossary.md#conformance-case). Seven area files are
 pinned at Windmill `v1.862.0` and one, licensing.md, is still at the
 previous pin, `v1.767.0` ([Pinned version](#pinned-version)). The
-[oracle](../glossary.md#oracle) has recorded 715 of the cases. No finding is
+[oracle](../glossary.md#oracle) has recorded 740 of the cases. No finding is
 unsettled.
 
 This README covers `docs/semantics/`: this index and the area files that it
@@ -28,11 +28,17 @@ numbered findings. windmill-lite's code and tests cite these findings.
     ([recording](../glossary.md#recording)).
   - `source-derived`: not recorded. The output usually comes from Windmill's
     pinned source, and sometimes from windmill-ts at its pinned commit, from
-    both, or from a rule of windmill-lite or of the oracle harness; the
-    case, its finding and the area's notation say which.
+    both, or from a rule of windmill-lite or of the oracle harness. One
+    case, [JE-53/q](conformance.md#je-53), comes from a measurement that no
+    recording holds. The case, its finding and the area's notation say
+    which.
   - `policy`: a check of a choice that windmill-lite makes, not of Windmill
     behaviour.
-- **Other Windmill versions:** the reference claims nothing about them.
+- **Other Windmill versions:** the reference claims nothing about them,
+  except where a finding names a later release. [JE-53](expressions.md#je-53)
+  and [JE-54](expressions.md#je-54) state a rule of Windmill `v1.901.0`
+  and later, measured on CE `v1.917.0`, which windmill-lite follows only
+  when a host turns it on.
   Where the source and the [public documentation](https://www.windmill.dev/docs)
   disagree, the finding follows the source at the pin and notes the
   disagreement.
@@ -107,12 +113,12 @@ names it, such as "recorded on CE `v1.767.0`".
 | [openflow.md](openflow.md) | 52 | 42 | 9 | 1 | 0 | 14 | 2 | 0 | 51 | 13 | 156 |
 | [execution.md](execution.md) | 58 | 47 | 9 | 2 | 0 | 0 | 7 | 0 | 54 | 21 | 180 |
 | [control-flow.md](control-flow.md) | 37 | 30 | 6 | 0 | 1 | 0 | 11 | 0 | 36 | 19 | 124 |
-| [expressions.md](expressions.md) | 57 | 40 | 14 | 3 | 0 | 0 | 18 | 0 | 54 | 17 | 203 |
+| [expressions.md](expressions.md) | 59 | 40 | 16 | 3 | 0 | 0 | 18 | 0 | 54 | 17 | 231 |
 | [languages.md](languages.md) | 64 | 45 | 17 | 0 | 2 | 3 | 13 | 0 | 62 | 28 | 217 |
 | [client-api.md](client-api.md) | 41 | 29 | 10 | 1 | 1 | 0 | 8 | 0 | 41 | 13 | 135 |
 | [oracle.md](oracle.md) | 40 | 37 | 2 | 0 | 1 | 0 | 3 | 0 | 39 | 18 | 89 |
 | [licensing.md](licensing.md) | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 1 | 3 |
-| **Total** | **352** | **273** | **67** | **7** | **5** | **17** | **62** | **0** | **340** | **130** | **1107** |
+| **Total** | **354** | **273** | **69** | **7** | **5** | **17** | **62** | **0** | **340** | **130** | **1135** |
 
 How to read the columns:
 
@@ -139,8 +145,8 @@ How to read the columns:
 - **Question entries** include answered questions, which keep their
   numbers. The licence question in openflow.md points to licensing.md,
   where it lives as [Q-OF-7](licensing.md#q-of-7).
-- **Conformance cases:** 715 are `oracle-observed`, 385 are
-  `source-derived`, and 7 are windmill-lite `policy` checks rather than
+- **Conformance cases:** 740 are `oracle-observed`, 386 are
+  `source-derived`, and 9 are windmill-lite `policy` checks rather than
   Windmill behaviour ([conformance.md](conformance.md#summary)).
 
 <a id="legend"></a>

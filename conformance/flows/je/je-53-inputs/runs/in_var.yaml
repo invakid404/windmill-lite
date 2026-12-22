@@ -1,0 +1,34 @@
+# b:echo(x=[flow_input.x][0]) args={"x": "$var:f/wl_refs/v"}
+# Windmill 1.862.0: ok, {"got": "plain"}, scripts run: 1
+# Windmill 1.917.0: ok, {"got": "plain"}, scripts run: 1
+spec: [JE-53/g]
+target: f/wl_refs/in_var
+args: {"x": "$var:f/wl_refs/v"}
+expect: {
+    "status": "success",
+    "result": {
+      "got": "plain"
+    },
+    "steps": {
+      "m:b": {
+        "status": "success",
+        "args": {
+          "x": "$var:f/wl_refs/v"
+        },
+        "result": {
+          "got": "plain"
+        },
+        "resolved_args": {
+          "x": "plain"
+        }
+      }
+    },
+    "effects": [
+      {
+        "root": "<job:>",
+        "job": "<job:m:b>",
+        "step": "echo",
+        "x": "plain"
+      }
+    ]
+  }
