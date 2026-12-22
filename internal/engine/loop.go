@@ -155,8 +155,15 @@ func (r *run) iterator(ctx context.Context, fr *frame, m *ir.Module, site confor
 			return nil, "Error: " + evalText(err), err
 		}
 		if r.e.refuseRefs {
-			if err := r.computedRef(fr, it.Expr.Text, v, m.ID, "iterator"); err != nil {
+			err := r.computedRef(ctx, fr, it.Expr.Text, v, m.ID, "iterator")
+			var refused *refusedRef
+			switch {
+			case errors.As(err, &refused):
 				return nil, err.Error(), err
+			case err != nil:
+				// The run ended while the rule read the value: as an
+				// evaluation that ends with it.
+				return nil, "Error: " + evalText(err), err
 			}
 		}
 		text = v.Producer()

@@ -2,7 +2,9 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"index/suffixarray"
 	"strings"
 	"unicode/utf8"
 
@@ -47,6 +49,13 @@ func referenceMarker(s string) string {
 //
 // [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
 func writtenIn(text, ref string) bool {
+	return writtenWith(func(q, c string) bool { return strings.Contains(text, q+c) }, ref)
+}
+
+// writtenWith is writtenIn with contains, which reports whether the
+// expression text holds the quote q followed by c, as its one view of the
+// text.
+func writtenWith(contains func(q, c string) bool, ref string) bool {
 	covers := []string{ref}
 	switch m := referenceMarker(ref); m {
 	case "$res:", "$var:", "$jsonvar:":
@@ -59,12 +68,51 @@ func writtenIn(text, ref string) bool {
 	}
 	for _, c := range covers {
 		for _, q := range []string{`"`, `'`, "`"} {
-			if strings.Contains(text, q+c) {
+			if contains(q, c) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// Past writtenDirect references in an expression longer than
+// writtenIndexMin bytes, writtenIndex indexes the text.
+const (
+	writtenDirect   = 8
+	writtenIndexMin = 1 << 10
+)
+
+// writtenIndex answers writtenIn for the references of one expression in
+// time linear in the text and the references together. Each search
+// scans the whole text, so searching for every reference of a long
+// expression that writes many is quadratic. The first writtenDirect
+// references are searched directly; after them, in a text longer than
+// writtenIndexMin bytes, a suffix array of the text, built once in linear
+// time, answers each search in time logarithmic in the text. Its answer is
+// strings.Contains's: Lookup finds the occurrences of a substring, so it
+// finds one exactly when the text holds it.
+type writtenIndex struct {
+	text  string
+	refs  int
+	index *suffixarray.Index
+	// lookup searches index for the quote and the reference in query.
+	lookup func(q, c string) bool
+	query  []byte
+}
+
+func (w *writtenIndex) covers(ref string) bool {
+	if w.index == nil {
+		if w.refs++; w.refs <= writtenDirect || len(w.text) <= writtenIndexMin {
+			return writtenIn(w.text, ref)
+		}
+		w.index = suffixarray.New([]byte(w.text))
+		w.lookup = func(q, c string) bool {
+			w.query = append(append(w.query[:0], q...), c...)
+			return len(w.index.Lookup(w.query, 1)) > 0
+		}
+	}
+	return writtenWith(w.lookup, ref)
 }
 
 // refusedReference applies the rule to one computed value ([JE-53]): text
@@ -83,12 +131,36 @@ func writtenIn(text, ref string) bool {
 // [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
 // [JE-15]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-15
 func refusedReference(text string, produced, input []byte) (ref string, ok bool) {
+	ref, ok, _ = refusedReferenceIn(context.Background(), text, produced, input)
+	return ref, ok
+}
+
+// refsCheckEvery is how many strings the rule reads, in the value and in
+// the flow input together, between two checks of the run's context.
+const refsCheckEvery = 256
+
+// refusedReferenceIn is refusedReference within the run's context: every
+// refsCheckEvery strings it checks ctx, and once ctx is done it stops with
+// its cause, as an evaluation does, so a long value cannot carry a step
+// past its run's deadline.
+func refusedReferenceIn(ctx context.Context, text string, produced, input []byte) (ref string, ok bool, err error) {
 	if !mayHoldReference(produced) {
-		return "", false
+		return "", false, nil
 	}
+	seen := 0
+	alive := func() bool {
+		if seen++; seen%refsCheckEvery == 0 {
+			err = context.Cause(ctx)
+		}
+		return err == nil
+	}
+	written := writtenIndex{text: text}
 	var inputs map[string]bool
 	stringValues(produced, func(s string) bool {
-		if referenceMarker(s) == "" || writtenIn(text, s) {
+		if !alive() {
+			return false
+		}
+		if referenceMarker(s) == "" || written.covers(s) {
 			return true
 		}
 		if inputs == nil {
@@ -96,8 +168,11 @@ func refusedReference(text string, produced, input []byte) (ref string, ok bool)
 			if mayHoldReference(input) {
 				stringValues(input, func(v string) bool {
 					inputs[v] = true
-					return true
+					return alive()
 				})
+			}
+			if err != nil {
+				return false
 			}
 		}
 		if inputs[s] {
@@ -106,10 +181,13 @@ func refusedReference(text string, produced, input []byte) (ref string, ok bool)
 		ref, ok = s, true
 		return false
 	})
-	if ok && !oneValue(produced) {
-		return "", false
+	if err != nil {
+		return "", false, err
 	}
-	return ref, ok
+	if ok && !oneValue(produced) {
+		return "", false, nil
+	}
+	return ref, ok, nil
 }
 
 // oneValue reports whether text is exactly one complete JSON value, with
@@ -348,12 +426,18 @@ func (e *refusedRef) Error() string {
 }
 
 // computedRef applies the rule to v, the value that the expression text
-// computed in fr's flow for site of step: a refusedRef, or nil. Its
+// computed in fr's flow for site of step: a refusedRef, nil, or the cause
+// of ctx when the run ended while the rule read v, which its callers
+// handle as an evaluation's. Its
 // callers call it only when Config.RefuseComputedReferences is on, and
 // build its step and site only then, so the rule costs a run without it
 // nothing (TestRefuseComputedReferencesOffAllocates).
-func (r *run) computedRef(fr *frame, text string, v jsonval.Value, step, site string) error {
-	if ref, ok := refusedReference(text, v.Producer(), fr.input.Producer()); ok {
+func (r *run) computedRef(ctx context.Context, fr *frame, text string, v jsonval.Value, step, site string) error {
+	ref, ok, err := refusedReferenceIn(ctx, text, v.Producer(), fr.input.Producer())
+	switch {
+	case err != nil:
+		return err
+	case ok:
 		return &refusedRef{step: step, site: site, ref: ref}
 	}
 	return nil

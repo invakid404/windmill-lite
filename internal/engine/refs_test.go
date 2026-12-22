@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/invakid404/windmill-lite/internal/conformance"
 	"github.com/invakid404/windmill-lite/internal/jsonval"
@@ -740,4 +743,110 @@ func TestRefuseComputedReferencesEnvIntoSubflow(t *testing.T) {
 	on := runIt(t, openRefsWith(t, flows, &scripts{}, true, p), `{}`, nil)
 	msg, _ := json.Marshal((&refusedRef{step: "s", site: "input `x`", ref: "$var:u/t/v"}).Error())
 	wantStatus(t, on, conformance.RunFailure, `{"error":{"name":"ExecutionErr","message":`+string(msg)+`}}`)
+}
+
+// writtenLiterals is an array expression of n distinct written $WM_
+// references, without spaces, and the value it computes.
+func writtenLiterals(n int) (text, produced string) {
+	refs := make([]string, n)
+	for i := range refs {
+		refs[i] = fmt.Sprintf(`"$WM_%08d"`, i)
+	}
+	all := "[" + strings.Join(refs, ",") + "]"
+	return all, all
+}
+
+// The index of a long expression gives writtenIn's answer: for every
+// reference, written whole or by its prefix, continued past the
+// reference, after a quote in a comment, or absent, and for references
+// drawn at random over a random text of the characters that matter.
+func TestWrittenIndexAgreesWithWrittenIn(t *testing.T) {
+	text := strings.Repeat(" ", writtenIndexMin) + `[x, "$WM_FOOBAR", '$res:f/a/', /* "$var:u/b/c */ ` + "`$jsonvar:f/j/k`" + `, "$encrypted:ab", '$res:f/x']`
+	refs := []string{
+		"$WM_FOO", "$WM_FOOBAR", "$WM_FOOBARX", "$WM_OTHER", "$res:f/a/b", "$res:f/a/b/c", "$res:f/ab", "$res:f/x", "$res:f/x/y",
+		"$var:u/b/c", "$var:u/b/cd", "$var:u/b/x", "$jsonvar:f/j/k", "$jsonvar:f/j/l", "$encrypted:ab", "$encrypted:abc", "$encrypted:a",
+	}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	pick := func(alphabet string, n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[rnd.IntN(len(alphabet))]
+		}
+		return string(b)
+	}
+	random := pick("\"'`$WM_res:var:jsonvar:f/ab ", 4*writtenIndexMin)
+	for range 2000 {
+		refs = append(refs, referenceMarkers[rnd.IntN(len(referenceMarkers))]+pick("fab/:_W", 1+rnd.IntN(8)))
+	}
+	for _, text := range []string{text, random} {
+		w := writtenIndex{text: text}
+		for i, ref := range refs {
+			if got, want := w.covers(ref), writtenIn(text, ref); got != want {
+				t.Errorf("reference %d %q: the index says %t, writtenIn %t", i, ref, got, want)
+			}
+		}
+		if w.index == nil {
+			t.Fatalf("the index was never built for a text of %d bytes", len(text))
+		}
+	}
+}
+
+// The rule reads its value within the run's context: once the context
+// is done it stops at the next check, with the context's cause.
+func TestRefuseComputedReferencesHonoursContext(t *testing.T) {
+	cause := errors.New("the run ended")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	text, produced := writtenLiterals(refsCheckEvery)
+	if _, ok, err := refusedReferenceIn(ctx, text, []byte(produced), []byte(`{}`)); ok || err != cause {
+		t.Fatalf("a done context: %t, %v; want its cause", ok, err)
+	}
+	if _, ok, err := refusedReferenceIn(context.Background(), text, []byte(produced), []byte(`{}`)); ok || err != nil {
+		t.Fatalf("a live context: %t, %v", ok, err)
+	}
+}
+
+// JE-54 at scale: a step whose expression writes 16,000 distinct
+// references, all of them in its value, finishes inside a run deadline of
+// 100 ms with the rule on, as it does without the rule. A search of the
+// whole text per reference took about 600 ms. Under -race, whose
+// instrumentation slows this run about sevenfold, the deadline is 1 s,
+// which the quadratic search still misses several times over.
+func TestRefuseComputedReferencesManyWritten(t *testing.T) {
+	deadline := 100 * time.Millisecond
+	if racebuild.Enabled {
+		deadline = time.Second
+	}
+	text, _ := writtenLiterals(16000)
+	flows := map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(text)), ""))}
+	for _, on := range []bool{false, true} {
+		s := &scripts{}
+		e := openRefs(t, flows, s, on)
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
+		tr, err := e.Run(ctx, RunRequest{Path: "f/t/main", Args: jsonval.FromProducer([]byte(`{}`)), Seed: 1})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr.Status != conformance.RunSuccess || !slices.Equal(s.calls(), []string{"m:b"}) {
+			t.Fatalf("on %t: status %s, calls %v", on, tr.Status, s.calls())
+		}
+	}
+}
+
+// BenchmarkRefusedReferenceWritten: the rule on a value of n distinct
+// references that its expression writes; the time per reference stays
+// flat as n grows.
+func BenchmarkRefusedReferenceWritten(b *testing.B) {
+	for _, n := range []int{1000, 4000, 16000} {
+		text, produced := writtenLiterals(n)
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			for b.Loop() {
+				if ref, ok := refusedReference(text, []byte(produced), []byte(`{}`)); ok {
+					b.Fatalf("refused %q", ref)
+				}
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(n), "ns/ref")
+		})
+	}
 }
