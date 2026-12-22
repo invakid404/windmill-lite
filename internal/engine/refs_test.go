@@ -756,16 +756,60 @@ func writtenLiterals(n int) (text, produced string) {
 	return all, all
 }
 
-// The index of a long expression gives writtenIn's answer: for every
-// reference, written whole or by its prefix, continued past the
-// reference, after a quote in a comment, or absent, and for references
-// drawn at random over a random text of the characters that matter.
-func TestWrittenIndexAgreesWithWrittenIn(t *testing.T) {
-	text := strings.Repeat(" ", writtenIndexMin) + `[x, "$WM_FOOBAR", '$res:f/a/', /* "$var:u/b/c */ ` + "`$jsonvar:f/j/k`" + `, "$encrypted:ab", '$res:f/x']`
+// writtenIn is the rule's plain search, as the rule ran before it read the
+// expression in one pass: for each cover and each quote, a search of the
+// whole text. writtenRefs must give its answers.
+func writtenIn(text, ref string) bool {
+	covers := []string{ref}
+	switch m := referenceMarker(ref); m {
+	case "$res:", "$var:", "$jsonvar:":
+		path := ref[len(m):]
+		if i := strings.IndexByte(path, '/'); i >= 0 {
+			if j := strings.IndexByte(path[i+1:], '/'); j >= 0 {
+				covers = append(covers, m+path[:i+1+j+1])
+			}
+		}
+	}
+	for _, c := range covers {
+		for _, q := range []string{`"`, `'`, "`"} {
+			if strings.Contains(text, q+c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameAsWrittenIn fails the test where writtenRefs's answer for a
+// reference differs from writtenIn's.
+func sameAsWrittenIn(t testing.TB, text string, refs []string) {
+	t.Helper()
+	written, live := writtenRefs(text, refs, &refsPace{ctx: context.Background()})
+	if !live {
+		t.Fatal("writtenRefs stopped with a live context")
+	}
+	for i, ref := range refs {
+		if want := writtenIn(text, ref); written[i] != want {
+			t.Errorf("text %.80q, reference %d %.40q: writtenRefs says %t, writtenIn %t", text, i, ref, written[i], want)
+		}
+	}
+}
+
+// writtenRefs gives writtenIn's answer: for every reference, written whole
+// or by its prefix, continued past the reference, after each quote, after
+// a quote in a comment, overlapping another, holding a quote or a dollar
+// sign, or absent, and for references drawn at random over random texts of
+// the characters that matter.
+func TestWrittenRefsAgreesWithWrittenIn(t *testing.T) {
+	text := `[x, "$WM_FOOBAR", '$res:f/a/', /* "$var:u/b/c */ ` + "`$jsonvar:f/j/k`" + `, "$encrypted:ab", '$res:f/x', "$WM_a'$WM_b", '$WM_$WM_c']`
 	refs := []string{
 		"$WM_FOO", "$WM_FOOBAR", "$WM_FOOBARX", "$WM_OTHER", "$res:f/a/b", "$res:f/a/b/c", "$res:f/ab", "$res:f/x", "$res:f/x/y",
 		"$var:u/b/c", "$var:u/b/cd", "$var:u/b/x", "$jsonvar:f/j/k", "$jsonvar:f/j/l", "$encrypted:ab", "$encrypted:abc", "$encrypted:a",
+		"$WM_a'$WM_b", "$WM_b", "$WM_a", "$WM_$WM_c", "$WM_c", "$WM_a'", "$WM_FOOBAR", text[1:],
 	}
+	sameAsWrittenIn(t, text, refs)
+	sameAsWrittenIn(t, "", refs)
+	sameAsWrittenIn(t, `"`, refs)
 	rnd := rand.New(rand.NewPCG(1, 2))
 	pick := func(alphabet string, n int) string {
 		b := make([]byte, n)
@@ -774,21 +818,41 @@ func TestWrittenIndexAgreesWithWrittenIn(t *testing.T) {
 		}
 		return string(b)
 	}
-	random := pick("\"'`$WM_res:var:jsonvar:f/ab ", 4*writtenIndexMin)
-	for range 2000 {
-		refs = append(refs, referenceMarkers[rnd.IntN(len(referenceMarkers))]+pick("fab/:_W", 1+rnd.IntN(8)))
+	for _, n := range []int{8, 64, 1 << 10, 4 << 10} {
+		for range 20 {
+			text := pick("\"'`$WM_res:var:jsonvar:f/ab ", n)
+			var refs []string
+			for range 200 {
+				refs = append(refs, referenceMarkers[rnd.IntN(len(referenceMarkers))]+pick("fab/:_W$'\"", 1+rnd.IntN(8)))
+			}
+			// References cut from the text itself, which often match.
+			for i := 0; i+1 < len(text); i++ {
+				if text[i] == '$' && rnd.IntN(4) == 0 {
+					if ref := text[i:min(len(text), i+2+rnd.IntN(16))]; referenceMarker(ref) != "" {
+						refs = append(refs, ref)
+					}
+				}
+			}
+			sameAsWrittenIn(t, text, refs)
+		}
 	}
-	for _, text := range []string{text, random} {
-		w := writtenIndex{text: text}
-		for i, ref := range refs {
-			if got, want := w.covers(ref), writtenIn(text, ref); got != want {
-				t.Errorf("reference %d %q: the index says %t, writtenIn %t", i, ref, got, want)
+}
+
+// FuzzWrittenRefs compares writtenRefs with writtenIn on any text and any
+// references, one per line of refs.
+func FuzzWrittenRefs(f *testing.F) {
+	f.Add(`"$WM_FOOBAR" '$res:f/a/' `+"`$var:u/b/c", "$WM_FOO\n$res:f/a/b\n$var:u/b/c\n$WM_X")
+	f.Add(`"$WM_a"$WM_aa'$WM_aaa`, "$WM_a\n$WM_aa\n$WM_aaa\n$WM_a\"$WM_aa")
+	f.Add(`'$jsonvar:f/j/'"$encrypted:x`, "$jsonvar:f/j/k\n$encrypted:x\n$encrypted:")
+	f.Fuzz(func(t *testing.T, text, refs string) {
+		var list []string
+		for _, ref := range strings.Split(refs, "\n") {
+			if referenceMarker(ref) != "" {
+				list = append(list, ref)
 			}
 		}
-		if w.index == nil {
-			t.Fatalf("the index was never built for a text of %d bytes", len(text))
-		}
-	}
+		sameAsWrittenIn(t, text, list)
+	})
 }
 
 // The rule reads its value within the run's context: once the context
@@ -851,62 +915,42 @@ func BenchmarkRefusedReferenceWritten(b *testing.B) {
 	}
 }
 
-// clusteredLong is an array expression of n distinct written $WM_
-// references, followed by a comment of 4 MiB of letters that no search
-// needs to read.
-func clusteredLong(n int) string {
-	text, _ := writtenLiterals(n)
+// clusteredLong is an array expression of n distinct $WM_ references,
+// each written between two q quotes, followed by a comment of 4 MiB of
+// letters that no search needs to read.
+func clusteredLong(n int, q string) string {
+	refs := make([]string, n)
+	for i := range refs {
+		refs[i] = fmt.Sprintf(`%s$WM_%08d%s`, q, i, q)
+	}
 	rnd := rand.New(rand.NewPCG(250, 0))
 	tail := make([]byte, 4<<20)
 	for i := range tail {
 		tail[i] = byte('a' + rnd.IntN(26))
 	}
-	return text + " /* " + string(tail) + " */"
+	return "[" + strings.Join(refs, ",") + "] /* " + string(tail) + " */"
 }
 
-// writtenIndex builds its index only once its direct searches have read
-// eight lengths of the text: references that match near the start of a
-// long expression are searched directly, however many there are, and
-// 16,000 references spread over their expression are indexed.
-func TestWrittenIndexBudget(t *testing.T) {
-	for _, c := range []struct {
-		text  string
-		n     int
-		index bool
-	}{{clusteredLong(9), 9, false}, {clusteredLong(256), 256, false}, {func() string { text, _ := writtenLiterals(16000); return text }(), 16000, true}} {
-		w := writtenIndex{text: c.text}
-		for i := range c.n {
-			if ref := fmt.Sprintf("$WM_%08d", i); !w.covers(ref) {
-				t.Fatalf("%d references: %q is not covered", c.n, ref)
-			}
-		}
-		if got := w.index != nil; got != c.index {
-			t.Errorf("%d references in %d bytes: indexed %t, want %t (direct searches read %d bytes)", c.n, len(c.text), got, c.index, w.read)
-		}
-	}
-	// A miss reads the whole text: references that the text does not
-	// write are indexed after the first writtenDirect.
-	w := writtenIndex{text: strings.Repeat("x", 4*writtenIndexMin)}
-	for i := range writtenDirect + 2 {
-		if ref := fmt.Sprintf("$WM_%d", i); w.covers(ref) {
-			t.Fatalf("%q is covered", ref)
-		}
-	}
-	if w.index == nil {
-		t.Errorf("%d misses: not indexed (direct searches read %d bytes)", writtenDirect+2, w.read)
-	}
+// nearMatches is the expression of a single reference of 16 n bytes, made
+// of n/2 blocks of a quote, a $WM_ marker and 27 letters, less its first
+// quote, and a Z. Its comment holds n such blocks and then a Z, so the
+// reference is written, but a quote starts a near match every 32 bytes:
+// a search that compares each candidate in full reads the comment
+// quadratically.
+func nearMatches(n int) string {
+	block := `"$WM_` + strings.Repeat("a", 27)
+	return "/*" + strings.Repeat(block, n) + "Z*/(" + fmt.Sprintf("'%s'.repeat(%d)+'Z'", block, n/2) + ").slice(1)"
 }
 
-// A step whose long expression writes its references near its start
-// finishes inside a run deadline of 100 ms with the rule on, as it does
-// without the rule (1 s under -race, as in the test above): the rule does
-// not index 4 MiB of text that no search needs to read.
-func TestRefuseComputedReferencesClusteredLong(t *testing.T) {
+// runWithin runs f/t/main, a one-step echo flow, with the rule off and
+// on, and fails unless each run succeeds inside a deadline of 100 ms (1 s
+// under -race, whose instrumentation slows these runs about sevenfold).
+func runWithin(t *testing.T, flows map[string]string) {
+	t.Helper()
 	deadline := 100 * time.Millisecond
 	if racebuild.Enabled {
 		deadline = time.Second
 	}
-	flows := map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(clusteredLong(9))), ""))}
 	for _, on := range []bool{false, true} {
 		s := &scripts{}
 		e := openRefs(t, flows, s, on)
@@ -918,6 +962,103 @@ func TestRefuseComputedReferencesClusteredLong(t *testing.T) {
 		}
 		if tr.Status != conformance.RunSuccess || !slices.Equal(s.calls(), []string{"m:b"}) {
 			t.Fatalf("on %t: status %s, calls %v", on, tr.Status, s.calls())
+		}
+	}
+}
+
+// A step whose 4 MiB expression writes its references near its start, in
+// any of the three quotes, finishes inside its deadline with the rule on,
+// as it does without the rule. The rule stops reading the expression once
+// every reference is found: 4 MiB would take at least 64 checks of the
+// context, and it makes no more than eight.
+func TestRefuseComputedReferencesClusteredLong(t *testing.T) {
+	for _, q := range []string{`"`, `'`, "`"} {
+		for _, n := range []int{9, 256} {
+			_, produced := writtenLiterals(n)
+			ctx := &errCounter{Context: context.Background()}
+			if ref, ok, err := refusedReferenceIn(ctx, clusteredLong(n, q), []byte(produced), []byte(`{}`)); ok || err != nil {
+				t.Fatalf("%s, %d: %q, %t, %v", q, n, ref, ok, err)
+			}
+			if ctx.n > 8 {
+				t.Errorf("%s, %d references: %d checks of the context", q, n, ctx.n)
+			}
+		}
+		runWithin(t, map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(clusteredLong(9, q))), ""))})
+	}
+}
+
+// A step whose expression holds a near match every 32 bytes of its
+// 512 KiB finishes inside its deadline with the rule on. The test below,
+// not this one, tells a linear pass from a quadratic search, which took
+// about 500 ms at twice this size.
+func TestRefuseComputedReferencesNearMatches(t *testing.T) {
+	runWithin(t, map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(nearMatches(16384))), ""))})
+}
+
+// The pass over the expression is linear: four times the near matches
+// take about four times as long, not sixteen. The best of five runs is
+// compared, and the bound is ten.
+func TestWrittenRefsNearMatchesScale(t *testing.T) {
+	best := func(n int) time.Duration {
+		block := `"$WM_` + strings.Repeat("a", 27)
+		text := "/*" + strings.Repeat(block, n) + "Z*/"
+		ref := (strings.Repeat(block, n/2) + "Z")[1:]
+		var d time.Duration
+		for i := range 5 {
+			start := time.Now()
+			written, _ := writtenRefs(text, []string{ref}, &refsPace{ctx: context.Background()})
+			if e := time.Since(start); i == 0 || e < d {
+				d = e
+			}
+			if !written[0] {
+				t.Fatalf("%d blocks: the reference is not written", n)
+			}
+		}
+		return d
+	}
+	small, large := best(8192), best(32768)
+	if large > 10*small {
+		t.Fatalf("8,192 blocks took %v, 32,768 took %v: more than ten times", small, large)
+	}
+}
+
+// errCounter is a context that counts the checks of its error, which
+// context.Cause makes for a context of its own type.
+type errCounter struct {
+	context.Context
+	n int
+}
+
+func (c *errCounter) Err() error { c.n++; return c.Context.Err() }
+
+// The rule checks the context inside one large token, while it reads a
+// long string, an escaped one, white space, a long number, or a long
+// number again in the deep fallback of a refused value's validation: at
+// least once for each 64 KiB.
+func TestRefuseComputedReferencesLargeToken(t *testing.T) {
+	deep := `["` + refWM + `",` + strings.Repeat("[", 10001) + strings.Repeat("1", 6<<20) + strings.Repeat("]", 10001) + "]"
+	for _, c := range []struct {
+		name, produced string
+		refused        bool
+	}{
+		{"a long string", `"$` + strings.Repeat("x", 8<<20) + `"`, false},
+		{"an escaped string", `"$` + strings.Repeat(`\u0078`, 1<<20) + `"`, false},
+		{"white space", `["$x",` + strings.Repeat(" ", 8<<20) + `1]`, false},
+		{"a long number", `["$x",1` + strings.Repeat("0", 8<<20) + `]`, false},
+		{"a deep value", deep, true},
+	} {
+		ctx := &errCounter{Context: context.Background()}
+		ref, ok, err := refusedReferenceIn(ctx, "results.a", []byte(c.produced), []byte(`{}`))
+		if err != nil || ok != c.refused || c.refused && ref != refWM {
+			t.Fatalf("%s: %q, %t, %v", c.name, ref, ok, err)
+		}
+		// The deep value is read twice: by the walk, then by the fallback.
+		want := len(c.produced) / refsCheckBytes
+		if c.refused {
+			want = 2*want - 4
+		}
+		if ctx.n < want {
+			t.Errorf("%s of %d bytes: %d checks, want at least %d", c.name, len(c.produced), ctx.n, want)
 		}
 	}
 }

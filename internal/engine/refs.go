@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"index/suffixarray"
 	"strings"
 	"unicode/utf8"
 
@@ -38,24 +37,18 @@ func referenceMarker(s string) string {
 	return ""
 }
 
-// writtenIn reports whether the expression text covers ref, a reference
-// it produced ([JE-54]). The test reads only the text: a quote, ', " or a
-// backtick, immediately followed by the whole reference covers it,
-// wherever the quote stands, in a string, a template literal's head or a
-// comment. For $res:, $var: and $jsonvar:, a quote followed by the marker
-// and the path's first two segments with their slashes, such as
-// "$res:f/folder/", covers every reference of that marker below them.
-// $encrypted: and $WM_ references are covered only whole.
+// coversOf returns the strings that cover ref, a reference that an
+// expression produced, when a quote precedes them in the expression's text
+// ([JE-54]): a quote, ', " or a backtick, immediately followed by the
+// whole reference covers it, wherever the quote stands, in a string, a
+// template literal's head or a comment. For $res:, $var: and $jsonvar:, a
+// quote followed by the marker and the path's first two segments with
+// their slashes, such as "$res:f/folder/", covers every reference of that
+// marker below them. $encrypted: and $WM_ references are covered only
+// whole. Every cover starts with the marker's dollar sign.
 //
 // [JE-54]: https://github.com/invakid404/windmill-lite/blob/main/docs/semantics/expressions.md#je-54
-func writtenIn(text, ref string) bool {
-	return writtenWith(func(q, c string) bool { return strings.Contains(text, q+c) }, ref)
-}
-
-// writtenWith is writtenIn with contains, which reports whether the
-// expression text holds the quote q followed by c, as its one view of the
-// text.
-func writtenWith(contains func(q, c string) bool, ref string) bool {
+func coversOf(ref string) []string {
 	covers := []string{ref}
 	switch m := referenceMarker(ref); m {
 	case "$res:", "$var:", "$jsonvar:":
@@ -66,84 +59,223 @@ func writtenWith(contains func(q, c string) bool, ref string) bool {
 			}
 		}
 	}
-	for _, c := range covers {
-		for _, q := range []string{`"`, `'`, "`"} {
-			if contains(q, c) {
-				return true
+	return covers
+}
+
+func isQuote(b byte) bool { return b == '"' || b == '\'' || b == '`' }
+
+// writtenRefs reports, for each of refs, whether the expression text
+// covers it: whether text holds a quote immediately followed by one of its
+// covers (coversOf). It reads the text once, with an Aho-Corasick automaton
+// over the covers whose matches must start right after a quote.
+//
+// The automaton's states are the nodes of a trie of the covers, a node
+// standing for the bytes on its path. After each byte of the text, the
+// state is the longest suffix of the text read so far that is a node and
+// that a quote precedes in the text. Since every cover starts with a
+// dollar sign, the root leaves only on a dollar sign after a quote. A
+// node's failure link is its longest proper suffix that is a node and that
+// a quote precedes within the node's own bytes, which they determine. The
+// suffixes that the state stands for are then exactly the state and its
+// chain of failure links, as in the classic automaton, so a cover is
+// written exactly when its node is reached on such a chain.
+//
+// The time is linear by construction: building the trie reads each cover
+// once; the failure links take time linear in the covers' bytes, and the
+// pass over the text linear in its bytes, by the classic argument that
+// each failure step shortens the state and each byte lengthens it by at
+// most one; marking stops at a node already marked, so it visits each node
+// once. A node finds a child in its list of at most acWide children, or in
+// a map past them. A cover longer than the text, less its quote, cannot
+// match and is left out. The pass stops once every cover is found. pace
+// is charged one byte for each byte of a cover inserted, after the cover,
+// each node linked and each byte of the text read; live is false once the run has ended.
+// The trie has a node for each byte of the covers at most, of 16 bytes
+// and 4 more in the queue of the failure links; the children of a node
+// with more than acWide take a map entry each as well.
+func writtenRefs(text string, refs []string, pace *refsPace) (written []bool, live bool) {
+	// covers holds each reference's covers, and size their bytes, which
+	// bound the trie's nodes.
+	covers := make([][]string, len(refs))
+	size := 1
+	for i, ref := range refs {
+		for _, c := range coversOf(ref) {
+			if len(c) < len(text) {
+				covers[i] = append(covers[i], c)
+				size += len(c)
 			}
 		}
 	}
-	return false
-}
-
-// writtenIndex builds its index past the first writtenDirect references
-// of an expression longer than writtenIndexMin bytes, once its direct
-// searches have read writtenBudget times the expression's length.
-const (
-	writtenDirect   = 8
-	writtenIndexMin = 1 << 10
-	writtenBudget   = 8
-)
-
-// writtenIndex answers writtenIn for the references of one expression. A
-// direct search reads the text up to its first match, or all of it, so the
-// searches for many references of a long expression can read the text many
-// times over. writtenIndex counts the bytes that its direct searches read,
-// charging the whole text for a miss. Once due, it builds a suffix array of
-// the text, in time linear in its length, and answers each later search
-// with a lookup in time O(len(query) × log len(text)). Before that, its
-// direct searches read at most writtenBudget lengths of the text plus one
-// reference's searches, so a few references that match early never pay for
-// an index of a long text. Lookup finds the occurrences of a substring, so
-// it finds one exactly when strings.Contains does: the answer is writtenIn's
-// either way.
-type writtenIndex struct {
-	text string
-	// refs is how many references the direct searches have answered, and
-	// read how many bytes they have read.
-	refs, read int
-	index      *suffixarray.Index
-	// query holds the quote and the reference of a lookup.
-	query []byte
-}
-
-// due reports whether the next search should build the index first.
-func (w *writtenIndex) due() bool {
-	return w.index == nil && w.refs >= writtenDirect && len(w.text) > writtenIndexMin && w.read >= writtenBudget*len(w.text)
-}
-
-// build indexes the text, in time linear in its length.
-func (w *writtenIndex) build() {
-	w.index = suffixarray.New([]byte(w.text))
-}
-
-func (w *writtenIndex) covers(ref string) bool {
-	if w.due() {
-		w.build()
+	t := quoteTrie{nodes: make([]acNode, 1, size)}
+	t.nodes[0] = acNode{kid: -1, sib: -1}
+	// ends holds each reference's cover nodes, -1 for none.
+	ends := make([][2]int32, len(refs))
+	remaining := 0
+	for i := range refs {
+		ends[i] = [2]int32{-1, -1}
+		for k, c := range covers[i] {
+			u, j := int32(0), 0
+			// Follow the trie while it holds c, then add the rest as a
+			// chain of new nodes.
+			for ; j < len(c) && t.nodes[u].kid >= 0; j++ {
+				u = t.add(u, c[j])
+			}
+			for ; j < len(c); j++ {
+				v := int32(len(t.nodes))
+				t.nodes = append(t.nodes, acNode{kid: -1, sib: -1, b: c[j]})
+				t.nodes[u].kid = v
+				u = v
+			}
+			if !pace.read(len(c), 0) {
+				return nil, false
+			}
+			if !t.nodes[u].end {
+				t.nodes[u].end = true
+				remaining++
+			}
+			ends[i][k] = u
+		}
 	}
-	if w.index != nil {
-		return writtenWith(w.lookup, ref)
+	// Failure links, in breadth-first order: the root's child, the
+	// dollar sign, fails to the root.
+	queue := make([]int32, 0, len(t.nodes))
+	for v := t.nodes[0].kid; v >= 0; v = t.nodes[v].sib {
+		queue = append(queue, v)
 	}
-	w.refs++
-	return writtenWith(w.direct, ref)
+	for q := 0; q < len(queue); q++ {
+		u := queue[q]
+		for v := t.nodes[u].kid; v >= 0; v = t.nodes[v].sib {
+			if !pace.read(1, 0) {
+				return nil, false
+			}
+			t.nodes[v].fail = t.step(t.nodes[u].fail, t.nodes[v].b, t.nodes[u].b)
+			queue = append(queue, v)
+		}
+	}
+	// The pass. In the root state only a dollar sign after a quote leads
+	// anywhere, so the pass skips to the next dollar sign, refsCheckBytes
+	// at most at a time.
+	state, read, j := int32(0), 0, 0
+	for ; j < len(text) && remaining > 0; j++ {
+		if j-read >= refsCheckBytes {
+			if !pace.read(j-read, 0) {
+				return nil, false
+			}
+			read = j
+		}
+		if state == 0 {
+			k := strings.IndexByte(text[j:min(len(text), read+refsCheckBytes)], '$')
+			if k < 0 {
+				j = min(len(text), read+refsCheckBytes) - 1
+				continue
+			}
+			if j += k; j == 0 || !isQuote(text[j-1]) {
+				continue
+			}
+			state = t.step(0, '$', text[j-1])
+		} else {
+			state = t.step(state, text[j], text[j-1])
+		}
+		for v := state; v != 0 && !t.nodes[v].seen; v = t.nodes[v].fail {
+			t.nodes[v].seen = true
+			if t.nodes[v].end {
+				remaining--
+			}
+		}
+	}
+	if !pace.read(min(j, len(text))-read, 0) {
+		return nil, false
+	}
+	written = make([]bool, len(refs))
+	for i, e := range ends {
+		for _, u := range e {
+			written[i] = written[i] || u >= 0 && t.nodes[u].seen
+		}
+	}
+	return written, true
 }
 
-// direct searches the text for the quote q followed by c, and counts the
-// bytes that it reads: through the match, or the whole text.
-func (w *writtenIndex) direct(q, c string) bool {
-	i := strings.Index(w.text, q+c)
-	if i < 0 {
-		w.read += len(w.text)
-		return false
-	}
-	w.read += i + len(q) + len(c)
-	return true
+// acNode is a node of a quoteTrie.
+type acNode struct {
+	// kid is the first child, sib the next sibling, -1 for none, and fail
+	// the failure link.
+	kid, sib, fail int32
+	// b is the byte on the edge into the node.
+	b byte
+	// wide is set once the node's children are in the trie's map too;
+	// end marks a cover's last byte, and seen a node that the pass found.
+	wide, end, seen bool
 }
 
-// lookup searches the index for the quote q followed by c.
-func (w *writtenIndex) lookup(q, c string) bool {
-	w.query = append(append(w.query[:0], q...), c...)
-	return len(w.index.Lookup(w.query, 1)) > 0
+// acWide is how many children a node finds by its list alone.
+const acWide = 16
+
+// quoteTrie is writtenRefs's automaton. Node 0 is the root.
+type quoteTrie struct {
+	nodes []acNode
+	wide  map[uint64]int32
+}
+
+// child returns u's child on b, or -1.
+func (t *quoteTrie) child(u int32, b byte) int32 {
+	if t.nodes[u].wide {
+		if v, ok := t.wide[uint64(u)<<8|uint64(b)]; ok {
+			return v
+		}
+		return -1
+	}
+	for v := t.nodes[u].kid; v >= 0; v = t.nodes[v].sib {
+		if t.nodes[v].b == b {
+			return v
+		}
+	}
+	return -1
+}
+
+// add returns u's child on b, adding it when there is none.
+func (t *quoteTrie) add(u int32, b byte) int32 {
+	if v := t.child(u, b); v >= 0 {
+		return v
+	}
+	v := int32(len(t.nodes))
+	t.nodes = append(t.nodes, acNode{kid: -1, sib: t.nodes[u].kid, b: b})
+	t.nodes[u].kid = v
+	if t.nodes[u].wide {
+		t.wide[uint64(u)<<8|uint64(b)] = v
+		return v
+	}
+	n := 0
+	for k := t.nodes[u].kid; k >= 0; k = t.nodes[k].sib {
+		n++
+	}
+	if n > acWide {
+		if t.wide == nil {
+			t.wide = map[uint64]int32{}
+		}
+		t.nodes[u].wide = true
+		for k := t.nodes[u].kid; k >= 0; k = t.nodes[k].sib {
+			t.wide[uint64(u)<<8|uint64(t.nodes[k].b)] = k
+		}
+	}
+	return v
+}
+
+// step returns the state after state reads b, with prev the byte before b:
+// state's child on b, or its failure link's, and so on; at the root, its
+// child on a dollar sign that follows a quote.
+func (t *quoteTrie) step(state int32, b, prev byte) int32 {
+	for state != 0 {
+		if v := t.child(state, b); v >= 0 {
+			return v
+		}
+		state = t.nodes[state].fail
+	}
+	if b == '$' && isQuote(prev) {
+		if v := t.child(0, '$'); v >= 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 // refusedReference applies the rule to one computed value ([JE-53]): text
@@ -208,10 +340,15 @@ func (p *refsPace) check() bool {
 var testHookRefsExit func()
 
 // refusedReferenceIn is refusedReference within the run's context. It
-// checks ctx on entry, at the pace of refsPace while it reads, before and
-// after it builds an index, and on every exit. Once ctx is done it stops
-// with its cause, as an evaluation does, whatever it has found, so that a
-// run that ends while the rule reads never starts the step.
+// checks ctx on entry, at the pace of refsPace while it reads, and on every
+// exit. Once ctx is done it stops with its cause, as an evaluation does,
+// whatever it has found, so that a run that ends while the rule reads never
+// starts the step.
+//
+// It reads the value once and collects its references in their order.
+// writtenRefs then answers for all of them in one pass over the
+// expression, and the first that is neither written nor a string of the
+// flow input is refused.
 func refusedReferenceIn(ctx context.Context, text string, produced, input []byte) (ref string, ok bool, err error) {
 	defer func() {
 		if testHookRefsExit != nil {
@@ -225,66 +362,56 @@ func refusedReferenceIn(ctx context.Context, text string, produced, input []byte
 		return "", false, nil
 	}
 	pace := refsPace{ctx: ctx}
-	// walk calls f with each string value of text, counting each string
-	// and the bytes read up to each value.
-	walk := func(text []byte, f func(string) bool) {
+	// read charges the bytes that a walk of the JSON text has read.
+	read := func() func(int) bool {
 		at := 0
-		walkJSON(text, func(s string) bool {
-			return pace.read(0, 1) && f(s)
-		}, func(i int) bool {
+		return func(i int) bool {
 			n := i - at
 			at = i
 			return pace.read(n, 0)
-		})
+		}
 	}
-	written := writtenIndex{text: text}
+	// walk calls f with each string value of text, counting each string.
+	walk := func(text []byte, f func(string)) {
+		walkJSON(text, func(s string) bool {
+			f(s)
+			return pace.read(0, 1)
+		}, read())
+	}
+	var refs []string
+	walk(produced, func(s string) {
+		if referenceMarker(s) != "" {
+			refs = append(refs, s)
+		}
+	})
+	if pace.err != nil || len(refs) == 0 {
+		return "", false, pace.err
+	}
+	written, live := writtenRefs(text, refs, &pace)
+	if !live {
+		return "", false, pace.err
+	}
 	var inputs map[string]bool
-	walk(produced, func(s string) bool {
-		if referenceMarker(s) == "" {
-			return true
-		}
-		if written.due() {
-			// The build reads the whole text at once: check before and
-			// after it.
-			if !pace.check() {
-				return false
-			}
-			written.build()
-			if !pace.check() {
-				return false
-			}
-		}
-		read := written.read
-		covered := written.covers(s)
-		if !pace.read(written.read-read, 0) {
-			return false
-		}
-		if covered {
-			return true
+	for i, s := range refs {
+		if written[i] {
+			continue
 		}
 		if inputs == nil {
 			inputs = map[string]bool{}
 			if mayHoldReference(input) {
-				walk(input, func(v string) bool {
-					inputs[v] = true
-					return true
-				})
+				walk(input, func(v string) { inputs[v] = true })
 			}
 			if pace.err != nil {
-				return false
+				return "", false, pace.err
 			}
 		}
-		if inputs[s] {
-			return true
+		if !inputs[s] {
+			ref, ok = s, true
+			break
 		}
-		ref, ok = s, true
-		return false
-	})
-	if pace.err != nil {
-		return "", false, pace.err
 	}
-	if ok && !oneValue(produced) {
-		return "", false, nil
+	if ok && !oneValueWith(produced, read()) {
+		return "", false, pace.err
 	}
 	return ref, ok, nil
 }
@@ -295,7 +422,12 @@ func refusedReferenceIn(ctx context.Context, text string, produced, input []byte
 // 10000, and so does encoding/json's token reader; scanJSON, which keeps
 // its own stack, then tells such a value apart from text that is not JSON.
 func oneValue(text []byte) bool {
-	return json.Valid(text) || scanJSON(text, nil)
+	return oneValueWith(text, nil)
+}
+
+// oneValueWith is oneValue with walkJSON's read for the deep fallback.
+func oneValueWith(text []byte, read func(int) bool) bool {
+	return json.Valid(text) || walkJSON(text, nil, read)
 }
 
 // mayHoldReference is a quick test that text may hold a string value that
@@ -322,13 +454,29 @@ func scanJSON(text []byte, f func(string) bool) bool {
 	return walkJSON(text, f, nil)
 }
 
-// walkJSON is scanJSON with read, when it is not nil, called before each
-// value with the count of bytes read so far; it stops, and reports false,
-// when read returns false.
+// walkJSON is scanJSON with read, when it is not nil, called with the
+// count of bytes read so far before each value and after each
+// refsCheckBytes more bytes inside a string, a number or white space; it stops, and reports
+// false, once read returns false. Decoding one string with escapes, after
+// it is read, is not interrupted.
 func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 	i := 0
+	// stopped is set once read returns false: every loop ends, and the walk
+	// reports false.
+	stopped := false
+	// poll asks read once i has passed mark, which its callers test
+	// first, moves mark refsCheckBytes on, and reports whether the walk
+	// goes on.
+	mark := refsCheckBytes
+	poll := func() bool {
+		mark = i + refsCheckBytes
+		if read != nil && !stopped && !read(i) {
+			stopped = true
+		}
+		return !stopped
+	}
 	space := func() {
-		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') {
+		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') && (i < mark || poll()) {
 			i++
 		}
 	}
@@ -340,7 +488,7 @@ func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 		}
 		escaped := false
 		for i++; ; i++ {
-			if i >= len(text) {
+			if i >= len(text) || i >= mark && !poll() {
 				return false
 			}
 			c := text[i]
@@ -389,7 +537,7 @@ func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 	}
 	digits := func() bool {
 		start := i
-		for i < len(text) && '0' <= text[i] && text[i] <= '9' {
+		for i < len(text) && '0' <= text[i] && text[i] <= '9' && (i < mark || poll()) {
 			i++
 		}
 		return i > start
@@ -436,7 +584,7 @@ func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 	var open []byte
 	for {
 		space()
-		if i >= len(text) || read != nil && !read(i) {
+		if stopped || i >= len(text) || read != nil && !read(i) {
 			return false
 		}
 		switch c := text[i]; {
@@ -476,7 +624,9 @@ func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 		}
 		// After a value: close containers, then a comma, or the end.
 		for {
-			space()
+			if space(); stopped {
+				return false
+			}
 			if len(open) == 0 {
 				return i == len(text)
 			}
