@@ -76,43 +76,74 @@ func writtenWith(contains func(q, c string) bool, ref string) bool {
 	return false
 }
 
-// Past writtenDirect references in an expression longer than
-// writtenIndexMin bytes, writtenIndex indexes the text.
+// writtenIndex builds its index past the first writtenDirect references
+// of an expression longer than writtenIndexMin bytes, once its direct
+// searches have read writtenBudget times the expression's length.
 const (
 	writtenDirect   = 8
 	writtenIndexMin = 1 << 10
+	writtenBudget   = 8
 )
 
-// writtenIndex answers writtenIn for the references of one expression in
-// time linear in the text and the references together. Each search
-// scans the whole text, so searching for every reference of a long
-// expression that writes many is quadratic. The first writtenDirect
-// references are searched directly; after them, in a text longer than
-// writtenIndexMin bytes, a suffix array of the text, built once in linear
-// time, answers each search in time logarithmic in the text. Its answer is
-// strings.Contains's: Lookup finds the occurrences of a substring, so it
-// finds one exactly when the text holds it.
+// writtenIndex answers writtenIn for the references of one expression. A
+// direct search reads the text up to its first match, or all of it, so the
+// searches for many references of a long expression can read the text many
+// times over. writtenIndex counts the bytes that its direct searches read,
+// charging the whole text for a miss. Once due, it builds a suffix array of
+// the text, in time linear in its length, and answers each later search
+// with a lookup in time O(len(query) × log len(text)). Before that, its
+// direct searches read at most writtenBudget lengths of the text plus one
+// reference's searches, so a few references that match early never pay for
+// an index of a long text. Lookup finds the occurrences of a substring, so
+// it finds one exactly when strings.Contains does: the answer is writtenIn's
+// either way.
 type writtenIndex struct {
-	text  string
-	refs  int
-	index *suffixarray.Index
-	// lookup searches index for the quote and the reference in query.
-	lookup func(q, c string) bool
-	query  []byte
+	text string
+	// refs is how many references the direct searches have answered, and
+	// read how many bytes they have read.
+	refs, read int
+	index      *suffixarray.Index
+	// query holds the quote and the reference of a lookup.
+	query []byte
+}
+
+// due reports whether the next search should build the index first.
+func (w *writtenIndex) due() bool {
+	return w.index == nil && w.refs >= writtenDirect && len(w.text) > writtenIndexMin && w.read >= writtenBudget*len(w.text)
+}
+
+// build indexes the text, in time linear in its length.
+func (w *writtenIndex) build() {
+	w.index = suffixarray.New([]byte(w.text))
 }
 
 func (w *writtenIndex) covers(ref string) bool {
-	if w.index == nil {
-		if w.refs++; w.refs <= writtenDirect || len(w.text) <= writtenIndexMin {
-			return writtenIn(w.text, ref)
-		}
-		w.index = suffixarray.New([]byte(w.text))
-		w.lookup = func(q, c string) bool {
-			w.query = append(append(w.query[:0], q...), c...)
-			return len(w.index.Lookup(w.query, 1)) > 0
-		}
+	if w.due() {
+		w.build()
 	}
-	return writtenWith(w.lookup, ref)
+	if w.index != nil {
+		return writtenWith(w.lookup, ref)
+	}
+	w.refs++
+	return writtenWith(w.direct, ref)
+}
+
+// direct searches the text for the quote q followed by c, and counts the
+// bytes that it reads: through the match, or the whole text.
+func (w *writtenIndex) direct(q, c string) bool {
+	i := strings.Index(w.text, q+c)
+	if i < 0 {
+		w.read += len(w.text)
+		return false
+	}
+	w.read += i + len(q) + len(c)
+	return true
+}
+
+// lookup searches the index for the quote q followed by c.
+func (w *writtenIndex) lookup(q, c string) bool {
+	w.query = append(append(w.query[:0], q...), c...)
+	return len(w.index.Lookup(w.query, 1)) > 0
 }
 
 // refusedReference applies the rule to one computed value ([JE-53]): text
@@ -135,43 +166,111 @@ func refusedReference(text string, produced, input []byte) (ref string, ok bool)
 	return ref, ok
 }
 
-// refsCheckEvery is how many strings the rule reads, in the value and in
-// the flow input together, between two checks of the run's context.
-const refsCheckEvery = 256
+// The rule checks the run's context each time it has read refsCheckEvery
+// strings or refsCheckBytes bytes since its last check, in the value, the
+// flow input and its direct searches of the expression together.
+const (
+	refsCheckEvery = 256
+	refsCheckBytes = 64 << 10
+)
 
-// refusedReferenceIn is refusedReference within the run's context: every
-// refsCheckEvery strings it checks ctx, and once ctx is done it stops with
-// its cause, as an evaluation does, so a long value cannot carry a step
-// past its run's deadline.
+// refsPace checks the run's context at the rule's pace of reading.
+type refsPace struct {
+	ctx context.Context
+	// strings and bytes are what the rule has read since the last check.
+	strings, bytes int
+	err            error
+}
+
+// read counts bytes and strings more read, checks the context when either
+// count reaches its bound, and reports whether the run is still live.
+func (p *refsPace) read(bytes, strings int) bool {
+	if p.bytes += bytes; p.bytes >= refsCheckBytes {
+		return p.check()
+	}
+	if p.strings += strings; p.strings >= refsCheckEvery {
+		return p.check()
+	}
+	return p.err == nil
+}
+
+// check checks the context now and reports whether the run is still live.
+func (p *refsPace) check() bool {
+	p.strings, p.bytes = 0, 0
+	if p.err == nil {
+		p.err = context.Cause(p.ctx)
+	}
+	return p.err == nil
+}
+
+// testHookRefsExit, when set by a test, runs as refusedReferenceIn returns,
+// before its last check of the context.
+var testHookRefsExit func()
+
+// refusedReferenceIn is refusedReference within the run's context. It
+// checks ctx on entry, at the pace of refsPace while it reads, before and
+// after it builds an index, and on every exit. Once ctx is done it stops
+// with its cause, as an evaluation does, whatever it has found, so that a
+// run that ends while the rule reads never starts the step.
 func refusedReferenceIn(ctx context.Context, text string, produced, input []byte) (ref string, ok bool, err error) {
-	if !mayHoldReference(produced) {
+	defer func() {
+		if testHookRefsExit != nil {
+			testHookRefsExit()
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			ref, ok, err = "", false, cause
+		}
+	}()
+	if context.Cause(ctx) != nil || !mayHoldReference(produced) {
 		return "", false, nil
 	}
-	seen := 0
-	alive := func() bool {
-		if seen++; seen%refsCheckEvery == 0 {
-			err = context.Cause(ctx)
-		}
-		return err == nil
+	pace := refsPace{ctx: ctx}
+	// walk calls f with each string value of text, counting each string
+	// and the bytes read up to each value.
+	walk := func(text []byte, f func(string) bool) {
+		at := 0
+		walkJSON(text, func(s string) bool {
+			return pace.read(0, 1) && f(s)
+		}, func(i int) bool {
+			n := i - at
+			at = i
+			return pace.read(n, 0)
+		})
 	}
 	written := writtenIndex{text: text}
 	var inputs map[string]bool
-	stringValues(produced, func(s string) bool {
-		if !alive() {
+	walk(produced, func(s string) bool {
+		if referenceMarker(s) == "" {
+			return true
+		}
+		if written.due() {
+			// The build reads the whole text at once: check before and
+			// after it.
+			if !pace.check() {
+				return false
+			}
+			written.build()
+			if !pace.check() {
+				return false
+			}
+		}
+		read := written.read
+		covered := written.covers(s)
+		if !pace.read(written.read-read, 0) {
 			return false
 		}
-		if referenceMarker(s) == "" || written.covers(s) {
+		if covered {
 			return true
 		}
 		if inputs == nil {
 			inputs = map[string]bool{}
 			if mayHoldReference(input) {
-				stringValues(input, func(v string) bool {
+				walk(input, func(v string) bool {
 					inputs[v] = true
-					return alive()
+					return true
 				})
 			}
-			if err != nil {
+			if pace.err != nil {
 				return false
 			}
 		}
@@ -181,8 +280,8 @@ func refusedReferenceIn(ctx context.Context, text string, produced, input []byte
 		ref, ok = s, true
 		return false
 	})
-	if err != nil {
-		return "", false, err
+	if pace.err != nil {
+		return "", false, pace.err
 	}
 	if ok && !oneValue(produced) {
 		return "", false, nil
@@ -220,6 +319,13 @@ func stringValues(text []byte, f func(string) bool) {
 // reports for a value of up to 10000 levels; it stops, and reports false,
 // at the first byte that is not JSON or when f returns false.
 func scanJSON(text []byte, f func(string) bool) bool {
+	return walkJSON(text, f, nil)
+}
+
+// walkJSON is scanJSON with read, when it is not nil, called before each
+// value with the count of bytes read so far; it stops, and reports false,
+// when read returns false.
+func walkJSON(text []byte, f func(string) bool, read func(int) bool) bool {
 	i := 0
 	space := func() {
 		for i < len(text) && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r') {
@@ -330,7 +436,7 @@ func scanJSON(text []byte, f func(string) bool) bool {
 	var open []byte
 	for {
 		space()
-		if i >= len(text) {
+		if i >= len(text) || read != nil && !read(i) {
 			return false
 		}
 		switch c := text[i]; {

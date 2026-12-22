@@ -850,3 +850,183 @@ func BenchmarkRefusedReferenceWritten(b *testing.B) {
 		})
 	}
 }
+
+// clusteredLong is an array expression of n distinct written $WM_
+// references, followed by a comment of 4 MiB of letters that no search
+// needs to read.
+func clusteredLong(n int) string {
+	text, _ := writtenLiterals(n)
+	rnd := rand.New(rand.NewPCG(250, 0))
+	tail := make([]byte, 4<<20)
+	for i := range tail {
+		tail[i] = byte('a' + rnd.IntN(26))
+	}
+	return text + " /* " + string(tail) + " */"
+}
+
+// writtenIndex builds its index only once its direct searches have read
+// eight lengths of the text: references that match near the start of a
+// long expression are searched directly, however many there are, and
+// 16,000 references spread over their expression are indexed.
+func TestWrittenIndexBudget(t *testing.T) {
+	for _, c := range []struct {
+		text  string
+		n     int
+		index bool
+	}{{clusteredLong(9), 9, false}, {clusteredLong(256), 256, false}, {func() string { text, _ := writtenLiterals(16000); return text }(), 16000, true}} {
+		w := writtenIndex{text: c.text}
+		for i := range c.n {
+			if ref := fmt.Sprintf("$WM_%08d", i); !w.covers(ref) {
+				t.Fatalf("%d references: %q is not covered", c.n, ref)
+			}
+		}
+		if got := w.index != nil; got != c.index {
+			t.Errorf("%d references in %d bytes: indexed %t, want %t (direct searches read %d bytes)", c.n, len(c.text), got, c.index, w.read)
+		}
+	}
+	// A miss reads the whole text: references that the text does not
+	// write are indexed after the first writtenDirect.
+	w := writtenIndex{text: strings.Repeat("x", 4*writtenIndexMin)}
+	for i := range writtenDirect + 2 {
+		if ref := fmt.Sprintf("$WM_%d", i); w.covers(ref) {
+			t.Fatalf("%q is covered", ref)
+		}
+	}
+	if w.index == nil {
+		t.Errorf("%d misses: not indexed (direct searches read %d bytes)", writtenDirect+2, w.read)
+	}
+}
+
+// A step whose long expression writes its references near its start
+// finishes inside a run deadline of 100 ms with the rule on, as it does
+// without the rule (1 s under -race, as in the test above): the rule does
+// not index 4 MiB of text that no search needs to read.
+func TestRefuseComputedReferencesClusteredLong(t *testing.T) {
+	deadline := 100 * time.Millisecond
+	if racebuild.Enabled {
+		deadline = time.Second
+	}
+	flows := map[string]string{"f/t/main": flowOf(mod("b", "echo", inputs("x", js(clusteredLong(9))), ""))}
+	for _, on := range []bool{false, true} {
+		s := &scripts{}
+		e := openRefs(t, flows, s, on)
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
+		tr, err := e.Run(ctx, RunRequest{Path: "f/t/main", Args: jsonval.FromProducer([]byte(`{}`)), Seed: 1})
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr.Status != conformance.RunSuccess || !slices.Equal(s.calls(), []string{"m:b"}) {
+			t.Fatalf("on %t: status %s, calls %v", on, tr.Status, s.calls())
+		}
+	}
+}
+
+// A done context stops the rule with its cause whatever the value holds:
+// on entry, before any string is read, a reference that would be refused
+// or none.
+func TestRefuseComputedReferencesPreCanceled(t *testing.T) {
+	cause := errors.New("the run ended")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(cause)
+	for _, produced := range []string{`"` + refWM + `"`, `1`, `["$WM_00000000"]`} {
+		if ref, ok, err := refusedReferenceIn(ctx, "results.a", []byte(produced), []byte(`{}`)); ref != "" || ok || err != cause {
+			t.Errorf("%s: %q, %t, %v; want the cause", produced, ref, ok, err)
+		}
+	}
+}
+
+// withRefsExit runs hook as each check of the rule returns, before its
+// last check of the context, for the rest of the test.
+func withRefsExit(t *testing.T, hook func()) {
+	testHookRefsExit = hook
+	t.Cleanup(func() { testHookRefsExit = nil })
+}
+
+// A run that ends after the rule's last periodic check, while it finishes
+// reading, stops the rule with the run's cause: a refusal that the rule
+// found, even one whose value it validates at length, is dropped.
+func TestRefuseComputedReferencesEndsWhileReading(t *testing.T) {
+	cause := errors.New("the run ended")
+	for _, produced := range []string{`"` + refWM + `"`, `["` + refWM + `"` + strings.Repeat(",0", 1<<20) + `]`} {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		withRefsExit(t, func() { cancel(cause) })
+		if ref, ok, err := refusedReferenceIn(ctx, "results.a", []byte(produced), []byte(`{}`)); ref != "" || ok || err != cause {
+			t.Errorf("%.20s…: %q, %t, %v; want the cause", produced, ref, ok, err)
+		}
+	}
+}
+
+// entryContexts is an executor that records each step it is called for
+// with a context that is already done.
+type entryContexts struct {
+	*scripts
+	mu   sync.Mutex
+	done []string
+}
+
+func (x *entryContexts) Execute(ctx context.Context, inv Invocation) (StepOutcome, error) {
+	if ctx.Err() != nil {
+		x.mu.Lock()
+		x.done = append(x.done, inv.Script)
+		x.mu.Unlock()
+	}
+	return x.scripts.Execute(ctx, inv)
+}
+
+// A run that ends while the rule reads a step's computed input, or a loop's
+// computed iterator, ends canceled, and the executor is never called with
+// its done context: the rule returns the run's cause, not a value that
+// passes.
+func TestRefuseComputedReferencesStopsBeforeStep(t *testing.T) {
+	flows := map[string]string{
+		"f/t/input":    flowOf(mod("b", "echo", inputs("x", js(`"$WM_PASS"`)), "")),
+		"f/t/iterator": flowOf(loopOf("l", []string{mod("b", "echo", inputs("x", static(`1`)), "")}, `"iterator":`+js(`["$WM_PASS"]`)+`,"parallel":false,"skip_failures":false`, "")),
+	}
+	for _, path := range []string{"f/t/input", "f/t/iterator"} {
+		x := &entryContexts{scripts: &scripts{}}
+		e := openRefs(t, flows, x, true)
+		ctx, cancel := context.WithCancelCause(context.Background())
+		ended := false
+		withRefsExit(t, func() {
+			if !ended {
+				ended = true
+				cancel(errors.New("the run ended"))
+			}
+		})
+		tr, err := e.Run(ctx, RunRequest{Path: path, Args: jsonval.FromProducer([]byte(`{}`)), Seed: 1})
+		cancel(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ended || tr.Status != conformance.RunCanceled || len(x.done) > 0 {
+			t.Errorf("%s: the rule ran %t; status %s, calls %v, with a done context %v", path, ended, tr.Status, x.calls(), x.done)
+		}
+	}
+}
+
+// The rule checks a done context once it has read refsCheckBytes bytes or
+// refsCheckEvery strings, and walkJSON reports the bytes it has read before
+// each value and stops when told to.
+func TestRefsPace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, c := range [][2]int{{refsCheckBytes, 0}, {0, refsCheckEvery}} {
+		bytes, strs := c[0], c[1]
+		p := refsPace{ctx: ctx}
+		if !p.read(max(bytes-1, 0), max(strs-1, 0)) {
+			t.Fatalf("%v: checked before the bound", c)
+		}
+		if p.read(min(bytes, 1), min(strs, 1)) || p.err != context.Canceled {
+			t.Fatalf("%v: not stopped at the bound: %v", c, p.err)
+		}
+	}
+	var at []int
+	text := []byte(`[1, "ab", {"k": [true]}, null]`)
+	if walkJSON(text, nil, func(i int) bool { at = append(at, i); return len(at) < 4 }) {
+		t.Fatal("walkJSON went on after read returned false")
+	}
+	if want := []int{0, 1, 4, 10}; !slices.Equal(at, want) {
+		t.Fatalf("read at %v, want %v", at, want)
+	}
+}

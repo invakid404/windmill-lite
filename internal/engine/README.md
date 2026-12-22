@@ -886,13 +886,17 @@ It is off by default, and each run of an engine that has it on lists `D27`.
   is not ends as any such transform does. `scanJSON` reads the strings and
   the syntax with a stack of its own, since encoding/json stops at 10000
   levels.
-- **Linear time.** After eight references of an expression longer than
-  1 KiB, `writtenIndex` searches a suffix array of the expression, built
-  once, instead of the whole text for each reference. The answer is the
-  same, and the time grows linearly with the expression and its references.
-- **Within the run.** Every 256 strings the rule checks the run's context,
-  and once the run has ended it stops with the context's cause, as an
-  evaluation does.
+- **The index.** A direct search of the expression reads it up to the
+  first match, or all of it. After eight references of an expression
+  longer than 1 KiB, once its direct searches have read eight times its
+  length, `writtenIndex` builds a suffix array of it, in time linear in its
+  bytes, with the same answers. A lookup then costs O(q × log n), for a
+  query of q bytes in an expression of n.
+- **Within the run.** The rule checks the run's context on entry, every
+  256 strings or 64 KiB that it reads, around the index build, and on
+  every exit. Once the run has ended it returns the context's cause, as
+  an evaluation does, and drops any refusal, so a run that ends while the
+  rule reads does not start the step.
 - **One definition.** `refusedReference` is the rule. `TestReferenceCases`
   runs every case of `conformance/refs/` on it. Each observed case's run
   must hold its expression, and the run's recording on Windmill `v1.917.0`
@@ -2485,7 +2489,8 @@ engine on the real Bun harness in `wltest check`
 | | `TestDispatchedToleratedErrorsMasked`: a tracked dispatched flow that ends successfully with its last module's tolerated failure shows it masked in its record and polls once ended, and so does a nested flow job's record while its run goes on |
 | `refs_test.go` | The reference rule: every case of `conformance/refs/` (`TestReferenceCases`), each refusal's text, and the string walk. With the setting off and on: a step's refusal and its empty stored arguments, written, static and flow-input references that pass, a collapsed body's and an iterator's refusal, the retry with empty arguments, and the while loop that never stops |
 | `refs_test.go`, the edges | The while loop's record when it is canceled. The cache keys of a root flow and a subflow with the rule and without it. A producer text that is not whole JSON, a valid one nested past 10000 levels, and `scanJSON` against `json.Valid`. A sleep on the producing step, and a by-path subflow's exact `flow_env` read |
-| `refs_test.go`, scale | The suffix array answers as `writtenIn` does, and the rule stops once its context is done. A step that writes 16,000 references finishes inside a 100 ms run with the rule on (1 s under `-race`). `BenchmarkRefusedReferenceWritten` times the rule per reference at 1,000, 4,000 and 16,000 |
+| `refs_test.go`, scale | The suffix array answers as `writtenIn` does, and the budget indexes spread references and misses but not references clustered near the start. A step that writes 16,000 references, and one whose 4 MiB expression writes nine at its start, finish inside a 100 ms run with the rule on (1 s under `-race`). `BenchmarkRefusedReferenceWritten` times the rule per reference at 1,000, 4,000 and 16,000 |
+| `refs_test.go`, cancellation | A done context, on entry or as the rule returns, gives its cause and drops a refusal. A run that ends while the rule reads an input or an iterator ends canceled without calling the executor. The pace checks at its bounds |
 | `refs_test.go`, allocations | The off setting's allocations, in a build without `-race` only: the race detector's own allocations vary |
 | `providers_test.go` | The resolved arguments: `$WM_*` from the reserved variables and from a resource's stored fields, and a secret. The resolved arguments after a timeout, a cancellation and an executor's error; a resolution failure and the run's settlement. `flow_env` per transition, and its unresolved fallback. The helpers, a helper's failure, and an engine with no platform |
 | `provided_test.go` | Host-provided sites: a named and a static provider, the provider's arguments, the site's `stop_after_if`, its retry, a declining provider, a provider's error, no `Provide`. Child flows in the job registry with their paths, and a dispatch from inside an iteration (`TestChildFlowsAreJobs`). A flow job while its provided site waits (`TestFlowWithAWaitingProvidedSiteIsNotServed`) |
