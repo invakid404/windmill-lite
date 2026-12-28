@@ -27,6 +27,9 @@ type Flow struct {
 
 // FlowValue is the `value` of a flow (OF-16).
 type FlowValue struct {
+	// PermissionField names a permission setting on the flow or a step
+	// for the remote guard only. It is not a wire field.
+	PermissionField    string `json:"-"`
 	Modules            []Module
 	FailureModule      *Module
 	PreprocessorModule *Module

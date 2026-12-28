@@ -790,6 +790,27 @@ func TestReplacedDefaultTransport(t *testing.T) {
 	}
 }
 
+func TestHasVersionNumber(t *testing.T) {
+	for _, s := range []string{
+		"CE v1.2.3", "EE v1.2.3-rc.1", "1.2.3", "v0.0.0", "CE 1.2.3+001",
+		"EE 1.2.3-0.01a.rc-1+build.007",
+	} {
+		if !HasVersionNumber(s) {
+			t.Errorf("rejected version %q", s)
+		}
+	}
+	for _, s := range []string{
+		"", "CE", "EE", `<meta charset="utf-8" content="initial-scale=1.0">`,
+		"Error 503", "503", "2026-12-29", "CE v1.2.3+.",
+		"Error 1.2.3", "CE  v1.2.3", "v1.2", "1.2.3.4", "1.02.3",
+		"1.2.3-rc.01", "1.2.3-rc..1", "1.2.3+build.", "1.2.3+\xff",
+	} {
+		if HasVersionNumber(s) {
+			t.Errorf("accepted unusable reply %q", s)
+		}
+	}
+}
+
 // A redirect is not followed: its answer goes to the step, and the
 // location it names sees no request, so the token goes nowhere else.
 func TestNoRedirect(t *testing.T) {
@@ -803,8 +824,16 @@ func TestNoRedirect(t *testing.T) {
 	if err != nil || fw.Status != 307 {
 		t.Fatalf("%+v %v, want the 307", fw, err)
 	}
+	guarded := New(Config{URL: s.URL + "/base", Token: token, Guard: &Guard{Versions: []string{"CE v1.2.3"}}})
+	defer guarded.Close()
+	if err := guarded.CheckVersion(t.Context()); err == nil || errors.Is(err, ErrUnlistedVersion) {
+		t.Fatalf("redirected version check: %v", err)
+	}
+	if got := s.take(); len(got) != 2 || got[1].Path != "/base/api/version" || got[1].Auth != "Bearer "+token {
+		t.Error("version check did not use the configured address and bearer token")
+	}
 	if got := elsewhere.take(); len(got) != 0 {
-		t.Errorf("the redirect's location saw %+v", got)
+		t.Errorf("the redirect's location saw %d requests", len(got))
 	}
 }
 

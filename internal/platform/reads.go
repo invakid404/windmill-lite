@@ -32,6 +32,10 @@ type RemoteReader interface {
 	ForwardRead(ctx context.Context, path, query string) (*Forwarded, error)
 }
 
+type readGuard interface {
+	CheckRead(kind, path string) error
+}
+
 // runReads is one run's remote reads: it keeps the record of each
 // resource and each variable that the run's first read of its path in a
 // workspace got from the real Windmill, found or missing, and answers the
@@ -41,7 +45,8 @@ type RemoteReader interface {
 // overlap share one request. The forwarded reads, the listing and the
 // exists checks, are never kept. It is safe for concurrent use.
 type runReads struct {
-	r RemoteReader
+	r     RemoteReader
+	guard readGuard
 
 	mu        sync.Mutex
 	resources map[string]*cacheEntry[Resource]
@@ -61,16 +66,28 @@ func newRunReads(r RemoteReader) RemoteReader {
 	case *runReads:
 		r = c.r
 	}
-	return &runReads{r: r, resources: map[string]*cacheEntry[Resource]{}, variables: map[string]*cacheEntry[Variable]{}}
+	c := &runReads{r: r, resources: map[string]*cacheEntry[Resource]{}, variables: map[string]*cacheEntry[Variable]{}}
+	c.guard, _ = r.(readGuard)
+	return c
 }
 
 func (c *runReads) Resource(ctx context.Context, workspace, path string) (Resource, bool, error) {
+	if c.guard != nil {
+		if err := c.guard.CheckRead("resources", path); err != nil {
+			return Resource{}, false, err
+		}
+	}
 	return cachedRead(ctx, &c.mu, c.resources, workspace+"\x00"+path, func(ctx context.Context, _ string) (Resource, bool, error) {
 		return c.r.Resource(ctx, workspace, path)
 	})
 }
 
 func (c *runReads) Variable(ctx context.Context, workspace, path string) (Variable, bool, error) {
+	if c.guard != nil {
+		if err := c.guard.CheckRead("variables", path); err != nil {
+			return Variable{}, false, err
+		}
+	}
 	return cachedRead(ctx, &c.mu, c.variables, workspace+"\x00"+path, func(ctx context.Context, _ string) (Variable, bool, error) {
 		v, ok, err := c.r.Variable(ctx, workspace, path)
 		if err == nil && ok && v.IsSecret && v.Value != "" {

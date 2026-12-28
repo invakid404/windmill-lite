@@ -1,16 +1,25 @@
 package wl
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/invakid404/windmill-lite/internal/ir"
+	"github.com/invakid404/windmill-lite/internal/platform"
 	"github.com/invakid404/windmill-lite/internal/platform/remote"
 )
+
+// RemoteGuard lists exact resource and variable paths and the Windmill
+// versions the host has validated. An empty path list allows no reads.
+type RemoteGuard = remote.Guard
 
 // RemoteWindmill is a real Windmill on which the runtime starts the jobs
 // that steps dispatch to targets outside the bundle (ADR 0007, remote
@@ -22,9 +31,9 @@ type RemoteWindmill struct {
 	// which its API is at /api. It may not have user information, a query
 	// or a fragment. A trailing slash is ignored.
 	URL string
-	// Token is the Windmill token that the runtime sends with each
-	// request, as a bearer token. The jobs that it starts belong to the
-	// token's user. The runtime keeps it in memory only: no step, harness
+	// Token is the bearer token for each request, including version checks.
+	// The jobs that the runtime starts belong to the token's user.
+	// The runtime keeps it in memory only: no step, harness
 	// process, error, trace or diagnostic line sees it.
 	Token string
 	// DispatchTargets are the dispatch targets that go to the real
@@ -39,9 +48,12 @@ type RemoteWindmill struct {
 	// Reads turns the remote reads on (ADR 0007): each resource and
 	// variable that no local source holds is read on the real Windmill,
 	// and the bundle's own resources and variables are not read. The
-	// resource listing goes there, and so do the exists checks of a path
-	// that no local source holds. Writes stay local.
+	// resource listing and exists checks also go there unless Guard
+	// refuses them or a local source answers. Writes stay local.
 	Reads bool
+	// Guard, when non-nil, requires exact dispatch targets, checks static
+	// references at Open and limits remote reads and versions.
+	Guard *RemoteGuard
 	// Timeout bounds each request, from its start to the end of the
 	// answer, and the end of the step's invocation bounds it too. Zero
 	// means 30 s.
@@ -79,11 +91,132 @@ func checkRemote(r *RemoteWindmill) (remote.Config, error) {
 		return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.Timeout is %s: a bound is not negative", r.Timeout)
 	}
 	for i, p := range r.DispatchTargets {
+		if r.Guard != nil && strings.Contains(p, "*") {
+			return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.DispatchTargets[%d] must be exact with Guard", i)
+		}
 		if reason := remote.CheckTarget(p); reason != "" {
 			return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.DispatchTargets[%d] is not a target pattern: %s", i, reason)
 		}
 	}
-	return remote.Config{URL: base, Token: r.Token, Targets: slices.Clone(r.DispatchTargets), Reads: r.Reads, Timeout: r.Timeout, Client: r.HTTPClient}, nil
+	if g := r.Guard; g != nil {
+		if len(g.Versions) == 0 || slices.ContainsFunc(g.Versions, func(v string) bool { return !remote.HasVersionNumber(v) }) {
+			return remote.Config{}, errors.New("wl: RemoteWindmill.Guard.Versions requires at least one entry and a version number in each entry")
+		}
+		for name, paths := range map[string][]string{"Resources": g.Resources, "Variables": g.Variables} {
+			for i, p := range paths {
+				if remote.CheckTarget(p) != "" || strings.Contains(p, "*") || path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../") {
+					return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.Guard.%s[%d] must be an exact path", name, i)
+				}
+			}
+		}
+	}
+	return remote.Config{URL: base, Token: r.Token, Targets: slices.Clone(r.DispatchTargets), Reads: r.Reads, Guard: r.Guard, Timeout: r.Timeout, Client: r.HTTPClient}, nil
+}
+
+// RemoteVersionFailure reports an unlisted version once. A probe without
+// a usable answer blocks reads and starts but retries without notifying
+// the host. Without a guard the channel is nil.
+func (rt *Runtime) RemoteVersionFailure() <-chan error { return rt.remoteFailure }
+
+func (rt *Runtime) startVersionChecks(interval, retry time.Duration) error {
+	tick := time.NewTicker(interval)
+	if err := rt.remote.CheckVersion(rt.stop); err != nil {
+		tick.Stop()
+		return err
+	}
+	rt.remoteFailure = make(chan error, 1)
+	go func() {
+		defer tick.Stop()
+		retrying := false
+		for {
+			select {
+			case <-rt.stop.Done():
+				return
+			case <-tick.C:
+			}
+			err := rt.remote.CheckVersion(rt.stop)
+			switch {
+			case errors.Is(err, remote.ErrUnlistedVersion):
+				rt.remoteFailure <- err
+				return
+			case err != nil && !retrying:
+				tick.Reset(retry)
+				retrying = true
+			case err == nil && retrying:
+				tick.Reset(interval)
+				retrying = false
+			}
+		}
+	}()
+	return nil
+}
+
+func checkGuard(c remote.Config, prog *ir.Program, local *platform.Services) error {
+	if prog.PermissionFields == nil {
+		return errors.New("wl: RemoteWindmill.Guard requires permission_fields; rebuild the bundle")
+	}
+	if len(prog.PermissionFields) != 0 {
+		return fmt.Errorf("wl: RemoteWindmill.Guard cannot honour %s", prog.PermissionFields[0])
+	}
+	check := func(raw json.RawMessage) error {
+		return platform.CheckStaticReads(raw, func(marker, p string) error {
+			paths, exists := c.Guard.Variables, local.VariableExists
+			if marker == "$res" {
+				paths, exists = c.Guard.Resources, local.ResourceExists
+			}
+			if c.Reads && slices.Contains(paths, p) {
+				return nil
+			}
+			if ok, err := exists(context.Background(), p); err != nil || !ok {
+				return fmt.Errorf("wl: RemoteWindmill.Guard cannot resolve %s:%s locally or from the list", marker, p)
+			}
+			return nil
+		})
+	}
+	var visit func(*ir.Module) error
+	visit = func(m *ir.Module) error {
+		if m == nil {
+			return nil
+		}
+		var inputs []ir.Input
+		switch {
+		case m.Leaf != nil:
+			inputs = m.Leaf.Inputs
+		case m.Subflow != nil:
+			inputs = m.Subflow.Inputs
+		case m.Provided != nil:
+			inputs = m.Provided.Inputs
+		}
+		for _, in := range inputs {
+			if in.Transform.Type == ir.Static {
+				if err := check(in.Transform.Value); err != nil {
+					return fmt.Errorf("step %s input_transforms[%s]: %w", m.ID, in.Name, err)
+				}
+			}
+		}
+		for _, list := range moduleBodies(m) {
+			for _, child := range list {
+				if err := visit(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	for _, path := range slices.Sorted(maps.Keys(prog.Flows)) {
+		f := prog.Flows[path]
+		for _, e := range f.FlowEnv {
+			if err := check(e.Value); err != nil {
+				return fmt.Errorf("%s flow_env[%s]: %w", path, e.Name, err)
+			}
+		}
+		for _, m := range append(slices.Clone(f.Modules), f.FailureModule, f.PreprocessorModule) {
+			if err := visit(m); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+		}
+	}
+	return nil
 }
 
 // checkRemoteRoots refuses a target pattern that names a root of the

@@ -31,6 +31,7 @@ The package uses only Go's standard library.
 | File | What it holds |
 |---|---|
 | `remote.go` | `Config`, `Dispatcher`, `New`, `CheckURL`, `CheckTarget`, `Matches`, `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` |
+| `guard.go` | `Guard`, `Dispatcher.CheckRead` and `Dispatcher.CheckVersion` |
 | `remote_test.go`, `reads_test.go` | The tests ([Tests](#tests)) |
 | `testdata/windmill-ce-1.862.0.json` | The answers of a Windmill CE 1.862.0 to record reads, which `TestRealRecords` reads. Each record's metadata is as recorded, its strings redacted. Each resource's `value` is invented test data of the recorded value's JSON structure |
 
@@ -40,6 +41,9 @@ The package uses only Go's standard library.
 |---|---|---|---|
 | `Config` | struct | The base URL, the token, the target patterns, whether it reads (`Reads`), the timeout of each request, an optional `*http.Client` and an optional bound on an answer's body | `wl`; tests |
 | `New`, `Dispatcher` | function, struct | The dispatcher of a checked `Config`, safe for concurrent use | `wl` |
+| `Guard`, `Dispatcher.CheckVersion`, `Dispatcher.CheckRead` | struct, methods | Exact read paths and versions, the version probe and the check before each remote read | `wl`, `platform`, the dispatcher |
+| `ErrUnlistedVersion` | error | A probe got a version outside the host's list | `wl` |
+| `HasVersionNumber` | function | Checks for a semantic version, optionally preceded by `CE ` or `EE ` and an optional `v` | `wl`, `Dispatcher.CheckVersion` |
 | `Dispatcher.Dispatch`, `Dispatcher.Forward` | methods | `platform.RemoteDispatcher`: start a dispatch, forward a job read or poll | the facade |
 | `Dispatcher.Resource`, `Dispatcher.Variable`, `Dispatcher.ForwardRead` | methods | `platform.RemoteReader`: read a resource's or a variable's record, send a read route as it is | the platform services; the facade |
 | `Dispatcher.Sends`, `Dispatcher.Dispatches` | methods | Whether a pattern matches a dispatch's target; whether it has any pattern | `Dispatch`, `wl`; tests |
@@ -49,6 +53,19 @@ The package uses only Go's standard library.
 | `DefaultTimeout`, `MaxJobs`, `MaxJobsTotal` | constants | 30 s for each request when `Config.Timeout` is zero; 4,096 remembered jobs in each scope, and 65,536 in all | `Dispatcher`; tests |
 
 ## Settings
+
+With `Config.Guard`, `New` copies the host's lists. The dispatcher
+refuses reads of resources and variables and new job starts until
+`CheckVersion` succeeds. `Forward` still serves remembered jobs.
+
+`wl.Open` checks before serving. The runtime retries a probe without
+a usable reply and stops checking on `ErrUnlistedVersion`
+([guard contract](../../../docs/design/0007-platform-interface.md#guarding-the-remote-connection)).
+
+The probe sends the same bearer token to the configured Windmill and
+follows no redirect. An anonymous request can get only `CE`
+([OR-1](../../../docs/semantics/oracle.md#or-1)). A reply without a
+number gives the runtime no usable version.
 
 **The base URL** is an http or https URL with a host, and an optional path
 prefix under which Windmill's API is at `/api`, such as
@@ -212,6 +229,11 @@ With `Config.Reads`, the dispatcher reads for the platform services
 | `Variable` | `GET {url}/api/w/{workspace}/variables/get/{path}` | The record's `value`, a secret's plaintext as Windmill decrypts it by default, and `is_secret`; `false` for a 404 |
 | `ForwardRead` | `GET {url}` + the step's own path and raw query, under `/api/` | Windmill's answer, whatever its status, as a dispatch's |
 
+With a guard, `CheckRead` requires an exact match in the list for that
+kind of record. `ForwardRead` accepts only resource and variable exists
+checks and checks the decoded path. A refused path gets `403`, a failed
+version check `503`. Both errors carry `Unanswered`.
+
 The record must be the API's record of the path and the workspace asked.
 The dispatcher checks the record's path and workspace, and the presence
 and type of each field that windmill-lite reads, so a missing field never
@@ -276,7 +298,8 @@ server stands in for the real Windmill.
 | `TestSingleAttemptRefusedStream` | Against an HTTP/2 server that refuses each connection's first stream: a nil-body request is sent again (the control), and a bodyless dispatch is sent once and is a 504 |
 | `TestSingleAttempt` | A transport that would replay a request cannot; a supplied HTTP/2 client sends a dispatch once; the own client speaks HTTP/1.1 to a server that offers HTTP/2 |
 | `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
-| `TestNoRedirect` | A redirect is the answer, and its location sees no request |
+| `TestHasVersionNumber` | Semantic versions with and without edition, prerelease and build identifiers pass. An edition alone, dates, status codes, HTML and malformed versions fail |
+| `TestNoRedirect` | A dispatch passes a redirect back and a version probe fails on it. Neither sends a request to its location |
 | `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
 | `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value, workspace or `is_oauth`, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |
 | `TestRealRecords` | The recorded answers of a Windmill CE 1.862.0, with invented resource values, each read as its record: resources whose `is_oauth` is null and false, a secret and a plain variable, and a variable at a resource's path. Each 404 is no record |

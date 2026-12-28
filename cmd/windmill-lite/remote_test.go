@@ -22,8 +22,43 @@ import (
 	"time"
 
 	"github.com/invakid404/windmill-lite/internal/bundle"
+	"github.com/invakid404/windmill-lite/internal/ir"
 	"github.com/invakid404/windmill-lite/wl/plugin"
 )
+
+func TestPluginRemoteGuard(t *testing.T) {
+	dir := t.TempDir()
+	program, err := (&ir.Program{Version: ir.Version, PermissionFields: []string{}}).MarshalIndent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := bundle.Manifest{Format: bundle.FormatVersion, Engine: bundle.Engine{Version: resolveVersion()},
+		ModuleState: "warm", Files: map[string]string{"ir.json": bundle.Digest(program)}}
+	manifest, err := m.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"ir.json": program, bundle.ManifestFile: manifest} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/version" || r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Error("unexpected path or missing token on version probe")
+		}
+		io.WriteString(w, "CE v1.2.3")
+	}))
+	defer s.Close()
+	const env = "EXAMPLE_TOKEN=synthetic"
+	g := map[string]any{"resources": []string{"f/demo/r"}, "variables": []string{"f/demo/v"}, "versions": []string{"CE v1.2.2"}}
+	cfg := map[string]any{"bundle": dir, "remote_windmill": map[string]any{"url": s.URL, "token_env": "EXAMPLE_TOKEN", "reads": true, "guard": g}}
+	if code, msg := startFails(t, cfg, env); code != 1 || !strings.Contains(msg, "/api/version") || strings.Contains(msg, "CE v1.2.3") || strings.Contains(msg, "synthetic") {
+		t.Fatalf("unexpected start failure: %d %s", code, msg)
+	}
+	g["versions"] = []string{"CE v1.2.3"}
+	launchPlugin(t, cfg, env)
+}
 
 // remoteDir is the synthetic fixture of remote dispatch, which wl's
 // TestRemoteDispatch runs in warm and fresh mode: its sync folder,

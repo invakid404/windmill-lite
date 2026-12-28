@@ -152,10 +152,11 @@ The compiler applies these once:
   `preserve_step_tags`); and a `script` or `flow` value's own
   `pass_flow_input_directly`: only the envelope's takes effect
   ([OF-V4](../../docs/semantics/openflow.md#of-v4)).
-- **Dropped permission fields:** the flow's `on_behalf_of` and
-  `on_behalf_of_email`, and a step's `job_token_scopes`, which the
-  equivalence contract puts
-  [out of scope](../../docs/design/0001-equivalence-contract.md#3-out-of-scope).
+- **Permission fields.** `Program.PermissionFields` records the path and
+  one field name per flow or script that requests an identity or job token
+  scopes, without the values. The
+  [remote guard](../../docs/design/0007-platform-interface.md#guarding-the-remote-connection)
+  requires an empty list. An AI agent fails compilation even without it.
 - **Locks** are kept exactly as the folder gives them, never generated or
   relocked. An empty or absent lock is not an error by itself
   ([OF-15](../../docs/semantics/openflow.md#of-15),

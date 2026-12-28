@@ -59,11 +59,12 @@ func Compile(f *syncfolder.Folder, contract *Contract, opts Options) (*Program, 
 		contract: contract,
 		opts:     opts,
 		prog: &Program{
-			Version:    Version,
-			Contract:   *contract,
-			Flows:      map[string]*Flow{},
-			Scripts:    map[string]*Script{},
-			Deviations: []string{},
+			Version:          Version,
+			PermissionFields: []string{},
+			Contract:         *contract,
+			Flows:            map[string]*Flow{},
+			Scripts:          map[string]*Script{},
+			Deviations:       []string{},
 		},
 		queued:  map[string]bool{},
 		docs:    map[string]*syncfolder.Flow{},
@@ -169,6 +170,9 @@ func (c *compiler) flow(p string) {
 	}
 	doc := fl.Document
 	v := doc.Value
+	if v.PermissionField != "" {
+		c.prog.PermissionFields = append(c.prog.PermissionFields, p+": "+v.PermissionField)
+	}
 	out := &Flow{
 		Path:              p,
 		Summary:           doc.Summary,

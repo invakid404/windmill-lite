@@ -18,6 +18,9 @@ const Version = 2
 // in effect (0002).
 type Program struct {
 	Version int `json:"version"`
+	// PermissionFields records paths and field names, never identities
+	// or scopes. An empty list means checked; nil means an older build.
+	PermissionFields []string `json:"permission_fields"`
 	// Roots are the contract's roots, flows and scripts apart, in contract
 	// order.
 	Roots struct {

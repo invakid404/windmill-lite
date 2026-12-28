@@ -128,6 +128,15 @@ func (c *compiler) pathScript(s *syncfolder.Script, flow, step string) *Script {
 	if e, ok := c.prog.Scripts[s.Path]; ok {
 		return e
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(s.Metadata.Raw, &fields) == nil {
+		for _, name := range []string{"on_behalf_of", "on_behalf_of_email", "job_token_scopes", "has_on_behalf_of"} {
+			if v := string(fields[name]); v != "" && v != "null" && (name != "has_on_behalf_of" || v == "true") {
+				c.prog.PermissionFields = append(c.prog.PermissionFields, s.Path+": "+name)
+				break
+			}
+		}
+	}
 	e := &Script{
 		ID:         s.Path,
 		Kind:       PathScript,
