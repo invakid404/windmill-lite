@@ -186,7 +186,7 @@ the configuration names no plugin of its own.
 | `result_polls_for_all_jobs` | Whether the result polls answer for every job of a live run that the job read answers for ([platform interface](0007-platform-interface.md#services)) | off |
 | `refuse_computed_references` | The reference rule, which refuses a computed step input or iterator that holds a reference that its expression does not write ([D27](0001-equivalence-contract.md#5-named-deviations)) | off |
 | `foreign_windmill_origins` | The origins of real Windmill instances, whose requests from steps lose windmill-lite's job ids ([platform interface](0007-platform-interface.md#async-dispatch)) | none |
-| `remote_windmill` | A real Windmill for steps' dispatches of targets outside the bundle and their reads that no local source holds. It has a URL, the reference to its token (`token_env`), the target patterns, `reads`, and the timeout of each request ([remote dispatch](0007-platform-interface.md#remote-dispatch), [remote reads](0007-platform-interface.md#remote-reads)) | none |
+| `remote_windmill` | A real Windmill for steps' dispatches and reads. It takes a URL, `token_env`, target patterns, `reads`, a timeout and an optional [guard](0007-platform-interface.md#guarding-the-remote-connection) with `resources`, `variables` and `versions` | none |
 | `engine_recycle_rss` | The engine's own resident set, in bytes, at which it stops serving | off |
 | `drain_timeout_ms` | How long a drain lets the runs in flight go on | 60000 |
 | `harness_hello_timeout_ms` | How long the engine waits for the hello of each harness process that it spawns, which comes once the process has loaded the bundle's host-provided modules and host plugin | 10000 |
@@ -379,10 +379,14 @@ for the services `""`, `plugin` and `windmill_lite.v1.Runner`.
   with the pool's warm start, its minimum of harness processes has started.
   A start that fails writes its reason to standard error, which go-plugin
   passes to the host's logger, and exits with status 1.
-- **What starts a drain:** `SIGTERM`; the engine's resident set at or over
-  `engine_recycle_rss` on two consecutive samples, taken every second; a
-  warm pool that cannot start a harness process; or the bound on the tokens
-  that `GetRun` answered `gone` for. A harness process that
+- **Guarded startup.** On Linux the plugin makes itself non-dumpable
+  before reading the token. If that fails, it exits before the handshake.
+  `wl.Open` checks the remote version before the engine can serve.
+- **What starts a drain:** a remote version outside the host's list, `SIGTERM`,
+  a warm pool that cannot start a harness process or the bound on tokens
+  that `GetRun` answered `gone` for. Two consecutive samples of the
+  engine's resident set at or over `engine_recycle_rss`, taken every
+  second, also start a drain. A harness process that
   grows or is tainted is replaced inside the pool, so it does not end the
   engine.
 - **A drain** refuses new runs and lets the runs in flight, those that

@@ -148,7 +148,7 @@ those keys as a set.
 | Workflow-as-code scripts | rejects at load | WA-33, WR-32 |
 | `aiagent` modules | rejects at load; an `ai` input transform on an ordinary step is left out of the arguments, as Windmill does | OF-9, FX-7, JE-47 |
 | Queues, worker tags, `priority`, concurrency limits, debouncing, `dedicated_worker` | decoded and ignored | FX-41, OF-16 |
-| The identity a flow runs as (`on_behalf_of_email`, and `on_behalf_of`, which the v1.862.0 schema adds) and the job token scopes of a step or an AI-agent tool (`job_token_scopes`, v1.862.0) | decoded and ignored: a step's job token is limited only to its workspace ([platform interface](0007-platform-interface.md)) | OF-16 |
+| The identity a flow runs as (`on_behalf_of_email`, `on_behalf_of`) and the job token scopes of a step or an AI-agent tool (`job_token_scopes`) | Ignored by default. The [remote guard](0007-platform-interface.md#guarding-the-remote-connection) refuses them. AI agents already fail at build time | OF-16 |
 | A container (`forloopflow`, `whileloopflow`, `branchone`, `branchall`) as the failure module | the engine refuses the flow when it opens it, with `ErrUnsupported` (`a <kind> as the failure module (CF-31): not supported by the engine yet`). Windmill accepts it, but advances it with bookkeeping written for list positions: most such slots run their first child only, a parallel one hangs until the server's monitor cancels the flow, and some bodies never complete | [CF-31](../semantics/control-flow.md#cf-31) |
 | Anonymous callers: Windmill reads a caller of the unauthenticated job routes (`jobs_u`) whose token is not valid for the path's workspace as anonymous, and answers `400` for a job that a user ran ([WA-V2](../semantics/client-api.md#wa-v2)/d's first request) | every caller is its invocation, in its run's workspace: another workspace's token finds no job on such a route, which answers as for an unknown id. Only runs of two workspaces on one runtime ([platform interface](0007-platform-interface.md#job-identity)) meet it; the reference configuration has one | WA-V2 |
 | Job rows, logs as a contract, the UI | not provided; logs are captured for error tails only | WR-20 |
@@ -353,8 +353,10 @@ there.
 - A run keeps the record of its first successful lookup of each
   resource or variable path there, found or missing, and answers its later
   reads of that path, of every kind, from it. A lookup that fails is not
-  kept. The listing and the exists checks go there at each call. A run
+  kept. Permitted listings and exists checks go there at each call. A run
   that a step dispatches locally looks the path up again.
+- The optional [remote guard](0007-platform-interface.md#guarding-the-remote-connection)
+  limits both dispatch and reads, including reads from a run's records.
 - No write goes there. A variable update of a path that only the real
   Windmill holds answers 404. The stock client's `setState` on a state
   that only the real Windmill holds finds that it exists, and its update

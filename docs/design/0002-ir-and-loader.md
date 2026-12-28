@@ -444,6 +444,11 @@ only hand-written files.
 - The compiler compiles every `Expr` of a program with the textual pipeline
   of `internal/expr` (`ir.Version` 2), and the engine compiles each one's
   bytecode when it opens the program.
+- `permission_fields` records a path and a field name for each reachable
+  flow or script that asks for an identity or token scopes. The
+  [remote guard](0007-platform-interface.md#guarding-the-remote-connection)
+  needs no values. It requires this list even when empty, so a bundle
+  that lacks the check must be rebuilt for guarded use.
 - `internal/ir` exports the deploy's relabelling of a Bun-family rawscript
   (`ir.DeployedLanguage`) and the boundary of a language (`ir.BoundaryOf`),
   so that the step-case runner and the walking skeleton's loader apply the

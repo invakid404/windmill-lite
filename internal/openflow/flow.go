@@ -35,6 +35,8 @@ func DecodeFlowValue(data []byte) (*FlowValue, error) {
 
 func decodeFlowValue(n *node) (*FlowValue, error) {
 	d := &decoder{value: n}
+	d.notePermissions(n.parent)
+	d.notePermissions(n)
 	v := &FlowValue{}
 	if err := decodeStruct(d, n, "struct FlowValue", flowValueFields, v); err != nil {
 		return nil, stageError(err, ErrFlowValue, "", nil)
@@ -43,6 +45,7 @@ func decodeFlowValue(n *node) (*FlowValue, error) {
 	if err := w.flow(v); err != nil {
 		return nil, err
 	}
+	v.PermissionField = d.permissionField
 	return v, nil
 }
 
@@ -131,6 +134,8 @@ next:
 // The module-value stage and the two server checks.
 
 func (d *decoder) checkModule(m *Module) error {
+	d.notePermissions(m.at)
+	d.notePermissions(m.raw)
 	at := pointer(nil, m.at)
 	v, err := decodeValue(d, m.raw)
 	if err != nil {

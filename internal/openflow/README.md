@@ -62,7 +62,7 @@ What other packages do:
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
 | `DecodeFlowValue` | func | Decodes a flow `value` from JSON text in Windmill's two stages, and runs its two server checks | tests (`DecodeFlow` decodes its `value` the same way) |
-| `DecodeFlow`, `Flow` | func, struct | Decodes a flow document, the OpenFlow object of `flow.yaml`: `summary`, `description`, `value`, `schema`, `on_behalf_of_email` and `on_behalf_of`, plus the metadata field `timeout`. Other metadata keys are ignored, except that `ws_error_handler_muted: true` is rejected, as Windmill CE does | `internal/syncfolder`, `internal/oracle` |
+| `DecodeFlow`, `Flow` | func, struct | Decodes the OpenFlow object of `flow.yaml`: `summary`, `description`, `value`, `schema`, `on_behalf_of_email`, `on_behalf_of` and `timeout`. It notes permission fields, including `has_on_behalf_of: true`, and rejects `ws_error_handler_muted: true` as Windmill CE does | `internal/syncfolder`, `internal/oracle` |
 | `FlowValue.MarshalJSON`, `Flow.MarshalJSON` | methods | Write the decoded form ([The decoded form](#the-decoded-form)) | the conformance tests, `encoding/json` callers |
 | `FlowValue.AllModules` | method | Iterates over every module envelope, in the traversal order ([Stages and errors](#stages-and-errors)) | `internal/syncfolder`, `internal/oracle` |
 | `Error`, `ErrorKind` | struct, int type | Every failure: `Kind` gives the stage, `Module` the module id that the message names, and `Pointer` the offending input value as an RFC 6901 JSON Pointer. The kinds are `ErrSyntax`, `ErrFlowValue`, `ErrModule`, `ErrRetryBase`, `ErrStepPath`, `ErrFlow`, `ErrEEOnly` | callers of the decoders |
@@ -284,8 +284,8 @@ question tool's `timeout` are decoded:
 
 | Field | Decoded as | At run time |
 |---|---|---|
-| `on_behalf_of` (flow) | A string | Decoded and ignored: the identity is [out of scope](../../docs/design/0001-equivalence-contract.md#3-out-of-scope) |
-| `job_token_scopes`, on an envelope or an AI-agent tool | A list of strings; an empty list is kept, and differs from an absent one | Decoded and ignored: out of scope |
+| `on_behalf_of` (flow) | A string | Decoded but never applied. `FlowValue.PermissionField` records the first permission field for the [remote guard](../../docs/design/0007-platform-interface.md#guarding-the-remote-connection) |
+| `job_token_scopes`, on an envelope or an AI-agent tool | A list of strings; an empty list is kept, and differs from an absent one | On an envelope, a permission field even when empty. The compiler refuses AI agents regardless of their tools |
 | `agent` | A string; every module kind type-checks it | A field of AI-agent modules, which the compiler refuses |
 | `requires_approval` (an AI-agent tool) | A bool | The same |
 | `tool_inputs` | A map, kept verbatim; every module kind type-checks it | The same |

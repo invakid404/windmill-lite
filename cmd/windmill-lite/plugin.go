@@ -86,6 +86,11 @@ func runPlugin(args []string, stderr io.Writer) int {
 	if err != nil {
 		return fail(fmt.Errorf("the configuration %s: %w", *configPath, err))
 	}
+	if r := cfg.RemoteWindmill; r != nil && r.Guard != nil {
+		if err := protectEngine(); err != nil {
+			return fail(fmt.Errorf("remote_windmill.guard: cannot protect the engine process: %w", err))
+		}
+	}
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 	verified, err := cfg.checkBundle()
@@ -271,7 +276,12 @@ func runPlugin(args []string, stderr io.Writer) int {
 		}
 		// A drain that has begun keeps the Gate draining: it does not serve,
 		// and the drain below then ends it.
-		gate.Serve(runner)
+		select {
+		case err := <-r.rt.RemoteVersionFailure():
+			return fail(err)
+		default:
+			gate.Serve(runner)
+		}
 		stopRSS := make(chan struct{})
 		defer close(stopRSS)
 		if n := cfg.recycleRSS(); n > 0 {
@@ -279,6 +289,9 @@ func runPlugin(args []string, stderr io.Writer) int {
 		}
 		select {
 		case <-served:
+		case err := <-r.rt.RemoteVersionFailure():
+			drain(err.Error())
+			return drainEngine(gate, r.rt, cfg.drainTimeout(), served, grpcServer.Load(), stderr)
 		case <-drains:
 			return drainEngine(gate, r.rt, cfg.drainTimeout(), served, grpcServer.Load(), stderr)
 		}
@@ -689,12 +702,13 @@ type configStore struct {
 // engine's environment (token_env). Token is there only to refuse a token
 // written in the file.
 type configRemote struct {
-	URL             string   `json:"url"`
-	Token           *string  `json:"token"`
-	TokenEnv        string   `json:"token_env"`
-	DispatchTargets []string `json:"dispatch_targets"`
-	Reads           bool     `json:"reads"`
-	TimeoutMS       *int64   `json:"timeout_ms"`
+	URL             string          `json:"url"`
+	Token           *string         `json:"token"`
+	TokenEnv        string          `json:"token_env"`
+	DispatchTargets []string        `json:"dispatch_targets"`
+	Reads           bool            `json:"reads"`
+	Guard           *wl.RemoteGuard `json:"guard"`
+	TimeoutMS       *int64          `json:"timeout_ms"`
 }
 
 // configProvider is a named provider: a static value, or the JSON string
@@ -1080,7 +1094,7 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 		if err != nil {
 			return wl.Options{}, nil, fmt.Errorf("remote_windmill.token_env: %w", err)
 		}
-		opts.RemoteWindmill = &wl.RemoteWindmill{URL: r.URL, Token: token, DispatchTargets: r.DispatchTargets, Reads: r.Reads}
+		opts.RemoteWindmill = &wl.RemoteWindmill{URL: r.URL, Token: token, DispatchTargets: r.DispatchTargets, Reads: r.Reads, Guard: r.Guard}
 		if r.TimeoutMS != nil {
 			// 0 is the default, as in wl.
 			opts.RemoteWindmill.Timeout = time.Duration(*r.TimeoutMS) * time.Millisecond

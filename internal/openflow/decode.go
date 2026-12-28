@@ -25,7 +25,32 @@ import (
 type decoder struct {
 	// value is the flow value's node; derived module ids (D6) use
 	// positions relative to it.
-	value *node
+	value           *node
+	permissionField string
+}
+
+// Keep the name alone, including settings outside the schema. They must
+// not affect normal decoding, but a guarded runtime cannot honour them.
+func (d *decoder) notePermissions(n *node) {
+	if n == nil || d.permissionField != "" {
+		return
+	}
+	for _, m := range n.members {
+		if m.val.kind == kindNull {
+			continue
+		}
+		switch m.key {
+		case "has_on_behalf_of":
+			if !m.val.boolean {
+				continue
+			}
+		case "job_token_scopes", "on_behalf_of", "on_behalf_of_email":
+		default:
+			continue
+		}
+		d.permissionField = m.key
+		return
+	}
 }
 
 type field[T any] struct {

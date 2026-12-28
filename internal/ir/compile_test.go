@@ -14,6 +14,19 @@ import (
 
 const wmill = "defaultTs: bun\n"
 
+func TestRemotePermissionFields(t *testing.T) {
+	files := map[string]string{"wmill.yaml": wmill, "f/demo/main.flow/flow.yaml": `{"on_behalf_of":"private","value":{"modules":[]}}`,
+		"f/demo/task.ts": "export function main() {}", "f/demo/task.script.yaml": "on_behalf_of_email: private"}
+	p := mustCompile(t, files, "")
+	if !slices.Contains(p.PermissionFields, "f/demo/main: on_behalf_of") || !slices.Contains(p.PermissionFields, "f/demo/task: on_behalf_of_email") {
+		t.Fatalf("permission fields: %v", p.PermissionFields)
+	}
+	files["f/demo/main.flow/flow.yaml"] = `{"value":{"modules":[{"id":"a","value":{"type":"aiagent","tools":[{"id":"t","job_token_scopes":["private"],"value":{"tool_type":"websearch"}}]}}]}}`
+	if _, err := compileFiles(t, files, "", Options{}); err == nil || err.Error() != "f/demo/main step 'a': unsupported: aiagent" {
+		t.Fatalf("AI agent refusal: %v", err)
+	}
+}
+
 func compileFiles(t *testing.T, files map[string]string, contract string, opts Options) (*Program, error) {
 	t.Helper()
 	f := openFolder(t, files)

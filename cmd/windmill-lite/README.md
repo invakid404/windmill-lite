@@ -554,7 +554,7 @@ whose digest passed.
 | `result_polls_for_all_jobs` | `true` or `false` | `false` | As `host -result-polls-for-all-jobs` |
 | `refuse_computed_references` | `true` or `false` | `false` | As `host -refuse-computed-references` |
 | `foreign_windmill_origins` | An array of origins, such as `https://windmill.example.com` | None | As `host -foreign-windmill`: a step's dispatch to one of them loses windmill-lite's job ids (`ForeignWindmillOrigins` in `wl`) |
-| `remote_windmill` | `{"url", "token_env", "dispatch_targets", "reads", "timeout_ms"}` | None | A real Windmill for steps' dispatches and reads (`RemoteWindmill` in [wl](../../wl/README.md#remote-dispatch)). `url` and `token_env`, the variable of the engine's environment that holds the token, are required. `dispatch_targets`, an array of target patterns, is required unless `reads` is `true`, which turns on the [remote reads](../../wl/README.md#remote-reads). `timeout_ms` is from 0 to 9,223,372,036,854, 0 or none meaning 30000, and a `token` field refuses the start |
+| `remote_windmill` | `{"url", "token_env", "dispatch_targets", "reads", "guard", "timeout_ms"}` | None | A real Windmill for steps' dispatches and reads ([Guarding the connection](#guarding-the-connection)). `url` and `token_env`, the variable of the engine's environment that holds the token, are required. Give `dispatch_targets` unless `reads` is `true`. `timeout_ms` is from 0 to 9,223,372,036,854, 0 or none meaning 30000 |
 | `max_message_bytes` | A positive number | 536870912 | The largest gRPC message that the engine sends or receives |
 | `bytes_total` | A number of bytes, 0 or more | 0: none | The runtime's byte total, which every run's reservations share, beside each run's own budget (`Limits.Bytes` in `wl`) |
 | `labels` | An object of strings | None | Names and values that `GetBuildInfo` echoes |
@@ -574,6 +574,46 @@ hello, and the engine serves only then. So a host that raises
 `harness_hello_timeout_ms` raises the admission bound of its supervisor by
 as much (`AdmissionTimeout` in
 [wl/plugin](../../wl/plugin/README.md#the-configuration)).
+
+### Guarding the connection
+
+To limit remote reads, include `guard` in `remote_windmill`. Give the
+exact versions you validated and the paths the flow needs. For example:
+
+```json
+{
+  "remote_windmill": {
+    "url": "https://windmill.example.com",
+    "token_env": "WINDMILL_TOKEN",
+    "reads": true,
+    "guard": {
+      "resources": ["f/demo/settings"],
+      "variables": ["f/demo/region"],
+      "versions": ["CE v1.2.3"]
+    }
+  }
+}
+```
+
+Omit `guard` to leave it off. A guarded plugin serves only after the
+[checks at open](../../wl/README.md#guarding-the-connection) pass.
+Use numbered versions from `/api/version` with the token in `token_env`.
+The plugin sends it because an anonymous request can get only `CE`
+([OR-1](../../docs/semantics/oracle.md#or-1)).
+
+An unlisted version starts a drain. If a recheck gets no usable reply,
+the plugin keeps serving and checks every 5 s. Remote reads and starts
+resume on a listed reply. Runs can still poll jobs the engine started.
+
+On Linux, after decoding the configuration and before reading the token,
+the guarded plugin makes itself non-dumpable (`PR_SET_DUMPABLE`).
+This blocks an ordinary step running as the same user from reading the
+engine's memory or `/proc/<pid>/environ`. It also disables core dumps.
+Failure to set it refuses startup.
+
+This protection does not cover privileged tracers (`CAP_SYS_PTRACE`), the
+launching host, other copies of the token, or the time before the call.
+It does not apply on other systems or to `run`, `host` or an embedded `wl`.
 
 ### Secrets by reference
 
@@ -745,6 +785,7 @@ benchmarks.
 | `host.go` | `host`, through `wl` in host mode |
 | `remote.go` | The remote dispatch flags of `run` and `host`, and the token's read from the environment |
 | `plugin.go` | `plugin`: its configuration, its checks, and the go-plugin server of [internal/host](../../internal/host/README.md) |
+| `protect_linux.go`, `protect_other.go` | The guarded plugin's process protection on Linux, a no-op elsewhere |
 | `umask_unix.go`, `umask_other.go` | `plugin`'s umask of `0077` on Unix, and its refusal on other systems |
 | `rss_linux.go`, `rss_darwin.go`, `rss_other.go` | The engine's current resident set size, for `engine_recycle_rss`: `VmRSS` on Linux, `task_info` through cgo on macOS, and an error elsewhere |
 | `*_test.go` | The tests and the benchmarks ([Tests](#tests), [Benchmarks](#benchmarks)) |
@@ -901,6 +942,7 @@ signal it.
 | `TestPluginRemoteWindmill` | A matched dispatch reaches a stand-in with the token from `token_env`, and the run has `may_have_mutated` and `D25`. An unmatched target keeps the 501, as does a dispatch with `reads` alone, whose reads reach the stand-in (`D26`). `config_digest` is the file's, and no report or output holds the token. A `token` field, a missing or unknown field, a negative timeout and an unset variable refuse the start; a root pattern or a URL query fail it later. |
 | `TestPluginRefusalDetail` | Each of those refusals, the one while the engine starts included, carries the `RUN_NOT_STARTED` detail, so `Client.Run` reports `ErrNotStarted`. A run that started and failed, or was canceled, answers its result. |
 | `TestPluginBrokerHooks` | A configuration with a provider set to `broker` starts. Through `RunWithHooks`, the provider's mandatory site gets the answer of the run's hooks, and so does an interception. |
+| `TestPluginRemoteGuard`, `TestProtectEngine` | The plugin refuses an unlisted version and serves a listed one. On Linux a child can read its parent's initial environment before protection and gets permission denied after it. |
 | `TestPluginTokenBoundDrains` | With the bound of gone tokens lowered to 2 (`WL_TEST_PLUGIN_TOKEN_BOUND`), the engine serves after one `gone` answer, and after the second answers health `NOT_SERVING` and names its bound on standard error. |
 | `TestPluginConfigHarnessHelloTimeout` | The command's decoding alone: `harness_hello_timeout_ms` in milliseconds is the runtime's `HarnessHelloTimeout`, and 0 or no field leaves the runtime's default. A negative value, one past what a duration holds, a string and a fraction refuse the configuration, naming the field. |
 | `TestPluginHarnessHelloTimeout` | With `harness_hello_timeout_ms` 1 and a warm start, no harness process says hello in time: the engine exits with status 1 after the handshake line, naming `Options.HarnessHelloTimeout`. |

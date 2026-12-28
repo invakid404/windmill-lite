@@ -213,7 +213,7 @@ routes answer `application/json` on success, and the platform's
 | `getResourceValueInterpolated` | `GET /w/{ws}/resources/get_value_interpolated/{path}` | The interpolated value ([WA-12](../../../docs/semantics/client-api.md#wa-12)), with `$WM_*` strings literal unless `job_id` names a job. `allow_cache` is ignored. A path under `CUSTOM_INSTANCE_DB/` answers `401` before it is looked up, after the `job_id` check, because the caller holds a job's token |
 | `getResourceValue` | `GET /w/{ws}/resources/get_value/{path}` | The stored value, nothing resolved |
 | `existsResource`, `existsVariable` | `GET /w/{ws}/resources/exists/{path}`, `GET /w/{ws}/variables/exists/{path}` | `true` or `false`; with remote reads, a path that no local source holds gets the real Windmill's answer |
-| `listResource` | `GET /w/{ws}/resources/list` | With remote reads, the real Windmill's answer to the step's path and query; without them, `501` |
+| `listResource` | `GET /w/{ws}/resources/list` | With remote reads, Windmill's answer or `403` with a guard; without remote reads, `501` |
 | `getVariableValue` | `GET /w/{ws}/variables/get_value/{path}` | The value as a JSON string: a secret's plaintext through `Secrets` and the value resolvers ([WA-11](../../../docs/semantics/client-api.md#wa-11)). A secret that no secret service can reveal answers `500` with Windmill's one decryption text |
 | `updateVariable` | `POST /w/{ws}/variables/update/{path}` | `200` `text/plain; charset=utf-8` `variable <path> updated (npath: "<path>")`, with the path quoted with `"` and `\` escaped ([WA-11](../../../docs/semantics/client-api.md#wa-11)) |
 
@@ -412,6 +412,10 @@ With `platform.Services.RemoteReads` set, a read that no local source
 answers goes to a real Windmill
 ([remote reads](../../../docs/design/0007-platform-interface.md#remote-reads)):
 
+- **The [guard](../../../docs/design/0007-platform-interface.md#guarding-the-remote-connection)**,
+  when set, refuses unlisted remote paths and listings with `403` and
+  blocks remote reads and starts after a failed version check. Job
+  reads and polls for remembered jobs still go through.
 - **The reads** (`getResourceValueInterpolated`, `getResourceValue`,
   `getVariableValue`) ask the services, which read the record there and
   interpolate it here. Each answers as for a local value.

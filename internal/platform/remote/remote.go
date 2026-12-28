@@ -73,6 +73,8 @@ type Config struct {
 	// Reads turns the remote reads on: the Dispatcher then serves as the
 	// services' RemoteReads (platform.RemoteReader).
 	Reads bool
+	// Guard limits reads and requires a validated version before use.
+	Guard *Guard
 	// Timeout bounds each request, from its start to the end of its
 	// answer's body; zero means DefaultTimeout.
 	Timeout time.Duration
@@ -177,11 +179,13 @@ func Matches(p string, kind platform.DispatchKind, target string) bool {
 // with Config.Reads, the remote reads (platform.RemoteReader). It is safe
 // for concurrent use.
 type Dispatcher struct {
-	base    string
-	token   string
-	targets []string
-	timeout time.Duration
-	client  *http.Client
+	guard     *Guard
+	versionOK atomic.Bool
+	base      string
+	token     string
+	targets   []string
+	timeout   time.Duration
+	client    *http.Client
 	// own is the transport of the dispatcher's own client, which Close
 	// releases; nil with Config.Client.
 	own       *http.Transport
@@ -218,6 +222,9 @@ type remembered struct {
 func New(c Config) *Dispatcher {
 	d := &Dispatcher{base: c.URL, token: c.Token, targets: append([]string(nil), c.Targets...), timeout: c.Timeout, maxAnswer: c.MaxAnswer,
 		jobs: map[jobKey]*remembered{}, scopes: map[scopeKey]*list.List{}, all: list.New()}
+	if g := c.Guard; g != nil {
+		d.guard = &Guard{Resources: slices.Clone(g.Resources), Variables: slices.Clone(g.Variables), Versions: slices.Clone(g.Versions)}
+	}
 	if d.timeout <= 0 {
 		d.timeout = DefaultTimeout
 	}
@@ -444,10 +451,19 @@ func (d *Dispatcher) Forward(ctx context.Context, id, workspace, scope, path, qu
 		u += "?" + query
 	}
 	route := strings.TrimPrefix(path, "/api/w/"+url.PathEscape(workspace)+"/")
-	return d.send(ctx, http.MethodGet, u, nil, route, "no answer", nil)
+	// A run can finish polling its own jobs even while the plugin drains.
+	return d.sendRequest(ctx, http.MethodGet, u, nil, route, "no answer", nil)
 }
 
-// send makes one request and reads its answer, within the dispatcher's
+// Only Forward, after looking up a remembered job, may skip this check.
+func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, route, unknown string, wrote func()) (*platform.Forwarded, error) {
+	if err := d.checkVersion(route); err != nil {
+		return nil, err
+	}
+	return d.sendRequest(ctx, method, u, body, route, unknown, wrote)
+}
+
+// sendRequest makes one request and reads its answer, within the dispatcher's
 // timeout and ctx. Its errors are those of platform.RemoteDispatcher,
 // which name route and why, never the token: 503 when the request was
 // never sent, 504 with unknown in the text when it may have been and no
@@ -465,7 +481,7 @@ func (d *Dispatcher) Forward(ctx context.Context, id, workspace, scope, path, qu
 // goes on a connection of its own, never one that an earlier request left
 // open, with a body that has no GetBody, an empty one included, so that no
 // transport of Go's sends it again.
-func (d *Dispatcher) send(ctx context.Context, method, u string, body []byte, route, unknown string, wrote func()) (*platform.Forwarded, error) {
+func (d *Dispatcher) sendRequest(ctx context.Context, method, u string, body []byte, route, unknown string, wrote func()) (*platform.Forwarded, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, d.failure(503, "remote windmill unavailable: "+route, ctx, err)
 	}
@@ -606,6 +622,9 @@ func (d *Dispatcher) failure(status int, what string, ctx context.Context, err e
 // resource that has no variable at its path, although the API's schema
 // marks is_oauth as a required boolean.
 func (d *Dispatcher) Resource(ctx context.Context, workspace, path string) (platform.Resource, bool, error) {
+	if err := d.CheckRead("resources", path); err != nil {
+		return platform.Resource{}, false, err
+	}
 	route := "resources/get/" + escapePath(path)
 	b, err := d.read(ctx, workspace, route)
 	if err != nil || b == nil {
@@ -635,6 +654,9 @@ func (d *Dispatcher) Resource(ctx context.Context, workspace, path string) (plat
 // decides whether the host masks the value. No other field is checked, as
 // for a resource.
 func (d *Dispatcher) Variable(ctx context.Context, workspace, path string) (platform.Variable, bool, error) {
+	if err := d.CheckRead("variables", path); err != nil {
+		return platform.Variable{}, false, err
+	}
 	route := "variables/get/" + escapePath(path)
 	b, err := d.read(ctx, workspace, route)
 	if err != nil || b == nil {
@@ -653,6 +675,20 @@ func (d *Dispatcher) Variable(ctx context.Context, workspace, path string) (plat
 // (platform.RemoteReader). A path outside /api/ gets nil, with nothing
 // sent.
 func (d *Dispatcher) ForwardRead(ctx context.Context, path, query string) (*platform.Forwarded, error) {
+	if d.guard != nil {
+		// Only the two exists routes can name a single allowed path.
+		parts := strings.SplitN(path, "/", 7)
+		if len(parts) != 7 || !strings.HasPrefix(path, "/api/w/") || parts[3] == "" || parts[5] != "exists" {
+			return nil, d.denied(path)
+		}
+		p, err := url.PathUnescape(parts[6])
+		if err != nil {
+			return nil, d.denied(path)
+		}
+		if err := d.CheckRead(parts[4], p); err != nil {
+			return nil, err
+		}
+	}
 	if !strings.HasPrefix(path, "/api/") {
 		return nil, nil
 	}

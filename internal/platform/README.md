@@ -93,6 +93,7 @@ Every exported name, grouped by concern. "Engine", "facade", "`wl`" and
 | `Providers` | struct | The providers a run chooses for itself ([Per-run providers](#per-run-providers)) | `wl` |
 | `RemoteReader`, `Services.RemoteReads`, `Services.ForwardRead` | interface, field, method | The reads of a real Windmill ([Remote reads](#remote-reads)) | [remote](remote/README.md) implements it; `wl` sets it; facade calls `ForwardRead` |
 | `WithReadWorkspace` | function | The workspace of one platform call's remote reads | facade |
+| `CheckStaticReads` | function | Visits resource and variable references in static inputs and `flow_env` without resolving them | `wl.Open` with a remote guard |
 | `Services.RemoteSecrets` | method | The secret values that a run read from the real Windmill, for masking | `wl` |
 
 ### Identity and environment
@@ -425,6 +426,10 @@ resource and variable that no local source holds
   providers and then the resource store for a resource, the variable
   providers for a variable. Only when none holds the path does it ask
   `RemoteReads`.
+- **Before the cache.** If the reader supplies `CheckRead`, the run asks
+  it before using a cached record, even a missing one. The
+  [guard](../../docs/design/0007-platform-interface.md#guarding-the-remote-connection)
+  can refuse an unlisted path (`403`) or an unvalidated version (`503`).
 - **The workspace.** A read under a context from `WithReadWorkspace` asks
   in that workspace, the references inside the record included; the
   facade gives each call's reads its caller's workspace. Any other read,

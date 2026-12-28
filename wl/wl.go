@@ -254,6 +254,9 @@ type Options struct {
 	// missing, a deviation (D26 of ADR 0001) that each flow run's trace
 	// lists. A run masks the secret values that it read there, as it masks
 	// the secret HarnessEnv entries. Writes stay local.
+	// RemoteWindmill.Guard can restrict these reads and require a
+	// validated remote version for reads and starts. Jobs the dispatcher
+	// remembers can still be polled after a failed version check.
 	//
 	// Open refuses, naming the field and never a value: a URL that is not
 	// http or https, or that has user information, a query or a fragment;
@@ -716,7 +719,8 @@ type Runtime struct {
 	foreign []string
 	// remote is the remote dispatcher of Options.RemoteWindmill, nil
 	// without it: each flow run's trace then lists D25.
-	remote *remote.Dispatcher
+	remote        *remote.Dispatcher
+	remoteFailure chan error
 	// harnessEnv is Options.HarnessEnv as its processes' NAME=value
 	// entries (harnessEnv), nil for none, harnessSecrets the values of its
 	// secret entries, which secrets masks (nil for none), and
@@ -1080,6 +1084,11 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		results = secretResults{ResultCache: results, secrets: rt.secrets}
 	}
 	rt.services = &platform.Services{Resources: store, Variables: store, Objects: objects, Results: results, ResourceStore: resourceStore, Workspace: opts.Identity.Workspace}
+	if remoteConfig != nil && remoteConfig.Guard != nil {
+		if err := checkGuard(*remoteConfig, prog, rt.services); err != nil {
+			return nil, err
+		}
+	}
 	rt.exec = &recorder{runs: map[string]*callLog{}, invs: map[string]invocation{}}
 	if rt.fac, err = facade.New(facade.Config{Platform: rt.services, Answered: rt.exec.answered, Recorded: rt.exec.released, ResultPollsForAllJobs: opts.ResultPollsForAllJobs}); err != nil {
 		return nil, err
@@ -1125,6 +1134,11 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		// The targets that the bundle refuses go to the real Windmill that
 		// the host names, in the services before any run starts.
 		rt.remote = remote.New(*remoteConfig)
+		if remoteConfig.Guard != nil {
+			if err := rt.startVersionChecks(time.Minute, 5*time.Second); err != nil {
+				return nil, err
+			}
+		}
 		rt.services.Remote = rt.remote
 		if remoteConfig.Reads {
 			// So are the reads that no local source answers; each run

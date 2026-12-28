@@ -437,6 +437,62 @@ handles a request to a real Windmill:
   such call while the setting is empty, its default. A host that runs such
   code removes the links itself.
 
+### Guarding the remote connection
+
+A host that gives one flow a Windmill token can narrow its use with
+`wl.RemoteWindmill.Guard` or the plugin's `remote_windmill.guard`.
+Omitting the guard leaves remote dispatch and reads as described below.
+Windmill still checks the token on each request. The runtime has no copy
+of Windmill's permission rules.
+
+- **At open.** Dispatch targets must be exact paths. The runtime refuses
+  `job_token_scopes` (even `[]`), `on_behalf_of`, `on_behalf_of_email`
+  and `has_on_behalf_of: true` because it cannot honour them with one token.
+  The [compiler](0002-ir-and-loader.md) records the field names.
+- **Static inputs.** Each `$res:`, `$var:` or `$jsonvar:` reference in a
+  static input or `flow_env` must have a local source at open or a listed
+  path with remote reads on. Run values and providers that answer only
+  during a run cannot establish coverage at open.
+- **At each read.** Local sources still answer first. Before a remote
+  read or a lookup in the run's cache of remote resource and variable
+  records, the runtime checks the exact path against the corresponding
+  list. This includes nested references and exists checks.
+- **Refusals.** An unlisted path or a resource listing gets `403`,
+  naming the path without quoting a value. The guard does not check
+  step results kept by `cache_ttl`.
+- **Scope.** The lists apply in each workspace the host selects.
+  They limit this connection, not the work a remote job does with its
+  own permissions, or a step's independent network connections.
+
+**Version check.** `Open` and each recheck send `GET /api/version` with
+the same bearer token to the configured Windmill and follow no redirect.
+On Windmill 1.917.0 an anonymous request gets only `CE`, while the token
+gets `CE v1.917.0` ([OR-1](../semantics/oracle.md#or-1)).
+
+`Open` requires `200` and a plain text reply of at most 4096 bytes.
+Each entry in `Versions` and the reply must name a numbered release,
+such as `CE v1.2.3`. After trimming surrounding whitespace the reply
+must match one of the host's validated versions exactly.
+
+The runtime checks every 60 s, including when idle, so the plugin can
+withdraw readiness. Each probe takes at most 5 s or the request timeout,
+whichever is shorter. The previous answer stands during the check, so an
+upgrade can take up to 65 s to detect. This assumes a running engine and
+a transport that honours cancellation.
+
+A failed recheck immediately blocks new remote reads, including cached
+records and exists checks, and job starts with `503`. A refused start
+does not count as sent. Requests in flight continue, and the dispatcher
+still forwards job reads and result polls for jobs it remembers.
+
+- **No usable reply**, including an edition alone. The plugin keeps
+  serving and the runtime checks every 5 s until it gets a version.
+  A listed version restores reads and starts
+  and returns the checks to once a minute.
+- **Unlisted version.** The runtime stops checking and the
+  [plugin drains](0009-host-adapters.md#health-readiness-and-drain).
+  To resume reads and starts, open a runtime against a validated version.
+
 ### Remote dispatch
 
 A host may give the runtime a real Windmill: its base URL, a token, and
@@ -670,12 +726,15 @@ content type and body unchanged:
 
 | Route | When it goes there |
 |---|---|
-| `GET /w/{ws}/resources/list`, with its query (`resource_type`, `page`, `per_page` and any other) | Always, with remote reads. Without them it answers 501, as windmill-lite lists no resource itself |
+| `GET /w/{ws}/resources/list`, with its query (`resource_type`, `page`, `per_page` and any other) | With remote reads and no guard. The guard refuses it with 403. Without remote reads it answers 501 |
 | `GET /w/{ws}/resources/exists/{path}` | When no local source holds the path |
 | `GET /w/{ws}/variables/exists/{path}` | When no variable provider holds the path |
 
 **Writes stay local.** No write goes to the real Windmill:
 
+- With the guard on, list a state path before the stock client's first
+  `setState`: its exists check gets `403` if the path is neither local
+  nor listed, so it cannot proceed to the local create.
 - A variable update of a path that only the real Windmill holds answers
   404, as for a variable that does not exist.
 - A state write goes to the resource store, whose entry later reads find

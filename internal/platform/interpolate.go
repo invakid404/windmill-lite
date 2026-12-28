@@ -47,6 +47,37 @@ const (
 // argument resolution walk it (JE-42 rule 1, WR-5).
 var argMarkers = [][]byte{[]byte("$var:"), []byte("$jsonvar:"), []byte("$res:"), []byte("$encrypted:")}
 
+// CheckStaticReads visits references in a static argument without
+// resolving them. Object keys and strings inside expressions are not inputs.
+func CheckStaticReads(raw json.RawMessage, check func(marker, path string) error) error {
+	root, err := parseJSON(raw)
+	if err != nil {
+		return errors.New("invalid static argument")
+	}
+	var visit func(*node) error
+	visit = func(n *node) error {
+		if n.kind == kString {
+			marker, path, found := strings.Cut(n.text, ":")
+			if !found {
+				return nil
+			}
+			switch marker {
+			case "$res", "$var", "$jsonvar":
+				return check(marker, path)
+			}
+		}
+		for _, children := range [][]*node{n.items, n.vals} {
+			for _, child := range children {
+				if err := visit(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return visit(root)
+}
+
 // storedNode is a resource's value as the API reads it from storage: the
 // jsonb column's text (key order, duplicates and numbers as jsonb keeps
 // them, FX-42), parsed by the backend's JSON library. A NULL value is

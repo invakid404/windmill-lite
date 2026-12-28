@@ -707,9 +707,10 @@ rt, err := wl.Open(bundle, wl.Options{
 | Field | What it sets | Default |
 |---|---|---|
 | `URL` | The base URL: http or https, with an optional path prefix under which the API is at `/api`. A trailing slash is ignored. | None, required |
-| `Token` | The Windmill token that each request carries as its bearer token. The jobs belong to its user. On Windmill 1.898.0 and later, give it `resources:read` and `variables:read` beside its run scope for general dispatch; with such a token only a `$res:` argument whose value holds a `$var:` was measured. With the run scope alone, each reference in a job's arguments silently becomes a "not resolved" text, and the job still succeeds; a path-scoped grant covers only some arguments ([WA-51](../docs/semantics/client-api.md#wa-51)). | None, required |
+| `Token` | The bearer token for jobs, reads and version checks. Jobs belong to its user. On Windmill 1.898.0 and later, give it `resources:read` and `variables:read` beside its run scope for general dispatch; only a `$res:` argument holding a `$var:` was measured with that token. With the run scope alone, each argument reference silently becomes "not resolved" text and the job still succeeds; a path-scoped grant covers only some arguments ([WA-51](../docs/semantics/client-api.md#wa-51)). | None, required |
 | `DispatchTargets` | The patterns of the targets that go there. `*` means every target that is not a root of the bundle, a hash included. Any other pattern is a script's or a flow's path in which each `*` stands for any characters but `/`, such as `f/jobs/*` | None; required unless `Reads` is on |
 | `Reads` | Whether the resources and variables that no local source holds are read there ([Remote reads](#remote-reads)) | `false` |
+| `Guard` | Exact paths and validated versions ([Guarding the connection](#guarding-the-connection)) | `nil`: off |
 | `Timeout` | How long each request waits for its answer, never longer than the dispatching step | 30 s |
 | `HTTPClient` | The client that sends the requests, such as one with a proxy or its own TLS settings. The runtime uses a copy that never follows a redirect. Its transport must not send a request again on its own, as one that buffers the body could; Go's transports, HTTP/2 included, never resend a dispatch's body. The runtime cannot tell when it sends, so a dispatch counts as possibly sent once it has it, and any failure is a `504`. | A client of the runtime's own, over HTTP/1.1 |
 
@@ -759,12 +760,55 @@ rt, err := wl.Open(bundle, wl.Options{
   - a pattern without `*` that names a root of the bundle;
   - a negative `Timeout`.
 
+### Guarding the connection
+
+Set `Guard` on `Options.RemoteWindmill` to limit the token's use through
+this connection. For example, to allow one remote resource and the
+variable it references, use these fields in `wl.RemoteWindmill`:
+
+```go
+Reads: true,
+Guard: &wl.RemoteGuard{
+	Resources: []string{"f/demo/settings"},
+	Variables: []string{"f/demo/region"},
+	Versions:  []string{"CE v1.2.3"},
+},
+```
+
+Use the exact authenticated `/api/version` replies you validated.
+The guard sends `Token` because an anonymous check can get only `CE`
+([OR-1](../docs/semantics/oracle.md#or-1)). `Open` refuses an entry
+or reply without a version number.
+
+An empty path list allows no remote reads of that kind. Each path is relative, without
+wildcards or `.` or `..` segments. `DispatchTargets` must also be exact.
+
+`Open` checks static references against the lists and the local sources
+available then. A provider that answers only during a run cannot satisfy
+that check. At run time local answers still take precedence. The guard
+refuses unlisted remote reads and exists checks, and all remote resource
+listings, with `403`.
+
+List a new state path in `Resources` if the client calls `setState`.
+It checks existence before creating the state locally.
+
+`Open` requires a successful version check. If a recheck gets no usable
+reply, the runtime blocks remote reads and starts and checks every 5 s.
+A listed reply restores access and the usual 60 s interval.
+
+`Runtime.RemoteVersionFailure()` reports only an unlisted version, once.
+That stops rechecks and requires a new runtime to resume reads and starts.
+In both cases, runs can still poll jobs the dispatcher remembers.
+See the [guard contract](../docs/design/0007-platform-interface.md#guarding-the-remote-connection)
+for the 65 s detection bound, permission fields and scope.
+
 ### Remote reads
 
 With `Reads` on, each resource and variable that no local source holds is
 read on the real Windmill of `RemoteWindmill`, with its token
 ([platform interface](../docs/design/0007-platform-interface.md#remote-reads)).
-`DispatchTargets` may be empty.
+`DispatchTargets` may be empty. With a [guard](#guarding-the-connection),
+the requests below depend on its checks.
 
 ```go
 rt, err := wl.Open(bundle, wl.Options{
@@ -1343,7 +1387,7 @@ This section is for contributors who change `wl`.
 | File | Contents |
 |---|---|
 | `foreign.go` | The check of `Options.ForeignWindmillOrigins`, and the one form of each origin that the welcome carries |
-| `remote.go` | `RemoteWindmill`, and the checks of `Options.RemoteWindmill`: those without the bundle, and the target patterns against its roots |
+| `remote.go` | `RemoteWindmill`, `RemoteGuard`, the checks at open and the periodic version check |
 | `wl.go` | `Options`, `PoolOptions`, `RecycleTriggers`, `DefaultHarnessHelloTimeout`, `Resource`, `Variable`, `ResultCache`, `ResourceStore`, `MemoryResourceStore`, `NewMemoryResourceStore`, `Runtime`, `Open`, `BuildInfo`, `PlatformOrigin`, `Processes`, `ProcessHealth`, `Close`, `Version`, and `ErrUnsupported`, `ErrEngineVersion`, `ErrClosed`, `ErrPart` |
 | `run.go` | `RunOptions`, `RunPlatform`, `Result`, `Run`; the causes of a canceled run; the clock and jitter types; `ErrPreWriteDeadline`, `ErrRunInFlight`; the trace types, which alias the engine's; the executor that collects each run's platform calls |
 | `hooks.go` | `Hooks` and the types of their callbacks, `Selector`, `Site`, `FatalError` and the selector and provider errors; selector matching, and the adapter to the engine's hook interface |
@@ -1541,4 +1585,5 @@ build helper's dependencies, and skip without them unless
 | | `TestRemoteReadsScope` also masks a remote secret that no step returns: in the trace's resolved arguments, the hooks' records, a root script's error and a `flow_env` value. A dispatched script's or flow's error reaches its parent masked, and no result cache, the runtime's or a shared one, keeps a result that holds the secret. | Yes, and `WL_WINDMILL_CLIENT` |
 | `resultpolls_test.go` | `ResultPollsForAllJobs` on the engine's own job states, with the option and without it (`TestResultPollsRealStates`, on the tree `testdata/resultpolls/`). A result larger than the job read shows answers whole, while the job read keeps its placeholder; a result that is the placeholder's text answers as itself. A canceled step's and a canceled child flow's polls answer 501, and so do those of a child flow that latched in a run that the step dispatched | Bun |
 | `modulezip_test.go` | `TestModuleZip`: the files of the module zip that `go get` and `go install` download pass Go's checks, with no path that Go refuses and no size over the zip's limits ([File names that Go refuses](../conformance/README.md#file-names-that-go-refuses)). It lists the files with Git, and skips outside a Git work tree unless `CI` is set ([Run the tests locally](../docs/ci.md#run-the-tests-locally)) | No |
+| `guard_test.go` | `TestRemoteGuard`, `TestRemoteGuardOpen`: read paths, references, cached records and open checks against a loopback server. `TestRemoteGuardRecheck`: a simulated clock and HTTP transport test retries, recovery, refused starts and polls during a drain | No |
 | `example_test.go` | Compiles the README's examples: the opening one, Remote dispatch's and Remote reads' | No |
