@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/invakid404/windmill-lite/internal/platform"
 )
@@ -27,11 +26,20 @@ type Guard struct {
 // from a probe that returned no usable answer.
 var ErrUnlistedVersion = errors.New("remote windmill: /api/version is not in RemoteWindmill.Guard.Versions")
 
-// An optional edition, then a release number, as in "CE v1.917.0".
-var numberedVersion = regexp.MustCompile(`^([A-Za-z]+ )?v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]+)?$`)
+// Numeric prerelease identifiers, like the three release numbers, forbid
+// leading zeros. Build identifiers may keep them.
+const (
+	versionNumber = `(0|[1-9][0-9]*)`
+	prereleaseID  = `(` + versionNumber + `|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
+	buildID       = `[0-9A-Za-z-]+`
+)
 
-// HasVersionNumber excludes edition names alone and unrelated replies
-// containing digits. The guard still compares the whole reply.
+var numberedVersion = regexp.MustCompile(`^((CE|EE) )?v?` + versionNumber + `(\.` + versionNumber + `){2}` +
+	`(-` + prereleaseID + `(\.` + prereleaseID + `)*)?` +
+	`(\+` + buildID + `(\.` + buildID + `)*)?$`)
+
+// HasVersionNumber accepts a semantic version with an optional CE or EE
+// prefix and optional v. The guard still compares the whole reply.
 func HasVersionNumber(s string) bool { return numberedVersion.MatchString(s) }
 
 // CheckVersion uses the same bearer token and redirect policy as reads:
@@ -60,7 +68,7 @@ func (d *Dispatcher) CheckVersion(ctx context.Context) error {
 		return failed
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
-	if err != nil || len(b) > 4096 || !utf8.Valid(b) {
+	if err != nil || len(b) > 4096 {
 		return failed
 	}
 	version := strings.TrimSpace(string(b))

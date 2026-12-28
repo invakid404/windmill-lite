@@ -459,7 +459,7 @@ of Windmill's permission rules.
   list. This includes nested references and exists checks.
 - **Refusals.** An unlisted path or a resource listing gets `403`,
   naming the path without quoting a value. The guard does not check
-  step results kept by `cache_ttl`.
+  job results kept by `cache_ttl`.
 - **Scope.** The lists apply in each workspace the host selects.
   They limit this connection, not the work a remote job does with its
   own permissions, or a step's independent network connections.
@@ -470,9 +470,11 @@ On Windmill 1.917.0 an anonymous request gets only `CE`, while the token
 gets `CE v1.917.0` ([OR-1](../semantics/oracle.md#or-1)).
 
 `Open` requires `200` and a plain text reply of at most 4096 bytes.
-Each entry in `Versions` and the reply must name a numbered release,
-such as `CE v1.2.3`. After trimming surrounding whitespace the reply
-must match one of the host's validated versions exactly.
+Each entry in `Versions` and the reply must be a semantic version with
+three numbers and optional prerelease and build identifiers. An edition
+(`CE ` or `EE `) and a `v` may precede it, as in `CE v1.2.3`.
+After trimming surrounding whitespace the reply must match one of the
+host's validated versions exactly.
 
 The runtime checks every 60 s, including when idle, so the plugin can
 withdraw readiness. Each probe takes at most 5 s or the request timeout,

@@ -43,7 +43,7 @@ The package uses only Go's standard library.
 | `New`, `Dispatcher` | function, struct | The dispatcher of a checked `Config`, safe for concurrent use | `wl` |
 | `Guard`, `Dispatcher.CheckVersion`, `Dispatcher.CheckRead` | struct, methods | Exact read paths and versions, the version probe and the check before each remote read | `wl`, `platform`, the dispatcher |
 | `ErrUnlistedVersion` | error | A probe got a version outside the host's list | `wl` |
-| `HasVersionNumber` | function | Checks that an entry or reply names a numbered release | `wl`, `Dispatcher.CheckVersion` |
+| `HasVersionNumber` | function | Checks for a semantic version, optionally preceded by `CE ` or `EE ` and an optional `v` | `wl`, `Dispatcher.CheckVersion` |
 | `Dispatcher.Dispatch`, `Dispatcher.Forward` | methods | `platform.RemoteDispatcher`: start a dispatch, forward a job read or poll | the facade |
 | `Dispatcher.Resource`, `Dispatcher.Variable`, `Dispatcher.ForwardRead` | methods | `platform.RemoteReader`: read a resource's or a variable's record, send a read route as it is | the platform services; the facade |
 | `Dispatcher.Sends`, `Dispatcher.Dispatches` | methods | Whether a pattern matches a dispatch's target; whether it has any pattern | `Dispatch`, `wl`; tests |
@@ -298,7 +298,7 @@ server stands in for the real Windmill.
 | `TestSingleAttemptRefusedStream` | Against an HTTP/2 server that refuses each connection's first stream: a nil-body request is sent again (the control), and a bodyless dispatch is sent once and is a 504 |
 | `TestSingleAttempt` | A transport that would replay a request cannot; a supplied HTTP/2 client sends a dispatch once; the own client speaks HTTP/1.1 to a server that offers HTTP/2 |
 | `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
-| `TestHasVersionNumber` | Numbered releases pass, but an edition alone and an HTML page containing digits fail |
+| `TestHasVersionNumber` | Semantic versions with and without edition, prerelease and build identifiers pass. An edition alone, dates, status codes, HTML and malformed versions fail |
 | `TestNoRedirect` | A dispatch passes a redirect back and a version probe fails on it. Neither sends a request to its location |
 | `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
 | `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value, workspace or `is_oauth`, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |

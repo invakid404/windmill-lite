@@ -791,12 +791,20 @@ func TestReplacedDefaultTransport(t *testing.T) {
 }
 
 func TestHasVersionNumber(t *testing.T) {
-	for _, s := range []string{"CE v1.2.3", "EE v1.2.3-rc.1", "1.2.3"} {
+	for _, s := range []string{
+		"CE v1.2.3", "EE v1.2.3-rc.1", "1.2.3", "v0.0.0", "CE 1.2.3+001",
+		"EE 1.2.3-0.01a.rc-1+build.007",
+	} {
 		if !HasVersionNumber(s) {
 			t.Errorf("rejected version %q", s)
 		}
 	}
-	for _, s := range []string{"", "CE", "EE", `<meta charset="utf-8" content="initial-scale=1.0">`} {
+	for _, s := range []string{
+		"", "CE", "EE", `<meta charset="utf-8" content="initial-scale=1.0">`,
+		"Error 503", "503", "2026-12-29", "CE v1.2.3+.",
+		"Error 1.2.3", "CE  v1.2.3", "v1.2", "1.2.3.4", "1.02.3",
+		"1.2.3-rc.01", "1.2.3-rc..1", "1.2.3+build.", "1.2.3+\xff",
+	} {
 		if HasVersionNumber(s) {
 			t.Errorf("accepted unusable reply %q", s)
 		}
