@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,8 +15,8 @@ import (
 )
 
 // Guard limits remote reads to exact paths, independently for resources
-// and variables. Versions lists the exact authenticated GET /api/version
-// replies the host has validated, without surrounding whitespace.
+// and variables. Versions lists the exact Windmill versions the host
+// has validated, without surrounding whitespace.
 type Guard struct {
 	Resources []string `json:"resources"`
 	Variables []string `json:"variables"`
@@ -25,6 +26,9 @@ type Guard struct {
 // ErrUnlistedVersion distinguishes a version the host has not validated
 // from a probe that returned no usable answer.
 var ErrUnlistedVersion = errors.New("remote windmill: /api/version is not in RemoteWindmill.Guard.Versions")
+
+// ErrVersionMismatch means Windmill contradicted the operator's statement.
+var ErrVersionMismatch = errors.New("remote windmill: /api/version disagrees with RemoteWindmill.ServerVersion")
 
 // Numeric prerelease identifiers, like the three release numbers, forbid
 // leading zeros. Build identifiers may keep them.
@@ -42,44 +46,65 @@ var numberedVersion = regexp.MustCompile(`^((CE|EE) )?v?` + versionNumber + `(\.
 // prefix and optional v. The guard still compares the whole reply.
 func HasVersionNumber(s string) bool { return numberedVersion.MatchString(s) }
 
-// CheckVersion uses the same bearer token and redirect policy as reads:
-// an anonymous probe can return just the edition (OR-1). Never quote a
-// response or transport error.
-func (d *Dispatcher) CheckVersion(ctx context.Context) error {
+// CheckVersion returns the operator's version only when the check relied
+// on it. Both requests share one deadline and use the read client's token
+// and redirect policy.
+func (d *Dispatcher) CheckVersion(ctx context.Context) (stated string, err error) {
 	if d.guard == nil {
-		return nil
+		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, min(d.timeout, 5*time.Second))
 	defer cancel()
-	ok := false
-	defer func() { d.versionOK.Store(ok) }()
-	failed := errors.New("remote windmill: GET /api/version failed")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/api/version", nil)
+	defer func() { d.versionOK.Store(err == nil) }()
+	version := d.probe(ctx, "/api/version")
+	switch {
+	case version == "CE" || version == "EE":
+		if d.serverVersion == "" {
+			return "", errors.New("remote windmill: /api/version gave no version number; set RemoteWindmill.ServerVersion (remote_windmill.server_version)")
+		}
+		if !strings.HasPrefix(d.serverVersion, version+" ") {
+			return "", ErrVersionMismatch
+		}
+		// The edition alone does not establish that the token works.
+		kind, paths := "resources", d.guard.Resources
+		if len(paths) == 0 {
+			kind, paths = "variables", d.guard.Variables
+		}
+		path := "/api/w/" + url.PathEscape(d.workspace) + "/" + kind + "/exists/" + escapePath(paths[0])
+		if d.probe(ctx, path) != "true" {
+			return "", errors.New("remote windmill: workspace token check failed: expected 200 true from the first listed path's exists route")
+		}
+		return d.serverVersion, nil
+	case !HasVersionNumber(version):
+		return "", errors.New("remote windmill: GET /api/version failed")
+	case d.serverVersion != "" && version != d.serverVersion:
+		return "", ErrVersionMismatch
+	case !slices.Contains(d.guard.Versions, version):
+		return "", ErrUnlistedVersion
+	}
+	return "", nil
+}
+
+// probe accepts a bounded 200 reply. Never quote a response or transport error.
+func (d *Dispatcher) probe(ctx context.Context, path string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+path, nil)
 	if err != nil {
-		return failed
+		return ""
 	}
 	req.Header.Set("Authorization", "Bearer "+d.token)
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return failed
+		return ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return failed
+		return ""
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	if err != nil || len(b) > 4096 {
-		return failed
+		return ""
 	}
-	version := strings.TrimSpace(string(b))
-	if !HasVersionNumber(version) {
-		return failed
-	}
-	if !slices.Contains(d.guard.Versions, version) {
-		return ErrUnlistedVersion
-	}
-	ok = true
-	return nil
+	return strings.TrimSpace(string(b))
 }
 
 func (d *Dispatcher) checkVersion(path string) error {

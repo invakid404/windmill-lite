@@ -811,6 +811,67 @@ func TestHasVersionNumber(t *testing.T) {
 	}
 }
 
+func TestServerVersionProbe(t *testing.T) {
+	const version = "EE v1.2.3"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"true", 200, "true\n"},
+		{"false", 200, "false"},
+		{"extra", 200, "true private"},
+		{"oversized", 200, "true" + strings.Repeat(" ", 4093)},
+		{"other success", 201, "true"},
+		{"redirect", 307, "true"},
+		{"transport", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deadline time.Time
+			calls := 0
+			client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("expected authenticated GET")
+				}
+				until, ok := r.Context().Deadline()
+				if !ok || time.Until(until) > time.Second {
+					t.Error("missing request bound")
+				}
+				if calls == 1 {
+					deadline = until
+					if r.URL.Path != "/base/api/version" {
+						t.Errorf("version path: %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("EE"))}, nil
+				}
+				if !until.Equal(deadline) || r.URL.EscapedPath() != "/base/api/w/demo%20ws/variables/exists/f/demo/a%23b" {
+					t.Errorf("wrong deadline or path: %v %s", until, r.URL.EscapedPath())
+				}
+				if tc.status == 0 {
+					return nil, errors.New("private " + token)
+				}
+				return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {"/redirect"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			d := New(Config{URL: "https://example.invalid/base", Client: client, Timeout: time.Second, Token: token,
+				Reads: true, Workspace: "demo ws", ServerVersion: version,
+				Guard: &Guard{Versions: []string{version}, Variables: []string{"f/demo/a#b", "f/demo/v"}}})
+			defer d.Close()
+			stated, err := d.CheckVersion(t.Context())
+			if calls != 2 {
+				t.Fatalf("got %d requests", calls)
+			}
+			if tc.name == "true" {
+				if stated != version || err != nil {
+					t.Fatal(stated, err)
+				}
+			} else if stated != "" || err == nil || err.Error() != "remote windmill: workspace token check failed: expected 200 true from the first listed path's exists route" {
+				t.Fatalf("unexpected result: %q, %v", stated, err)
+			}
+		})
+	}
+}
+
 // A redirect is not followed: its answer goes to the step, and the
 // location it names sees no request, so the token goes nowhere else.
 func TestNoRedirect(t *testing.T) {
@@ -826,7 +887,7 @@ func TestNoRedirect(t *testing.T) {
 	}
 	guarded := New(Config{URL: s.URL + "/base", Token: token, Guard: &Guard{Versions: []string{"CE v1.2.3"}}})
 	defer guarded.Close()
-	if err := guarded.CheckVersion(t.Context()); err == nil || errors.Is(err, ErrUnlistedVersion) {
+	if _, err := guarded.CheckVersion(t.Context()); err == nil || errors.Is(err, ErrUnlistedVersion) {
 		t.Fatalf("redirected version check: %v", err)
 	}
 	if got := s.take(); len(got) != 2 || got[1].Path != "/base/api/version" || got[1].Auth != "Bearer "+token {

@@ -464,34 +464,55 @@ of Windmill's permission rules.
   They limit this connection, not the work a remote job does with its
   own permissions, or a step's independent network connections.
 
-**Version check.** `Open` and each recheck send `GET /api/version` with
-the same bearer token to the configured Windmill and follow no redirect.
-On Windmill 1.917.0 an anonymous request gets only `CE`, while the token
-gets `CE v1.917.0` ([OR-1](../semantics/oracle.md#or-1)).
+**Version check.** `Open` and each recheck send `GET /api/version`.
+By default the guard requires a numbered reply. On Windmill 1.917.0
+both an invalid token and a valid token limited to a workspace can get
+`CE` alone ([OR-1](../semantics/oracle.md#or-1)).
 
-`Open` requires `200` and a plain text reply of at most 4096 bytes.
-Each entry in `Versions` and the reply must be a semantic version with
-three numbers and optional prerelease and build identifiers. An edition
-(`CE ` or `EE `) and a `v` may precede it, as in `CE v1.2.3`.
-After trimming surrounding whitespace the reply must match one of the
-host's validated versions exactly.
+The operator may state the version in `wl.RemoteWindmill.ServerVersion`
+or `remote_windmill.server_version`. Before any request, `Open` requires
+an edition and a full version prefixed with `v`, such as `CE v1.2.3`
+or `EE v1.2.3`, listed in `Guard.Versions`. This option requires the
+guard, remote reads, at least one listed resource or variable and
+`Identity.Workspace`.
+
+- **Numbered reply.** Each entry in `Versions` and each numbered reply
+  must be a semantic version with three numbers and optional prerelease
+  and build identifiers. An edition (`CE ` or `EE `) and a `v` may
+  precede it. The reply must match a listed version exactly and, if
+  set, the stated version.
+- **Edition alone.** `CE` or `EE` must match the stated edition.
+  The runtime then sends one `GET` to the `exists` route of the first
+  listed resource in `Identity.Workspace`, or the first variable if
+  the resource list is empty. Only `true` proves access.
+- **Other replies.** The check fails.
+
+Both requests use the same bearer token and follow no redirect. Each
+requires `200` and at most 4096 bytes of plain text. The guard trims
+surrounding whitespace. The requests share a deadline of 5 s or the
+request timeout, whichever is shorter.
 
 The runtime checks every 60 s, including when idle, so the plugin can
-withdraw readiness. Each probe takes at most 5 s or the request timeout,
-whichever is shorter. The previous answer stands during the check, so an
-upgrade can take up to 65 s to detect. This assumes a running engine and
-a transport that honours cancellation.
+withdraw readiness. The previous answer stands during the check, so a
+change in a numbered reply can take up to 65 s to detect. This assumes
+a running engine and a transport that honours cancellation.
+
+**The operator vouches for the version.** With only the edition,
+windmill-lite cannot detect an upgrade within that edition. The operator
+must check the version before each start and change the setting with
+each upgrade. `Open` writes one line to `Options.Diagnostics` when it
+relies on the operator's statement.
 
 A failed recheck immediately blocks new remote reads, including cached
 records and exists checks, and job starts with `503`. A refused start
 does not count as sent. Requests in flight continue, and the dispatcher
 still forwards job reads and result polls for jobs it remembers.
 
-- **No usable reply**, including an edition alone. The plugin keeps
-  serving and the runtime checks every 5 s until it gets a version.
-  A listed version restores reads and starts
+- **No usable reply.** This includes an edition alone without a stated
+  version or a failed `exists` check. The plugin keeps serving and the
+  runtime checks every 5 s. A successful check restores reads and starts
   and returns the checks to once a minute.
-- **Unlisted version.** The runtime stops checking and the
+- **Unlisted version or contradiction.** The runtime stops checking and the
   [plugin drains](0009-host-adapters.md#health-readiness-and-drain).
   To resume reads and starts, open a runtime against a validated version.
 

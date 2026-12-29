@@ -75,6 +75,9 @@ type Config struct {
 	Reads bool
 	// Guard limits reads and requires a validated version before use.
 	Guard *Guard
+	// ServerVersion is the operator's version for an edition-only reply.
+	// Workspace selects the token check's workspace in that case.
+	ServerVersion, Workspace string
 	// Timeout bounds each request, from its start to the end of its
 	// answer's body; zero means DefaultTimeout.
 	Timeout time.Duration
@@ -179,6 +182,8 @@ func Matches(p string, kind platform.DispatchKind, target string) bool {
 // with Config.Reads, the remote reads (platform.RemoteReader). It is safe
 // for concurrent use.
 type Dispatcher struct {
+	serverVersion, workspace string
+
 	guard     *Guard
 	versionOK atomic.Bool
 	base      string
@@ -224,6 +229,7 @@ func New(c Config) *Dispatcher {
 		jobs: map[jobKey]*remembered{}, scopes: map[scopeKey]*list.List{}, all: list.New()}
 	if g := c.Guard; g != nil {
 		d.guard = &Guard{Resources: slices.Clone(g.Resources), Variables: slices.Clone(g.Variables), Versions: slices.Clone(g.Versions)}
+		d.serverVersion, d.workspace = c.ServerVersion, c.Workspace
 	}
 	if d.timeout <= 0 {
 		d.timeout = DefaultTimeout

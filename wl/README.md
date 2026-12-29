@@ -43,10 +43,10 @@ The `windmill-lite run` and `windmill-lite host` commands
 
 The engine version of your program is `wl.Version()`. It is the version
 of the module `github.com/invakid404/windmill-lite` in the program's build
-information, such as `v0.14.0` when your `go.mod` requires that version.
+information, such as `v0.14.1` when your `go.mod` requires that version.
 Build the bundle with the engine of the same version: the release's
 `windmill-lite` binary, or the command that
-`go install github.com/invakid404/windmill-lite/cmd/windmill-lite@v0.14.0`
+`go install github.com/invakid404/windmill-lite/cmd/windmill-lite@v0.14.1`
 installs. Go fetches the module from 0.8.1 on: in earlier versions, a file
 name that Go refuses in a module zip makes `go get` and `go install` fail
 ([File names that Go refuses](../conformance/README.md#file-names-that-go-refuses)).
@@ -59,7 +59,7 @@ name that Go refuses in a module zip makes `go get` and `go install` fail
    This example uses the synthetic [fixture](../docs/glossary.md#fixture) of
    [Quick start](../README.md#quick-start), built to `fixture.wlb`.
 2. Add the module to your program:
-   `go get github.com/invakid404/windmill-lite@v0.14.0`.
+   `go get github.com/invakid404/windmill-lite@v0.14.1`.
 3. Open the bundle, run its flow `f/app/main`, and print the outcome:
 
 ```go
@@ -707,6 +707,7 @@ rt, err := wl.Open(bundle, wl.Options{
 | Field | What it sets | Default |
 |---|---|---|
 | `URL` | The base URL: http or https, with an optional path prefix under which the API is at `/api`. A trailing slash is ignored. | None, required |
+| `ServerVersion` | The operator's statement of Windmill's version when the server gives only its edition ([Guarding the connection](#guarding-the-connection)) | `""`: require a numbered reply with `Guard` |
 | `Token` | The bearer token for jobs, reads and version checks. Jobs belong to its user. On Windmill 1.898.0 and later, give it `resources:read` and `variables:read` beside its run scope for general dispatch; only a `$res:` argument holding a `$var:` was measured with that token. With the run scope alone, each argument reference silently becomes "not resolved" text and the job still succeeds; a path-scoped grant covers only some arguments ([WA-51](../docs/semantics/client-api.md#wa-51)). | None, required |
 | `DispatchTargets` | The patterns of the targets that go there. `*` means every target that is not a root of the bundle, a hash included. Any other pattern is a script's or a flow's path in which each `*` stands for any characters but `/`, such as `f/jobs/*` | None; required unless `Reads` is on |
 | `Reads` | Whether the resources and variables that no local source holds are read there ([Remote reads](#remote-reads)) | `false` |
@@ -775,10 +776,26 @@ Guard: &wl.RemoteGuard{
 },
 ```
 
-Use the exact authenticated `/api/version` replies you validated.
-The guard sends `Token` because an anonymous check can get only `CE`
-([OR-1](../docs/semantics/oracle.md#or-1)). `Open` refuses an entry
-or reply without a version number.
+List the exact numbered versions you validated. The guard sends `Token`
+to `/api/version`. A token limited to a workspace can get only the
+edition, just like an invalid token ([OR-1](../docs/semantics/oracle.md#or-1)).
+By default, `Open` refuses such a reply.
+
+windmill-lite 0.14.1 is the first version with `RemoteWindmill.ServerVersion`.
+Set `ServerVersion: "CE v1.2.3"` beside `Guard`, using the actual edition
+and version from `Guard.Versions`. Set `Options.Identity.Workspace` and
+turn on `Reads`.
+
+The first listed resource, or the first variable if you list no
+resources, must exist in that workspace. The guard checks it with the
+token whenever Windmill returns only the matching edition. If you list
+a new state path, put an existing resource first.
+
+**The operator vouches for the version.** While Windmill gives only its
+edition, windmill-lite cannot detect an upgrade within that edition.
+Check the version before each start and update `ServerVersion` with
+each upgrade. When `Open` relies on your statement, it writes one line
+to `Options.Diagnostics`.
 
 An empty path list allows no remote reads of that kind. Each path is relative, without
 wildcards or `.` or `..` segments. `DispatchTargets` must also be exact.
@@ -794,13 +811,16 @@ It checks existence before creating the state locally.
 
 `Open` requires a successful version check. If a recheck gets no usable
 reply, the runtime blocks remote reads and starts and checks every 5 s.
-A listed reply restores access and the usual 60 s interval.
+A successful check restores access and the usual 60 s interval.
 
-`Runtime.RemoteVersionFailure()` reports only an unlisted version, once.
-That stops rechecks and requires a new runtime to resume reads and starts.
-In both cases, runs can still poll jobs the dispatcher remembers.
+Even a listed numbered reply must match `ServerVersion` when you set it.
+`Runtime.RemoteVersionFailure()` reports an unlisted version or a
+contradiction once, then rechecks stop. Open a new runtime to resume
+reads and starts.
+
+Runs can still poll jobs the dispatcher remembers.
 See the [guard contract](../docs/design/0007-platform-interface.md#guarding-the-remote-connection)
-for the 65 s detection bound, permission fields and scope.
+for the detection bound on numbered replies, permission fields and scope.
 
 ### Remote reads
 
@@ -1585,5 +1605,5 @@ build helper's dependencies, and skip without them unless
 | | `TestRemoteReadsScope` also masks a remote secret that no step returns: in the trace's resolved arguments, the hooks' records, a root script's error and a `flow_env` value. A dispatched script's or flow's error reaches its parent masked, and no result cache, the runtime's or a shared one, keeps a result that holds the secret. | Yes, and `WL_WINDMILL_CLIENT` |
 | `resultpolls_test.go` | `ResultPollsForAllJobs` on the engine's own job states, with the option and without it (`TestResultPollsRealStates`, on the tree `testdata/resultpolls/`). A result larger than the job read shows answers whole, while the job read keeps its placeholder; a result that is the placeholder's text answers as itself. A canceled step's and a canceled child flow's polls answer 501, and so do those of a child flow that latched in a run that the step dispatched | Bun |
 | `modulezip_test.go` | `TestModuleZip`: the files of the module zip that `go get` and `go install` download pass Go's checks, with no path that Go refuses and no size over the zip's limits ([File names that Go refuses](../conformance/README.md#file-names-that-go-refuses)). It lists the files with Git, and skips outside a Git work tree unless `CI` is set ([Run the tests locally](../docs/ci.md#run-the-tests-locally)) | No |
-| `guard_test.go` | `TestRemoteGuard`, `TestRemoteGuardOpen`: read paths, references, cached records and open checks against a loopback server. `TestRemoteGuardRecheck`: a simulated clock and HTTP transport test retries, recovery, refused starts and polls during a drain | No |
+| `guard_test.go` | Read paths, references, cached records and checks at open, including stated versions, token checks and diagnostics. `TestRemoteGuardRecheck` uses a simulated clock and HTTP transport to test retries, recovery, refused starts and polls during a drain | No |
 | `example_test.go` | Compiles the README's examples: the opening one, Remote dispatch's and Remote reads' | No |

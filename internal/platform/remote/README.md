@@ -39,10 +39,11 @@ The package uses only Go's standard library.
 
 | Name | Kind | What it does | Who calls it |
 |---|---|---|---|
-| `Config` | struct | The base URL, the token, the target patterns, whether it reads (`Reads`), the timeout of each request, an optional `*http.Client` and an optional bound on an answer's body | `wl`; tests |
+| `Config` | struct | The base URL, token, target patterns, `Reads`, optional `Guard`, `ServerVersion`, `Workspace`, request timeout, optional `*http.Client` and optional bound on an answer's body | `wl`; tests |
 | `New`, `Dispatcher` | function, struct | The dispatcher of a checked `Config`, safe for concurrent use | `wl` |
 | `Guard`, `Dispatcher.CheckVersion`, `Dispatcher.CheckRead` | struct, methods | Exact read paths and versions, the version probe and the check before each remote read | `wl`, `platform`, the dispatcher |
 | `ErrUnlistedVersion` | error | A probe got a version outside the host's list | `wl` |
+| `ErrVersionMismatch` | error | The edition or numbered version contradicts `Config.ServerVersion` | `wl` |
 | `HasVersionNumber` | function | Checks for a semantic version, optionally preceded by `CE ` or `EE ` and an optional `v` | `wl`, `Dispatcher.CheckVersion` |
 | `Dispatcher.Dispatch`, `Dispatcher.Forward` | methods | `platform.RemoteDispatcher`: start a dispatch, forward a job read or poll | the facade |
 | `Dispatcher.Resource`, `Dispatcher.Variable`, `Dispatcher.ForwardRead` | methods | `platform.RemoteReader`: read a resource's or a variable's record, send a read route as it is | the platform services; the facade |
@@ -59,13 +60,24 @@ refuses reads of resources and variables and new job starts until
 `CheckVersion` succeeds. `Forward` still serves remembered jobs.
 
 `wl.Open` checks before serving. The runtime retries a probe without
-a usable reply and stops checking on `ErrUnlistedVersion`
+a usable reply and stops checking on `ErrUnlistedVersion` or `ErrVersionMismatch`
 ([guard contract](../../../docs/design/0007-platform-interface.md#guarding-the-remote-connection)).
 
-The probe sends the same bearer token to the configured Windmill and
-follows no redirect. An anonymous request can get only `CE`
-([OR-1](../../../docs/semantics/oracle.md#or-1)). A reply without a
-number gives the runtime no usable version.
+`CheckVersion` sends the bearer token to `/api/version`. A token limited
+to a workspace can get just the edition
+([OR-1](../../../docs/semantics/oracle.md#or-1)). A numbered reply must
+match a listed version and, if set, `Config.ServerVersion`.
+
+For a matching edition alone, `CheckVersion` returns the operator's
+`ServerVersion` only after a second `GET` in `Config.Workspace`.
+The `exists` route of the first listed resource, or the first variable
+if there are no resources, must answer `200` with `true`. Both requests
+use the same token and deadline and follow no redirect. An observed
+number returns an empty string on success.
+
+The operator must check the version before each start and update it
+with each upgrade. While Windmill reports only its edition, the
+dispatcher cannot detect upgrades within that edition.
 
 **The base URL** is an http or https URL with a host, and an optional path
 prefix under which Windmill's API is at `/api`, such as
@@ -299,6 +311,7 @@ server stands in for the real Windmill.
 | `TestSingleAttempt` | A transport that would replay a request cannot; a supplied HTTP/2 client sends a dispatch once; the own client speaks HTTP/1.1 to a server that offers HTTP/2 |
 | `TestReplacedDefaultTransport` | A replaced `http.DefaultTransport` does not stop the dispatcher's own client |
 | `TestHasVersionNumber` | Semantic versions with and without edition, prerelease and build identifiers pass. An edition alone, dates, status codes, HTML and malformed versions fail |
+| `TestServerVersionProbe` | The token, deadline and escaped variable path for an edition alone. Only `200` with `true` passes. Redirects and transport errors fail without disclosing details |
 | `TestNoRedirect` | A dispatch passes a redirect back and a version probe fails on it. Neither sends a request to its location |
 | `TestForward` | A remembered id forwarded with the step's path and query and the token; another id, workspace or scope sends nothing; only a 2xx answer's job id is remembered, in its scope; a dropped read's 504 |
 | `TestReads` (`reads_test.go`) | The records, a secret's flag, a null or missing resource value, workspace or `is_oauth`, an empty variable value, the escaped path, the token and no body. A 404 is no record, and Windmill's error is passed through, marked `Upstream`. Each answer that is not the record of the path in the workspace asked, and each that holds the token in any form, is an `Unanswered` 502. A run keeps no refused answer and reads again |

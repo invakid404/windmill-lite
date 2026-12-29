@@ -31,6 +31,11 @@ type RemoteWindmill struct {
 	// which its API is at /api. It may not have user information, a query
 	// or a fragment. A trailing slash is ignored.
 	URL string
+	// ServerVersion states the operator's version, such as "CE v1.2.3",
+	// when Windmill reports only its edition. It requires Guard, Reads,
+	// a listed resource or variable and Identity.Workspace. Check the
+	// version before each start and update it with each upgrade.
+	ServerVersion string
 	// Token is the bearer token for each request, including version checks.
 	// The jobs that the runtime starts belong to the token's user.
 	// The runtime keeps it in memory only: no step, harness
@@ -75,10 +80,26 @@ type RemoteWindmill struct {
 // without the bundle, and returns its configuration with the URL in its
 // base form. An error names the field, and the position of a target, and
 // never a value: the URL can hold a secret where it may not.
-func checkRemote(r *RemoteWindmill) (remote.Config, error) {
+func checkRemote(r *RemoteWindmill, workspace string) (remote.Config, error) {
 	base, reason := remote.CheckURL(r.URL)
 	if reason != "" {
 		return remote.Config{}, fmt.Errorf("wl: RemoteWindmill.URL is not an http or https URL such as https://windmill.example.com: %s", reason)
+	}
+	if v := r.ServerVersion; v != "" {
+		switch {
+		case r.Guard == nil:
+			return remote.Config{}, errors.New("wl: RemoteWindmill.ServerVersion requires RemoteWindmill.Guard")
+		case !remote.HasVersionNumber(v) || !(strings.HasPrefix(v, "CE v") || strings.HasPrefix(v, "EE v")):
+			return remote.Config{}, errors.New("wl: RemoteWindmill.ServerVersion requires an edition and a full version number prefixed with v")
+		case !slices.Contains(r.Guard.Versions, v):
+			return remote.Config{}, errors.New("wl: RemoteWindmill.ServerVersion must be in RemoteWindmill.Guard.Versions")
+		case !r.Reads:
+			return remote.Config{}, errors.New("wl: RemoteWindmill.ServerVersion requires RemoteWindmill.Reads")
+		case len(r.Guard.Resources) == 0 && len(r.Guard.Variables) == 0:
+			return remote.Config{}, errors.New("wl: RemoteWindmill.ServerVersion requires a resource or variable in RemoteWindmill.Guard")
+		case workspace == "":
+			return remote.Config{}, errors.New("wl: RemoteWindmill.ServerVersion requires Identity.Workspace")
+		}
 	}
 	switch {
 	case r.Token == "":
@@ -110,19 +131,21 @@ func checkRemote(r *RemoteWindmill) (remote.Config, error) {
 			}
 		}
 	}
-	return remote.Config{URL: base, Token: r.Token, Targets: slices.Clone(r.DispatchTargets), Reads: r.Reads, Guard: r.Guard, Timeout: r.Timeout, Client: r.HTTPClient}, nil
+	return remote.Config{URL: base, Token: r.Token, Targets: slices.Clone(r.DispatchTargets), Reads: r.Reads,
+		Guard: r.Guard, ServerVersion: r.ServerVersion, Workspace: workspace, Timeout: r.Timeout, Client: r.HTTPClient}, nil
 }
 
-// RemoteVersionFailure reports an unlisted version once. A probe without
-// a usable answer blocks reads and starts but retries without notifying
-// the host. Without a guard the channel is nil.
+// RemoteVersionFailure reports an unlisted or contradictory version once.
+// A probe without a usable answer blocks reads and starts but retries
+// without notifying the host. Without a guard the channel is nil.
 func (rt *Runtime) RemoteVersionFailure() <-chan error { return rt.remoteFailure }
 
-func (rt *Runtime) startVersionChecks(interval, retry time.Duration) error {
+func (rt *Runtime) startVersionChecks(interval, retry time.Duration) (string, error) {
 	tick := time.NewTicker(interval)
-	if err := rt.remote.CheckVersion(rt.stop); err != nil {
+	stated, err := rt.remote.CheckVersion(rt.stop)
+	if err != nil {
 		tick.Stop()
-		return err
+		return "", err
 	}
 	rt.remoteFailure = make(chan error, 1)
 	go func() {
@@ -134,9 +157,9 @@ func (rt *Runtime) startVersionChecks(interval, retry time.Duration) error {
 				return
 			case <-tick.C:
 			}
-			err := rt.remote.CheckVersion(rt.stop)
+			_, err := rt.remote.CheckVersion(rt.stop)
 			switch {
-			case errors.Is(err, remote.ErrUnlistedVersion):
+			case errors.Is(err, remote.ErrUnlistedVersion), errors.Is(err, remote.ErrVersionMismatch):
 				rt.remoteFailure <- err
 				return
 			case err != nil && !retrying:
@@ -148,7 +171,7 @@ func (rt *Runtime) startVersionChecks(interval, retry time.Duration) error {
 			}
 		}
 	}()
-	return nil
+	return stated, nil
 }
 
 func checkGuard(c remote.Config, prog *ir.Program, local *platform.Services) error {

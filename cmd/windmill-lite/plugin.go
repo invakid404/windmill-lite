@@ -703,6 +703,7 @@ type configStore struct {
 // written in the file.
 type configRemote struct {
 	URL             string          `json:"url"`
+	ServerVersion   string          `json:"server_version"`
 	Token           *string         `json:"token"`
 	TokenEnv        string          `json:"token_env"`
 	DispatchTargets []string        `json:"dispatch_targets"`
@@ -856,7 +857,7 @@ func decodePluginConfig(data []byte) (*pluginConfig, error) {
 			return nil, errors.New("remote_windmill.url: required")
 		case r.TokenEnv == "":
 			return nil, errors.New("remote_windmill.token_env: required; name the variable of the engine's environment that holds the token")
-		case len(r.DispatchTargets) == 0 && !r.Reads:
+		case len(r.DispatchTargets) == 0 && !r.Reads && r.ServerVersion == "":
 			return nil, errors.New(`remote_windmill.dispatch_targets: required without reads; name the targets that go to the real Windmill, or "*" for every target that is not in the bundle, or set reads`)
 		case r.TimeoutMS != nil && (*r.TimeoutMS < 0 || *r.TimeoutMS > maxMS):
 			return nil, fmt.Errorf("remote_windmill.timeout_ms: not between 0 and %d", maxMS)
@@ -1094,7 +1095,8 @@ func (c *pluginConfig) options(stderr io.Writer) (_ wl.Options, _ func(), err er
 		if err != nil {
 			return wl.Options{}, nil, fmt.Errorf("remote_windmill.token_env: %w", err)
 		}
-		opts.RemoteWindmill = &wl.RemoteWindmill{URL: r.URL, Token: token, DispatchTargets: r.DispatchTargets, Reads: r.Reads, Guard: r.Guard}
+		opts.RemoteWindmill = &wl.RemoteWindmill{URL: r.URL, ServerVersion: r.ServerVersion, Token: token,
+			DispatchTargets: r.DispatchTargets, Reads: r.Reads, Guard: r.Guard}
 		if r.TimeoutMS != nil {
 			// 0 is the default, as in wl.
 			opts.RemoteWindmill.Timeout = time.Duration(*r.TimeoutMS) * time.Millisecond

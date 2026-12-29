@@ -92,7 +92,8 @@ type Options struct {
 	// runtime whose store is a memory store lists D24 in its trace.
 	ResourceStore ResourceStore
 	// Diagnostics receives the harness processes' output that no step
-	// owns, and the engine's diagnostics about them; nil means os.Stderr.
+	// owns, the engine's diagnostics about them and a notice when Open
+	// relies on RemoteWindmill.ServerVersion; nil means os.Stderr.
 	// With a Pool that is not zero, several processes can write at once,
 	// so the runtime serializes its writes, still calling the writer's
 	// WriteString when it has one. With Pool.Recycle.UnsettledRun or
@@ -874,7 +875,7 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 	}
 	var remoteConfig *remote.Config
 	if opts.RemoteWindmill != nil {
-		c, err := checkRemote(opts.RemoteWindmill)
+		c, err := checkRemote(opts.RemoteWindmill, opts.Identity.Workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -1135,8 +1136,12 @@ func Open(path string, opts Options) (_ *Runtime, err error) {
 		// the host names, in the services before any run starts.
 		rt.remote = remote.New(*remoteConfig)
 		if remoteConfig.Guard != nil {
-			if err := rt.startVersionChecks(time.Minute, 5*time.Second); err != nil {
+			statedVersion, err := rt.startVersionChecks(time.Minute, 5*time.Second)
+			if err != nil {
 				return nil, err
+			}
+			if statedVersion != "" {
+				rt.diagLine(opts.Diagnostics)("The operator states Windmill's version as " + statedVersion + "; windmill-lite did not observe it.")
 			}
 		}
 		rt.services.Remote = rt.remote
