@@ -126,7 +126,7 @@ func TestRemoteGuard(t *testing.T) {
 	}
 	count(0)
 	changed.Store(true)
-	if err := rt.remote.CheckVersion(t.Context()); !errors.Is(err, remote.ErrUnlistedVersion) || strings.Contains(err.Error(), "2.0.0") {
+	if _, err := rt.remote.CheckVersion(t.Context()); !errors.Is(err, remote.ErrUnlistedVersion) || strings.Contains(err.Error(), "2.0.0") {
 		t.Fatal(err)
 	}
 	count(1)
@@ -149,6 +149,11 @@ func TestRemoteGuard(t *testing.T) {
 }
 
 func TestRemoteGuardRecheck(t *testing.T) {
+	t.Run("observed", func(t *testing.T) { testRemoteGuardRecheck(t, "") })
+	t.Run("stated", func(t *testing.T) { testRemoteGuardRecheck(t, "CE v1.2.3") })
+}
+
+func testRemoteGuardRecheck(t *testing.T, stated string) {
 	synctest.Test(t, func(t *testing.T) {
 		const id = "017f2201-1b72-4567-8000-000000000001"
 		const poll = "/api/w/ws/jobs_u/completed/get_result_maybe/" + id
@@ -162,7 +167,7 @@ func TestRemoteGuardRecheck(t *testing.T) {
 					t.Error("missing token on version probe")
 				}
 				switch probes.Add(1) {
-				case 1, 4, 6:
+				case 1, 4:
 					body = "CE v1.2.3"
 				case 2:
 					<-r.Context().Done()
@@ -171,8 +176,21 @@ func TestRemoteGuardRecheck(t *testing.T) {
 					status = 503
 				case 5:
 					body = "CE"
+				case 6:
+					body = "CE v1.2.3"
+					if stated != "" {
+						body = "CE"
+					}
 				default:
 					body = "CE v2.0.0"
+				}
+			} else if r.URL.Path == "/api/w/ws/variables/exists/f/demo/v" && stated != "" {
+				if r.Header.Get("Authorization") != "Bearer "+readsToken {
+					t.Error("missing token on workspace check")
+				}
+				body = "true"
+				if probes.Load() == 5 {
+					status = 401
 				}
 			} else {
 				calls++
@@ -191,10 +209,16 @@ func TestRemoteGuardRecheck(t *testing.T) {
 		})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+		versions, wantFailure := []string{"CE v1.2.3"}, remote.ErrUnlistedVersion
+		if stated != "" {
+			versions = append(versions, "CE v2.0.0")
+			wantFailure = remote.ErrVersionMismatch
+		}
 		d := remote.New(remote.Config{URL: "https://example.invalid", Token: readsToken, Client: client,
-			Reads: true, Targets: []string{"f/demo/task"}, Guard: &RemoteGuard{Versions: []string{"CE v1.2.3"}, Variables: []string{"f/demo/v"}}})
+			ServerVersion: stated, Workspace: "ws", Reads: true, Targets: []string{"f/demo/task"},
+			Guard: &RemoteGuard{Versions: versions, Variables: []string{"f/demo/v"}}})
 		rt := &Runtime{stop: ctx, remote: d}
-		if err := rt.startVersionChecks(time.Minute, 5*time.Second); err != nil {
+		if _, err := rt.startVersionChecks(time.Minute, 5*time.Second); err != nil {
 			t.Fatal(err)
 		}
 		dx := platform.Dispatch{Kind: platform.DispatchScript, Target: "f/demo/task", Workspace: "ws"}
@@ -241,24 +265,28 @@ func TestRemoteGuardRecheck(t *testing.T) {
 			t.Fatalf("read after recovery: %+v %t %v", v, ok, err)
 		}
 		advance(55*time.Second, 4) // Back to the normal interval.
-		advance(5*time.Second, 5)  // Edition alone: block reads without draining.
+		advance(5*time.Second, 5)  // No statement or a refused token.
 		blocked()
 		if len(rt.RemoteVersionFailure()) != 0 {
 			t.Fatal("edition alone requested a drain")
 		}
 		advance(5*time.Second, 6)
 		if _, ok, err := d.Variable(ctx, "ws", "f/demo/v"); err != nil || !ok {
-			t.Fatalf("read after numbered reply: %v", err)
+			t.Fatalf("read after recovery: %v", err)
+		}
+		dx.Mutated = nil
+		if fw, err := d.Dispatch(ctx, dx); err != nil || fw == nil || string(fw.Body) != id {
+			t.Fatalf("start after recovery: %+v %v", fw, err)
 		}
 		advance(time.Minute, 7)
 		blocked()
 		select {
 		case err := <-rt.RemoteVersionFailure():
-			if !errors.Is(err, remote.ErrUnlistedVersion) {
+			if !errors.Is(err, wantFailure) {
 				t.Fatal(err)
 			}
 		default:
-			t.Fatal("unlisted version did not request a drain")
+			t.Fatal("version change did not request a drain")
 		}
 		advance(time.Minute, 7)
 	})
@@ -330,5 +358,116 @@ func TestRemoteGuardOpen(t *testing.T) {
 	}))
 	defer edition.Close()
 	r.URL = edition.URL
-	refuse(dir, "/api/version")
+	refuse(dir, "/api/version gave no version number; set RemoteWindmill.ServerVersion")
+}
+
+func TestRemoteGuardServerVersionOptions(t *testing.T) {
+	dir := writeTestBundle(t, "test", nil, nil)
+	const version = "CE v1.2.3"
+	for _, tc := range []struct {
+		name, reason string
+		edit         func(*RemoteWindmill, *Identity)
+	}{
+		{"no guard", "requires RemoteWindmill.Guard", func(r *RemoteWindmill, _ *Identity) { r.Guard = nil }},
+		{"no edition", "edition", func(r *RemoteWindmill, _ *Identity) { r.ServerVersion = "v1.2.3" }},
+		{"no number", "full version", func(r *RemoteWindmill, _ *Identity) { r.ServerVersion = "CE" }},
+		{"partial", "full version", func(r *RemoteWindmill, _ *Identity) { r.ServerVersion = "CE v1.2" }},
+		{"missing v", "full version", func(r *RemoteWindmill, _ *Identity) { r.ServerVersion = "CE 1.2.3" }},
+		{"unlisted", "Guard.Versions", func(r *RemoteWindmill, _ *Identity) { r.ServerVersion = "CE v1.2.4" }},
+		{"reads off", "RemoteWindmill.Reads", func(r *RemoteWindmill, _ *Identity) { r.Reads = false }},
+		{"no paths", "resource or variable", func(r *RemoteWindmill, _ *Identity) { r.Guard.Resources = nil }},
+		{"no workspace", "Identity.Workspace", func(_ *RemoteWindmill, id *Identity) { id.Workspace = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &RemoteWindmill{URL: "https://example.invalid", Token: readsToken, Reads: true, ServerVersion: version,
+				Guard: &RemoteGuard{Resources: []string{"f/demo/r"}, Versions: []string{version, "v1.2.3", "CE 1.2.3"}},
+				HTTPClient: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+					t.Error("request before validation")
+					return nil, errors.New("unexpected request")
+				})}}
+			opts := Options{EngineVersion: "test", RemoteWindmill: r, Identity: Identity{Workspace: "ws"}}
+			tc.edit(r, &opts.Identity)
+			rt, err := Open(dir, opts)
+			if err == nil {
+				rt.Close()
+				t.Fatal("accepted invalid statement")
+			}
+			if !strings.Contains(err.Error(), "RemoteWindmill.ServerVersion") || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRemoteGuardServerVersion(t *testing.T) {
+	dir := writeTestBundle(t, "test", nil, nil)
+	const version = "CE v1.2.3"
+	const notice = "The operator states Windmill's version as CE v1.2.3; windmill-lite did not observe it.\n"
+	for _, tc := range []struct {
+		name, reply       string
+		proof             int
+		wantErr, wantDiag string
+	}{
+		{"limited", " CE\n", 200, "", notice},
+		{"refused", "CE", 401, "workspace token check failed", ""},
+		{"edition", "EE", 0, remote.ErrVersionMismatch.Error(), ""},
+		{"different listed number", "CE v1.2.4", 0, remote.ErrVersionMismatch.Error(), ""},
+		{"same number", version, 0, "", ""},
+		{"unusable", "CE private", 0, "GET /api/version failed", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+readsToken {
+					t.Error("expected authenticated GET")
+				}
+				switch r.URL.Path {
+				case "/api/version":
+					io.WriteString(w, tc.reply)
+				case "/api/w/ws/resources/exists/f/demo/r":
+					if tc.proof == 0 {
+						t.Error("unexpected token check")
+						return
+					}
+					w.WriteHeader(tc.proof)
+					io.WriteString(w, "true")
+				case "/api/w/ws/variables/get/f/demo/v":
+					io.WriteString(w, `{"path":"f/demo/v","workspace_id":"ws","value":"7","is_secret":false}`)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}))
+			defer s.Close()
+			var diag strings.Builder
+			r := &RemoteWindmill{URL: s.URL, Token: readsToken, Reads: true, ServerVersion: version,
+				Guard: &RemoteGuard{Resources: []string{"f/demo/r", "f/demo/other"}, Variables: []string{"f/demo/v"}, Versions: []string{version, "CE v1.2.4"}}}
+			rt, err := Open(dir, Options{EngineVersion: "test", RemoteWindmill: r, Identity: Identity{Workspace: "ws"}, Diagnostics: &diag})
+			if err == nil {
+				defer rt.Close()
+			}
+			wantCalls := int32(1)
+			if tc.proof != 0 {
+				wantCalls++
+			}
+			if calls.Load() != wantCalls || diag.String() != tc.wantDiag {
+				t.Fatalf("calls %d, diagnostics %q, error %v", calls.Load(), diag.String(), err)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(err.Error(), tc.reply) || strings.Contains(err.Error(), readsToken) {
+					t.Fatalf("open: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v, err := rt.services.VariableValue(t.Context(), "f/demo/v"); err != nil || v != "7" {
+				t.Fatal(v, err)
+			}
+			if _, err := rt.services.VariableValue(t.Context(), "f/demo/other"); err == nil || calls.Load() != wantCalls+1 {
+				t.Fatal("allowed an unlisted variable")
+			}
+		})
+	}
 }

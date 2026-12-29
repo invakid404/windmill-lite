@@ -554,7 +554,7 @@ whose digest passed.
 | `result_polls_for_all_jobs` | `true` or `false` | `false` | As `host -result-polls-for-all-jobs` |
 | `refuse_computed_references` | `true` or `false` | `false` | As `host -refuse-computed-references` |
 | `foreign_windmill_origins` | An array of origins, such as `https://windmill.example.com` | None | As `host -foreign-windmill`: a step's dispatch to one of them loses windmill-lite's job ids (`ForeignWindmillOrigins` in `wl`) |
-| `remote_windmill` | `{"url", "token_env", "dispatch_targets", "reads", "guard", "timeout_ms"}` | None | A real Windmill for steps' dispatches and reads ([Guarding the connection](#guarding-the-connection)). `url` and `token_env`, the variable of the engine's environment that holds the token, are required. Give `dispatch_targets` unless `reads` is `true`. `timeout_ms` is from 0 to 9,223,372,036,854, 0 or none meaning 30000 |
+| `remote_windmill` | `{"url", "server_version", "token_env", "dispatch_targets", "reads", "guard", "timeout_ms"}` | None | A real Windmill for steps' dispatches and reads ([Guarding the connection](#guarding-the-connection)). `url` and `token_env`, the variable of the engine's environment that holds the token, are required. Give `dispatch_targets` unless `reads` is `true`. `timeout_ms` is from 0 to 9,223,372,036,854, 0 or none meaning 30000 |
 | `max_message_bytes` | A positive number | 536870912 | The largest gRPC message that the engine sends or receives |
 | `bytes_total` | A number of bytes, 0 or more | 0: none | The runtime's byte total, which every run's reservations share, beside each run's own budget (`Limits.Bytes` in `wl`) |
 | `labels` | An object of strings | None | Names and values that `GetBuildInfo` echoes |
@@ -597,13 +597,28 @@ exact versions you validated and the paths the flow needs. For example:
 
 Omit `guard` to leave it off. A guarded plugin serves only after the
 [checks at open](../../wl/README.md#guarding-the-connection) pass.
-Use numbered versions from `/api/version` with the token in `token_env`.
-The plugin sends it because an anonymous request can get only `CE`
-([OR-1](../../docs/semantics/oracle.md#or-1)).
+With a token limited to a workspace, `/api/version` can return just
+the edition ([OR-1](../../docs/semantics/oracle.md#or-1)).
 
-An unlisted version starts a drain. If a recheck gets no usable reply,
-the plugin keeps serving and checks every 5 s. Remote reads and starts
-resume on a listed reply. Runs can still poll jobs the engine started.
+windmill-lite 0.14.1 is the first version with `remote_windmill.server_version`.
+Set `server_version` beside `url` to the exact entry in `guard.versions`,
+such as `"CE v1.2.3"`. Set `identity.workspace` and turn on `reads`.
+
+The first listed resource must exist in that workspace, or the first
+variable if you list no resources.
+The plugin checks that path with the token before accepting the matching
+edition alone.
+
+**The operator vouches for the version.** With only the edition,
+windmill-lite cannot detect a Windmill upgrade within that edition.
+Check the version before each start and change `server_version` with
+each upgrade. The plugin reports on standard error when it starts on
+the operator's word.
+
+A recheck that gets an unlisted version or contradicts `server_version`
+starts a drain. If the check fails for another reason, the plugin keeps
+serving and retries every 5 s. Remote reads and starts resume on success.
+Runs can still poll jobs the engine started.
 
 On Linux, after decoding the configuration and before reading the token,
 the guarded plugin makes itself non-dumpable (`PR_SET_DUMPABLE`).
@@ -942,7 +957,7 @@ signal it.
 | `TestPluginRemoteWindmill` | A matched dispatch reaches a stand-in with the token from `token_env`, and the run has `may_have_mutated` and `D25`. An unmatched target keeps the 501, as does a dispatch with `reads` alone, whose reads reach the stand-in (`D26`). `config_digest` is the file's, and no report or output holds the token. A `token` field, a missing or unknown field, a negative timeout and an unset variable refuse the start; a root pattern or a URL query fail it later. |
 | `TestPluginRefusalDetail` | Each of those refusals, the one while the engine starts included, carries the `RUN_NOT_STARTED` detail, so `Client.Run` reports `ErrNotStarted`. A run that started and failed, or was canceled, answers its result. |
 | `TestPluginBrokerHooks` | A configuration with a provider set to `broker` starts. Through `RunWithHooks`, the provider's mandatory site gets the answer of the run's hooks, and so does an interception. |
-| `TestPluginRemoteGuard`, `TestProtectEngine` | The plugin refuses an unlisted version and serves a listed one. On Linux a child can read its parent's initial environment before protection and gets permission denied after it. |
+| `TestPluginRemoteGuard`, `TestProtectEngine` | The plugin refuses an unlisted version and serves a listed one. An edition alone requires `server_version` and a successful workspace check. On Linux a child can read its parent's initial environment before protection and gets permission denied after it. |
 | `TestPluginTokenBoundDrains` | With the bound of gone tokens lowered to 2 (`WL_TEST_PLUGIN_TOKEN_BOUND`), the engine serves after one `gone` answer, and after the second answers health `NOT_SERVING` and names its bound on standard error. |
 | `TestPluginConfigHarnessHelloTimeout` | The command's decoding alone: `harness_hello_timeout_ms` in milliseconds is the runtime's `HarnessHelloTimeout`, and 0 or no field leaves the runtime's default. A negative value, one past what a duration holds, a string and a fraction refuse the configuration, naming the field. |
 | `TestPluginHarnessHelloTimeout` | With `harness_hello_timeout_ms` 1 and a warm start, no harness process says hello in time: the engine exits with status 1 after the handshake line, naming `Options.HarnessHelloTimeout`. |

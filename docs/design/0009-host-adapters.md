@@ -382,13 +382,13 @@ for the services `""`, `plugin` and `windmill_lite.v1.Runner`.
 - **Guarded startup.** On Linux the plugin makes itself non-dumpable
   before reading the token. If that fails, it exits before the handshake.
   `wl.Open` checks the remote version before the engine can serve.
-- **What starts a drain:** a remote version outside the host's list, `SIGTERM`,
-  a warm pool that cannot start a harness process or the bound on tokens
-  that `GetRun` answered `gone` for. Two consecutive samples of the
-  engine's resident set at or over `engine_recycle_rss`, taken every
-  second, also start a drain. A harness process that
-  grows or is tainted is replaced inside the pool, so it does not end the
-  engine.
+- **What starts a drain:** a recheck that returns an unlisted version or
+  contradicts `server_version` (another edition or even another listed
+  number). Other triggers are `SIGTERM`, a warm pool that cannot start a
+  harness process and the bound on tokens that `GetRun` answered `gone`
+  for. Two consecutive samples of the engine's resident set at or over
+  `engine_recycle_rss`, taken a second apart, also start a drain. The pool
+  replaces a growing or tainted harness process without draining the engine.
 - **A drain** refuses new runs and lets the runs in flight, those that
   steps dispatched included, go on for up to `drain_timeout_ms`. The engine
   then closes its runtime, which cancels the runs left. A `Run` call's run

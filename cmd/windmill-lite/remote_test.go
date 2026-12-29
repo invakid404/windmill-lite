@@ -52,11 +52,39 @@ func TestPluginRemoteGuard(t *testing.T) {
 	defer s.Close()
 	const env = "EXAMPLE_TOKEN=synthetic"
 	g := map[string]any{"resources": []string{"f/demo/r"}, "variables": []string{"f/demo/v"}, "versions": []string{"CE v1.2.2"}}
-	cfg := map[string]any{"bundle": dir, "remote_windmill": map[string]any{"url": s.URL, "token_env": "EXAMPLE_TOKEN", "reads": true, "guard": g}}
+	remote := map[string]any{"url": s.URL, "token_env": "EXAMPLE_TOKEN", "reads": true, "guard": g}
+	cfg := map[string]any{"bundle": dir, "remote_windmill": remote}
 	if code, msg := startFails(t, cfg, env); code != 1 || !strings.Contains(msg, "/api/version") || strings.Contains(msg, "CE v1.2.3") || strings.Contains(msg, "synthetic") {
 		t.Fatalf("unexpected start failure: %d %s", code, msg)
 	}
 	g["versions"] = []string{"CE v1.2.3"}
+	launchPlugin(t, cfg, env)
+
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Error("missing token")
+		}
+		switch r.URL.Path {
+		case "/api/version":
+			io.WriteString(w, "CE")
+		case "/api/w/ws/resources/exists/f/demo/r":
+			io.WriteString(w, "true")
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer limited.Close()
+	remote["url"] = limited.URL
+	cfg["identity"] = map[string]string{"workspace": "ws"}
+	if code, msg := startFails(t, cfg, env); code != 1 || !strings.Contains(msg, "remote_windmill.server_version") || strings.Contains(msg, "synthetic") {
+		t.Fatalf("missing version: %d %s", code, msg)
+	}
+	remote["server_version"] = "CE v1.2.3"
+	remote["reads"] = false
+	if code, msg := startFails(t, cfg, env); code != 1 || !strings.Contains(msg, "RemoteWindmill.ServerVersion requires RemoteWindmill.Reads") {
+		t.Fatalf("reads off: %d %s", code, msg)
+	}
+	remote["reads"] = true
 	launchPlugin(t, cfg, env)
 }
 

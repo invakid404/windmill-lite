@@ -218,9 +218,10 @@ independent check of the draft. Open questions are `Q-OR-n`.
     does not have, on `ghcr.io/windmill-labs/windmill:1.917.0@sha256:07211237b3d7e8d2f8e594d7af1571a09deb1615c602a22520de69304e1fff0e`,
     with `windmill-cli@1.917.0`. No other session uses it.
     - On that image an anonymous `GET /api/version` answers `CE` alone,
-      and an authenticated one `CE v1.917.0` (oracle-observed). The
+      and the preflight's authenticated request `CE v1.917.0` (oracle-observed). The
       preflight checks the first before the bootstrap and the second after
       it, and each recording's provenance names that version and image.
+    - **Observed on CE 1.917.0:** `GET /api/version` returns `200` with `CE` for a valid token limited to a workspace, with or without scopes, just as for an invalid token.
 - **Evidence:** `.github/workflows/docker-image.yml:76-100` (CE build with
   `features=ce`, semver tags); `version.txt` = `1.767.0`;
   `backend/windmill-api/src/lib.rs:1166-1174` (version format); registry
